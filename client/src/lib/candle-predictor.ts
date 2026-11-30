@@ -503,11 +503,11 @@ export function predictNextCandle(
   const isOversold = rsiV <= 30;
 
   let direction: "BUY" | "SELL";
-  if ((isUpperWickRejection && posInRange <= 0.50) || (isOverbought && upperWickRatio >= 0.22) || (greenCount >= 3 && isUpperWickRejection)) {
-    // Selling rejection at high / overbought exhaustion: PREDICT RED
+  if ((isUpperWickRejection && posInRange <= 0.45) || (isOverbought && upperWickRatio >= 0.22 && posInRange <= 0.50) || (greenCount >= 3 && isUpperWickRejection && posInRange <= 0.45)) {
+    // True selling rejection at high / overbought exhaustion closing in lower half: PREDICT RED
     direction = "SELL";
-  } else if ((isLowerWickRejection && posInRange >= 0.50) || (isOversold && lowerWickRatio >= 0.22) || (redCount >= 3 && isLowerWickRejection)) {
-    // Buying defense at low / oversold exhaustion: PREDICT GREEN
+  } else if ((isLowerWickRejection && posInRange >= 0.55) || (isOversold && lowerWickRatio >= 0.22 && posInRange >= 0.50) || (redCount >= 3 && isLowerWickRejection && posInRange >= 0.55)) {
+    // True buying defense at low / oversold exhaustion closing in upper half: PREDICT GREEN
     direction = "BUY";
   } else if (isPerfectBull) {
     direction = "BUY";
