@@ -106,7 +106,8 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             high: k.high,
             low: k.low,
             close: k.close,
-            volume: k.volume || 1000
+            volume: k.volume ?? 0,
+            ...(typeof k.taker_buy_vol === "number" ? { taker_buy_vol: k.taker_buy_vol } : {})
           }));
         }
       } catch (err) {

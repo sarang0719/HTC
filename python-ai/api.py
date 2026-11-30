@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Body
 from pydantic import BaseModel
 import uvicorn
 
-from dataset import normalize_symbol
+from dataset import normalize_symbol, fetch_orderbook_imbalance
 from feature_engine import generate_features, detect_market_regime
 from model import load_model, predict, CLASS_BUY, CLASS_SELL, CLASS_NO_TRADE
 
@@ -34,6 +34,29 @@ CACHE_MAX_SIZE = 500
 PREVIOUS_SIGNAL_STATE: Dict[str, str] = {}
 DIRECTIONAL_STATE_REGISTRY: Dict[str, Dict[str, Any]] = {}
 MASTER_MARKET_DIRECTION_REGISTRY: Dict[str, Dict[str, Any]] = {}
+
+# Live Rolling Accuracy Telemetry (evaluates predictions automatically on subsequent candle close)
+PREDICTION_TELEMETRY: Dict[str, Dict[str, Any]] = {}
+
+def record_and_score_telemetry(symbol: str, tf: str, candle_ts: str, close_px: float, signal: str, conf: float):
+    key = f"{symbol}_{tf}"
+    entry = PREDICTION_TELEMETRY.setdefault(key, {"last_pred": None, "wins": 0, "losses": 0, "history": []})
+    last = entry["last_pred"]
+    if last is not None and last["ts"] != candle_ts and close_px != last["close"]:
+        actual_dir = "BUY" if close_px > last["close"] else "SELL"
+        won = (actual_dir == last["signal"])
+        if won:
+            entry["wins"] += 1
+        else:
+            entry["losses"] += 1
+        entry["history"].append({"ts": last["ts"], "pred": last["signal"], "actual": actual_dir, "won": won, "conf": last["conf"]})
+        if len(entry["history"]) > 100:
+            oldest = entry["history"].pop(0)
+            if oldest["won"]:
+                entry["wins"] = max(0, entry["wins"] - 1)
+            else:
+                entry["losses"] = max(0, entry["losses"] - 1)
+    entry["last_pred"] = {"ts": candle_ts, "close": close_px, "signal": signal, "conf": conf}
 
 # 4-Timeframe Simultaneous Training State Registry
 TRAINING_4TF_LOCK = threading.Lock()
@@ -113,9 +136,26 @@ async def health():
     return {
         "status": "ok",
         "service": "python-ai-prediction-engine",
-        "version": "3.0.0",
-        "architecture": "canonical-3-class-ensemble"
+        "version": "4.0.0",
+        "architecture": "canonical-taker-cvd-orderbook-ensemble"
     }
+
+@app.get("/api/ai/metrics")
+@app.get("/api/metrics")
+async def get_live_metrics():
+    summary = {}
+    for k, v in PREDICTION_TELEMETRY.items():
+        w = int(v.get("wins", 0))
+        l = int(v.get("losses", 0))
+        tot = w + l
+        summary[k] = {
+            "evaluated": tot,
+            "wins": w,
+            "losses": l,
+            "win_rate_pct": round((w / tot) * 100.0, 1) if tot > 0 else None,
+            "recent": v.get("history", [])[-10:]
+        }
+    return {"status": "ok", "telemetry": summary}
 
 @app.post("/api/reload-models")
 @app.get("/api/reload-models")
@@ -444,6 +484,21 @@ def get_dedicated_timeframe_prediction(
                 buy_votes += 0.6 * p_b
                 sell_votes += 0.6 * p_s
 
+        # Engine 4: Real-Time L2 Order Book Depth Imbalance + Taker CVD (Microstructure Edge)
+        if clean_tf in ["1m", "3m", "5m"]:
+            ob = fetch_orderbook_imbalance(raw_sym)
+            if ob.get("live"):
+                imb = float(ob.get("imbalance", 0.0))
+                if abs(imb) >= 0.08:
+                    buy_votes += 0.40 * max(0.0, 0.5 + 0.5 * imb)
+                    sell_votes += 0.40 * max(0.0, 0.5 - 0.5 * imb)
+
+            if 'Taker_Net_Delta' in df_feat.columns and len(df_feat) > 0:
+                t_delta = float(df_feat['Taker_Net_Delta'].iloc[-1])
+                if abs(t_delta) >= 0.15:
+                    buy_votes += 0.25 * max(0.0, 0.5 + 0.5 * t_delta)
+                    sell_votes += 0.25 * max(0.0, 0.5 - 0.5 * t_delta)
+
         sig = "BUY" if buy_votes >= sell_votes else "SELL"
         color = "GREEN" if sig == "BUY" else "RED"
 
@@ -681,7 +736,7 @@ async def get_prediction(req: PredictionRequest):
     # High / Low validity enforcement
     df['high'] = np.maximum(df['high'], np.maximum(df['open'], df['close']))
     df['low'] = np.minimum(df['low'], np.minimum(df['open'], df['close']))
-    df['volume'] = np.where(df['volume'] <= 0, 1000.0, df['volume'])
+    df['volume'] = np.maximum(df['volume'], 0.0)
 
     # Vectorized timestamp normalization
     if 'timestamp' in df.columns:
@@ -955,14 +1010,31 @@ async def get_prediction(req: PredictionRequest):
     ob_high = round(high_p - range_c * 0.15, decimals)
     hold_level = f"${ob_low} - ${round(close_p, decimals)}" if (signal == "BUY" or close_p >= open_p) else f"${round(close_p, decimals)} - ${ob_high}"
 
-    buy_pct = round(min(88, max(50, 50 + (body / range_c) * 38))) if close_p >= open_p else round(max(12, min(50, 50 - (body / range_c) * 38)))
+    ob_book = fetch_orderbook_imbalance(mapped_market)
+    candle_buy_pct = round(min(88, max(50, 50 + (body / range_c) * 38))) if close_p >= open_p else round(max(12, min(50, 50 - (body / range_c) * 38)))
+    if ob_book.get("live"):
+        buy_pct = int(round(0.55 * float(ob_book["buy_pct"]) + 0.45 * float(candle_buy_pct)))
+    else:
+        buy_pct = candle_buy_pct
     sell_pct = 100 - buy_pct
 
     # Filter or generate explanations strictly aligned with the final signal direction
     if signal == pure_dir and pure_reasons:
-        explanation_factors = pure_reasons
+        explanation_factors = list(pure_reasons)
     else:
-        explanation_factors = get_contributing_factors(df_feat, signal, regime_str)
+        explanation_factors = list(get_contributing_factors(df_feat, signal, regime_str))
+
+    if ob_book.get("live"):
+        imb_val = float(ob_book.get("imbalance", 0.0))
+        ob_b = int(ob_book.get("buy_pct", 50))
+        ob_s = int(ob_book.get("sell_pct", 50))
+        if signal == "BUY" and imb_val >= 0.12 and ob_b > 50:
+            explanation_factors.append(f"Live Order Book bid pressure ({ob_b}% Bids vs {ob_s}% Asks)")
+        elif signal == "SELL" and imb_val <= -0.12 and ob_s > 50:
+            explanation_factors.append(f"Live Order Book ask pressure ({ob_s}% Asks vs {ob_b}% Bids)")
+
+    if signal in ["BUY", "SELL"]:
+        record_and_score_telemetry(canonical_sym, tf_clean, candle_ts_str, close_p, signal, conf_val)
 
     # Harmonize probabilities strictly with final signal and confidence
     if signal == "BUY":
@@ -1147,20 +1219,32 @@ async def ai_bot_predict(req: AiBotPredictRequest):
     profit_ratio = float(metadata.get("profit_ratio", confidence)) if metadata else confidence
     profit_factor = float(metadata.get("profit_factor", 1.15)) if metadata else 1.15
 
-    # Selective Sniper Gate: skip flat zero-range ticks, illiquid 1m Gold chop, & low-conviction candles
+    # Selective Sniper Gate: skip flat zero-range ticks, illiquid 1m Gold chop, opposing Order Book walls, & non-consensus candles
     latest_high = float(df['high'].iloc[-1])
     latest_low = float(df['low'].iloc[-1])
     latest_vol_surge = float(df_feat['Vol_Surge'].iloc[-1]) if 'Vol_Surge' in df_feat.columns else 1.0
-    has_liquidity = (latest_high - latest_low) > 1e-8 and not (canonical == "XAUUSD" and tf_clean == "1m" and latest_vol_surge < 0.75)
-    min_conf = float(req.min_confidence or 58.0)
-    is_profit_edge = has_liquidity and (confidence >= min_conf) and (raw_signal in ["BUY", "SELL"]) and (raw_signal == pred_res.get("signal", raw_signal))
+    has_liquidity = (latest_high - latest_low) > 1e-8 and float(df['volume'].iloc[-1]) > 0.0 and not (canonical == "XAUUSD" and tf_clean == "1m" and latest_vol_surge < 0.75)
 
-    # Check MTF agreement
+    ob_book = fetch_orderbook_imbalance(bin_sym)
+    ob_imb = float(ob_book.get("imbalance", 0.0)) if ob_book.get("live") else 0.0
+    ob_opposes = (raw_signal == "BUY" and ob_imb < -0.30) or (raw_signal == "SELL" and ob_imb > 0.30)
+
+    min_conf = float(req.min_confidence or 58.0)
+    is_profit_edge = (
+        has_liquidity
+        and not ob_opposes
+        and (confidence >= min_conf)
+        and (raw_signal in ["BUY", "SELL"])
+        and (raw_signal == pred_res.get("signal", raw_signal))
+    )
+
+    # Check MTF Double-Lock (higher timeframe 5m backing OR extreme sniper confluence)
     matching_tfs = sum(1 for s in mtf_signals.values() if s == raw_signal)
+    tf5m_aligned = (mtf_signals.get("5m") == raw_signal)
     confluence = f"{matching_tfs}/4"
 
     final_signal = raw_signal if is_profit_edge else "NO_TRADE"
-    trade_recommended = is_profit_edge and (matching_tfs >= 2 or confidence >= 65.0)
+    trade_recommended = is_profit_edge and ((matching_tfs >= 2 and tf5m_aligned) or (matching_tfs >= 3 and confidence >= 62.0))
 
     latest_close = float(df['close'].iloc[-1])
     atr_val = float(df_feat['ATR'].iloc[-1]) if 'ATR' in df_feat.columns else (latest_close * 0.002)
@@ -1196,10 +1280,14 @@ async def ai_bot_predict(req: AiBotPredictRequest):
             f"Multi-Timeframe Confluence: {confluence} aligned in {raw_signal} direction",
             f"Historical Out-Of-Sample Profit Ratio: {profit_ratio:.1f}%"
         ] if is_profit_edge else [
-            "Illiquid 1m candle skipped (volume/range filter)" if not has_liquidity else (
-                f"Engine disagreement ({raw_signal} vs {pred_res.get('signal')}) — awaiting strict consensus"
-                if raw_signal != pred_res.get("signal")
-                else f"Conviction {confidence:.1f}% below profit threshold {min_conf:.1f}%"
+            "Illiquid candle skipped (zero-volume/range filter)" if not has_liquidity else (
+                f"Live Order Book opposes {raw_signal} (imbalance {ob_imb:+.2f}) — skipped"
+                if ob_opposes
+                else (
+                    f"Engine disagreement ({raw_signal} vs {pred_res.get('signal')}) — awaiting strict consensus"
+                    if raw_signal != pred_res.get("signal")
+                    else f"Conviction {confidence:.1f}% below profit threshold {min_conf:.1f}%"
+                )
             ),
             "Awaiting high-probability directional expansion setup"
         ]

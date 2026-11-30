@@ -41,7 +41,7 @@ def train_model(
     - Saves model checkpoint with compression and metadata JSON
     """
     excluded = [
-        'timestamp', target_col, 'open', 'high', 'low', 'close', 'volume',
+        'timestamp', target_col, 'open', 'high', 'low', 'close', 'volume', 'taker_buy_vol',
         'sample_weight', 'market_regime', 'future_return',
         'EMA_9', 'EMA_20', 'EMA_50', 'EMA_100', 'EMA_200',
         'BB_Lower', 'BB_Mid', 'BB_Upper',

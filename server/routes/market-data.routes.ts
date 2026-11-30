@@ -28,7 +28,8 @@ export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, li
           high: parseFloat(d[2]),
           low: parseFloat(d[3]),
           close: parseFloat(d[4]),
-          volume: parseFloat(d[5] || 0)
+          volume: parseFloat(d[5] || 0),
+          taker_buy_vol: d.length > 9 ? parseFloat(d[9] || 0) : undefined
         }));
       }
     } catch {}

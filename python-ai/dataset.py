@@ -246,9 +246,11 @@ def validate_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
     )
     df = pd.DataFrame(df.loc[valid_bounds]).copy()
 
-    # Normalize volume
+    # Normalize volume and preserve taker buy volume if supplied
     df['volume'] = np.where(df['volume'] < 0, 0.0, df['volume'])
-    df['volume'] = np.where(df['volume'] == 0, 1000.0, df['volume'])
+    if 'taker_buy_vol' in df.columns:
+        df['taker_buy_vol'] = pd.to_numeric(df['taker_buy_vol'], errors='coerce').fillna(0.0).clip(lower=0.0)
+        df['taker_buy_vol'] = np.minimum(df['taker_buy_vol'], df['volume'])
 
     # Sanitize high and low to envelop open and close
     df['high'] = np.maximum(df['high'], np.maximum(df['open'], df['close']))
@@ -420,9 +422,10 @@ def fetch_historical_data(
 
                 batch_rows = []
                 for k in raw_data:
+                    t_buy = float(k[9]) if len(k) > 9 else float(k[5]) * 0.5
                     batch_rows.append((
                         pd.to_datetime(k[0], unit='ms'),
-                        float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])
+                        float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), t_buy
                     ))
                 all_rows = batch_rows + all_rows
                 end_time = int(raw_data[0][0]) - 1
@@ -431,7 +434,7 @@ def fetch_historical_data(
                 time.sleep(0.04)
 
             if all_rows:
-                df = pd.DataFrame(all_rows, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                df = pd.DataFrame(all_rows, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume', 'taker_buy_vol'])
                 df = validate_ohlcv(df)
                 # Check freshness: reject delisted pairs with stale data > 14 days
                 if not df.empty and df['timestamp'].max() >= pd.Timestamp.now() - pd.Timedelta(days=14):
@@ -550,6 +553,57 @@ def fetch_historical_data(
 
     # Rule 7: NO SYNTHETIC DATA in production AI. Raise explicit DATA_UNAVAILABLE.
     raise RuntimeError(f"DATA_UNAVAILABLE: Real market data could not be fetched for {symbol} ({timeframe}).")
+
+ORDERBOOK_CACHE: Dict[str, Dict[str, Any]] = {}
+
+def fetch_orderbook_imbalance(symbol: str) -> Dict[str, Any]:
+    """
+    Fetches live Binance L2 Order Book depth (top 20 bids vs asks) with a 3-second TTL cache.
+    Returns real-time bid/ask pressure imbalance in [-1.0, +1.0] and buy/sell pressure percentages.
+    """
+    norm = normalize_symbol(symbol)
+    bin_sym = norm.get("binance")
+    if not bin_sym or norm.get("is_forex"):
+        return {"imbalance": 0.0, "top5_imbalance": 0.0, "buy_pct": 50, "sell_pct": 50, "live": False}
+
+    now = time.time()
+    cached = ORDERBOOK_CACHE.get(bin_sym)
+    if cached and (now - cached["ts"]) < 3.0:
+        return cached["data"]
+
+    headers = {"X-MBX-APIKEY": BINANCE_API_KEY} if BINANCE_API_KEY else {}
+    for host in ["api3.binance.com", "data-api.binance.vision", "api1.binance.com"]:
+        try:
+            url = f"https://{host}/api/v3/depth?symbol={bin_sym}&limit=20"
+            resp = SESSION.get(url, headers=headers, timeout=1.5)
+            if resp.status_code == 200:
+                d = resp.json()
+                bids = d.get("bids", [])
+                asks = d.get("asks", [])
+                if bids and asks:
+                    bid20 = sum(float(b[1]) for b in bids[:20])
+                    ask20 = sum(float(a[1]) for a in asks[:20])
+                    bid5 = sum(float(b[1]) for b in bids[:5])
+                    ask5 = sum(float(a[1]) for a in asks[:5])
+
+                    imb20 = (bid20 - ask20) / max(bid20 + ask20, 1e-9)
+                    imb5 = (bid5 - ask5) / max(bid5 + ask5, 1e-9)
+                    weighted_imb = 0.60 * imb5 + 0.40 * imb20
+                    buy_pct = int(round(min(90, max(10, (0.5 + 0.5 * weighted_imb) * 100))))
+                    res = {
+                        "imbalance": round(float(weighted_imb), 4),
+                        "top5_imbalance": round(float(imb5), 4),
+                        "top20_imbalance": round(float(imb20), 4),
+                        "buy_pct": buy_pct,
+                        "sell_pct": 100 - buy_pct,
+                        "live": True,
+                    }
+                    ORDERBOOK_CACHE[bin_sym] = {"ts": now, "data": res}
+                    return res
+        except Exception:
+            continue
+
+    return cached["data"] if cached else {"imbalance": 0.0, "top5_imbalance": 0.0, "buy_pct": 50, "sell_pct": 50, "live": False}
 
 def generate_mock_synthetic_data(symbol: str, timeframe: str = '5m', limit: int = 500) -> pd.DataFrame:
     """

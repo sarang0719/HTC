@@ -2,16 +2,16 @@
   "model_version": "PAXGUSDT_3m_v4",
   "model_name": "PAXGUSDT_3m",
   "target": "ATR_NORMALIZED_3_CLASS",
-  "training_timestamp": "2026-11-30T16:51:57.677721+00:00",
-  "train_samples": 8438,
+  "training_timestamp": "2026-11-30T18:46:14.682681+00:00",
+  "train_samples": 8439,
   "test_samples": 2813,
-  "out_of_sample_accuracy": 51.55,
-  "profit_accuracy": 51.59,
-  "profit_ratio": 51.59,
-  "conviction_threshold": 0.55,
-  "buy_precision": 51.03,
-  "sell_precision": 51.74,
-  "profit_factor": 0.97,
+  "out_of_sample_accuracy": 50.91,
+  "profit_accuracy": 51.02,
+  "profit_ratio": 51.02,
+  "conviction_threshold": 0.57,
+  "buy_precision": 50.07,
+  "sell_precision": 51.22,
+  "profit_factor": 0.93,
   "features": [
     "ATR_Pct",
     "ATR_Expansion_Ratio",
@@ -112,6 +112,12 @@
     "Hour_Cos",
     "London_NY_Session",
     "Asia_Session",
+    "Taker_Buy_Ratio",
+    "Taker_Net_Delta",
+    "True_CVD_5",
+    "True_CVD_14",
+    "Taker_Delta_Divergence",
+    "Active_Liquidity_Flag",
     "Regime_Trend_Up",
     "Regime_Trend_Down",
     "Regime_Range",
@@ -119,7 +125,7 @@
     "Regime_Low_Vol",
     "Regime_Breakout"
   ],
-  "feature_count": 105,
+  "feature_count": 111,
   "classes": [
     1,
     2
@@ -127,5 +133,5 @@
   "symbol": "PAXGUSDT",
   "timeframe": "3m",
   "k_factor": 0.28,
-  "dataset_rows": 11251
+  "dataset_rows": 11252
 }

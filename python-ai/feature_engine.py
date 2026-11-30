@@ -323,7 +323,7 @@ def generate_features(df: pd.DataFrame, drop_warmup: bool = True) -> pd.DataFram
     typical_price = (high_series + low_series + close_series) / 3.0
     cum_vp = (typical_price * vol_series).rolling(40, min_periods=1).sum()
     cum_v = vol_series.rolling(40, min_periods=1).sum()
-    vwap_40 = cum_vp / np.maximum(cum_v, 1e-6)
+    vwap_40 = np.where(cum_v > 1e-6, cum_vp / np.maximum(cum_v, 1e-6), close_series)
     df['VWAP_Dist_ATR'] = (close_series - vwap_40) / safe_atr
 
     # H. RSI Structural Divergence
@@ -386,6 +386,25 @@ def generate_features(df: pd.DataFrame, drop_warmup: bool = True) -> pd.DataFram
         k_cols['Hour_Cos'] = 1.0
         k_cols['London_NY_Session'] = 0.0
         k_cols['Asia_Session'] = 0.0
+
+    # L. Real Binance Taker Buy/Sell Order Flow & CVD Features (fallback to CLV proxy if absent)
+    if 'taker_buy_vol' in df.columns:
+        tb_vol = pd.to_numeric(df['taker_buy_vol'], errors='coerce').fillna(0.0).clip(lower=0.0)
+        taker_ratio = np.where(vol_series > 1e-6, (tb_vol / np.maximum(vol_series, 1e-6)).clip(0.0, 1.0), 0.5)
+    else:
+        clv_01 = ((close_np - low_np) / safe_range).clip(0.0, 1.0)
+        taker_ratio = np.where(vol_series > 1e-6, clv_01, 0.5)
+
+    taker_ratio_s = pd.Series(taker_ratio, index=df.index)
+    net_delta_ratio = (2.0 * taker_ratio_s) - 1.0  # -1.0 (100% sell) to +1.0 (100% buy)
+    k_cols['Taker_Buy_Ratio'] = taker_ratio_s
+    k_cols['Taker_Net_Delta'] = net_delta_ratio
+    k_cols['True_CVD_5'] = net_delta_ratio.rolling(5, min_periods=1).mean()
+    k_cols['True_CVD_14'] = net_delta_ratio.rolling(14, min_periods=1).mean()
+    # Order flow divergence: price return vs aggressive taker delta (absorptions/traps)
+    ret_sign = np.sign(close_series - open_series)
+    k_cols['Taker_Delta_Divergence'] = net_delta_ratio - (ret_sign * 0.5)
+    k_cols['Active_Liquidity_Flag'] = ((vol_series > 0.0) & ((high_series - low_series) > 0.0)).astype(float)
 
     df = df.drop(columns=[c for c in k_cols if c in df.columns], errors='ignore')
     df = pd.concat([df, pd.DataFrame(k_cols, index=df.index)], axis=1)
