@@ -589,7 +589,7 @@ def fetch_orderbook_imbalance(symbol: str) -> Dict[str, Any]:
                     imb20 = (bid20 - ask20) / max(bid20 + ask20, 1e-9)
                     imb5 = (bid5 - ask5) / max(bid5 + ask5, 1e-9)
                     weighted_imb = 0.60 * imb5 + 0.40 * imb20
-                    buy_pct = int(round(min(90, max(10, (0.5 + 0.5 * weighted_imb) * 100))))
+                    buy_pct = round(min(90, max(10, (0.5 + 0.5 * weighted_imb) * 100)))
                     res = {
                         "imbalance": round(float(weighted_imb), 4),
                         "top5_imbalance": round(float(imb5), 4),

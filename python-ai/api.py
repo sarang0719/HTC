@@ -1013,7 +1013,7 @@ async def get_prediction(req: PredictionRequest):
     ob_book = fetch_orderbook_imbalance(mapped_market)
     candle_buy_pct = round(min(88, max(50, 50 + (body / range_c) * 38))) if close_p >= open_p else round(max(12, min(50, 50 - (body / range_c) * 38)))
     if ob_book.get("live"):
-        buy_pct = int(round(0.55 * float(ob_book["buy_pct"]) + 0.45 * float(candle_buy_pct)))
+        buy_pct = round(0.55 * float(ob_book["buy_pct"]) + 0.45 * float(candle_buy_pct))
     else:
         buy_pct = candle_buy_pct
     sell_pct = 100 - buy_pct

@@ -151,7 +151,7 @@ def train_model(
         "profit_factor": profit_factor,
         "features": features,
         "feature_count": len(features),
-        "classes": [int(c) for c in classes]
+        "classes": list(map(int, classes))
     }
     if metadata_extra:
         metadata.update(metadata_extra)
