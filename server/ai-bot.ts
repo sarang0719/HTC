@@ -48,7 +48,7 @@ export function startAiBotEngine() {
             body: JSON.stringify({
               symbol: sym,
               timeframe: "1m",
-              min_confidence: 60.0
+              min_confidence: 58.0
             }),
             signal: AbortSignal.timeout(4000)
           });

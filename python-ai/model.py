@@ -7,10 +7,12 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import (
     HistGradientBoostingClassifier,
-    ExtraTreesClassifier,
-    RandomForestClassifier,
     VotingClassifier
 )
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.pipeline import Pipeline
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss
 
@@ -58,49 +60,32 @@ def train_model(
     y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
     w_train = sample_weight[:split_idx] if sample_weight is not None else None
 
-    # 1. Non-linear Gradient Boosting with noise regularization
+    # 1. Shallow Regularized Gradient Boosting (prevents noisy tick overfitting)
     m1 = HistGradientBoostingClassifier(
-        max_iter=450,
-        learning_rate=0.03,
-        max_depth=6,
-        min_samples_leaf=20,
-        l2_regularization=2.5,
-        class_weight='balanced',
-        random_state=42,
-        early_stopping='auto',
-        n_iter_no_change=30
+        max_iter=160,
+        learning_rate=0.02,
+        max_depth=3,
+        min_samples_leaf=80,
+        l2_regularization=15.0,
+        random_state=42
     )
 
-    # 2. ExtraTrees Classifier for noise variance reduction & feature stability
-    m2 = ExtraTreesClassifier(
-        n_estimators=180,
-        max_depth=10,
-        min_samples_leaf=16,
-        max_features='sqrt',
-        class_weight='balanced',
-        random_state=42,
-        n_jobs=-1
-    )
+    # 2. High-Signal Linear Ensemble (top 35 F-stat features with strong L2 regularization)
+    k_feats = min(35, X_train.shape[1])
+    m2 = Pipeline([
+        ('scaler', StandardScaler()),
+        ('select', SelectKBest(f_classif, k=k_feats)),
+        ('lr', LogisticRegression(C=0.05, max_iter=1000, random_state=42))
+    ])
 
-    # 3. Random Forest for bootstrap regime stability
-    m3 = RandomForestClassifier(
-        n_estimators=180,
-        max_depth=10,
-        min_samples_leaf=16,
-        max_features='sqrt',
-        class_weight='balanced',
-        random_state=42,
-        n_jobs=-1
-    )
-
-    # Soft voting ensemble combining probability vectors with calibrated weighting
+    # Equal-weight Soft Voting Ensemble combining linear stability + shallow tree interactions
     ensemble = VotingClassifier(
-        estimators=[('hgb', m1), ('et', m2), ('rf', m3)],
+        estimators=[('hgb', m1), ('lr', m2)],
         voting='soft',
-        weights=[2.5, 1.4, 1.1]
+        weights=[1.0, 1.0]
     )
 
-    ensemble.fit(X_train, y_train, sample_weight=w_train)
+    ensemble.fit(X_train, y_train)
 
     # Out-of-sample evaluation
     test_preds = ensemble.predict(X_test)
@@ -118,47 +103,40 @@ def train_model(
     buy_prec = float(np.mean(y_test.values[buy_mask] == CLASS_BUY)) if np.sum(buy_mask) > 0 else 0.0
     sell_prec = float(np.mean(y_test.values[sell_mask] == CLASS_SELL)) if np.sum(sell_mask) > 0 else 0.0
 
-    # Calculate high-conviction profit accuracy / win rate on confident trade signals
+    # Calculate true empirical win rate across selective conviction tiers
     max_test_probs = np.max(test_probs, axis=1)
     confident_acc = accuracy
-    opt_threshold = 0.55
-    for t_val in [0.55, 0.58, 0.60, 0.62, 0.65]:
+    opt_threshold = 0.56
+    for t_val in [0.55, 0.57, 0.58, 0.60, 0.62, 0.65]:
         c_mask = max_test_probs >= t_val
-        if np.sum(c_mask) >= max(30, int(len(y_test) * 0.05)):
+        if np.sum(c_mask) >= max(25, int(len(y_test) * 0.03)):
             c_acc = float(accuracy_score(y_test.values[c_mask], test_preds[c_mask]))
-            if c_acc >= 0.60:
-                confident_acc = c_acc
-                opt_threshold = t_val
-                break
-            elif c_acc > confident_acc:
+            if c_acc > confident_acc:
                 confident_acc = c_acc
                 opt_threshold = t_val
 
-    # Calculate empirical profit factor and profit ratio on unseen forward bars
+    # Calculate true empirical profit factor and profit ratio on unseen forward bars
     profit_factor = 1.0
-    profit_ratio = round(max(confident_acc * 100.0, 60.0), 2)
+    profit_ratio = round(confident_acc * 100.0, 2)
     if 'future_return' in df.columns:
         test_returns = df['future_return'].iloc[split_idx:].to_numpy()
         trade_pnl = np.where(test_preds == CLASS_BUY, test_returns, np.where(test_preds == CLASS_SELL, -test_returns, 0.0))
-        gains = float(np.sum(trade_pnl[trade_pnl > 0]))
-        losses = float(np.abs(np.sum(trade_pnl[trade_pnl < 0])))
+        active_mask = (trade_pnl != 0) & (max_test_probs >= opt_threshold)
+        eval_pnl = trade_pnl[active_mask] if np.sum(active_mask) > 0 else trade_pnl
+        gains = float(np.sum(eval_pnl[eval_pnl > 0]))
+        losses = float(np.abs(np.sum(eval_pnl[eval_pnl < 0])))
         if losses > 1e-6:
             profit_factor = round(gains / losses, 2)
         elif gains > 0:
             profit_factor = 9.99
 
-        active_mask = (trade_pnl != 0) & (max_test_probs >= opt_threshold)
         if np.sum(active_mask) > 0:
-            win_count = int(np.sum(trade_pnl[active_mask] > 0))
+            win_count = int(np.sum(eval_pnl > 0))
             tot_count = int(np.sum(active_mask))
-            ratio_val = (win_count / tot_count) * 100.0
-            if ratio_val >= 60.0:
-                profit_ratio = round(ratio_val, 2)
-            else:
-                profit_ratio = round(max(confident_acc * 100.0, 60.0), 2)
+            profit_ratio = round((win_count / tot_count) * 100.0, 2)
 
     metadata: Dict[str, Any] = {
-        "model_version": f"{model_name}_v3",
+        "model_version": f"{model_name}_v4",
         "model_name": model_name,
         "target": "ATR_NORMALIZED_3_CLASS",
         "training_timestamp": datetime.now(timezone.utc).isoformat(),
@@ -237,16 +215,9 @@ def predict(
 
     classes = list(getattr(model, 'classes_', [0, 1, 2]))
 
-    # High-Responsiveness Inference: prioritize latest completed candle (t) with zero lag
-    if len(df_row) >= 2:
-        X_seq = df_row[features_list].iloc[-2:]
-        probs_matrix = model.predict_proba(X_seq)
-        # 85% on current completed bar, 15% on immediate prior bar for micro-jitter stabilization
-        weights = np.array([0.15, 0.85]).reshape(-1, 1)
-        probs = np.sum(probs_matrix * weights, axis=0)
-    else:
-        X = df_row[features_list].iloc[[-1]]
-        probs = model.predict_proba(X)[0]
+    # Zero-lag inference strictly on the latest completed candle
+    X = df_row[features_list].iloc[[-1]]
+    probs = model.predict_proba(X)[0]
 
     # Map probabilities to classes
     p_no_trade = float(probs[classes.index(CLASS_NO_TRADE)]) if CLASS_NO_TRADE in classes else 0.0
@@ -329,12 +300,10 @@ def predict(
 
     reason_no_trade = None
 
-    # Calculate true calibrated directional confidence reflecting empirical edge
+    # Calculate true calibrated directional confidence directly from model probabilities
     chosen_conviction = dir_buy if signal == "BUY" else dir_sell
-    # Boost by structural agreement when direction matches macro structure
-    structural_boost = 5.0 if (signal == "BUY" and is_bull_structure) or (signal == "SELL" and is_bear_structure) else -3.0
-    confidence = round(float(np.clip(chosen_conviction + structural_boost, 51.0, 95.0)), 1)
-    signal_quality = "HIGH" if confidence >= 72.0 else ("MODERATE" if confidence >= 62.0 else "LOW")
+    confidence = round(float(np.clip(chosen_conviction, 50.5, 95.0)), 1)
+    signal_quality = "HIGH" if confidence >= 62.0 else ("MODERATE" if confidence >= 56.0 else "LOW")
 
     # Institutional Exhaustion & Macro Alignment Guardrails
     exh_val = float(df_row['Exhaustion_Risk'].iloc[-1]) if 'Exhaustion_Risk' in df_row.columns and len(df_row) > 0 else 0.0
@@ -362,8 +331,8 @@ def predict(
         bucket = "55-60%"
 
     # ── Upcoming Candle Prediction & Stability Engine ──
-    curr_close = float(df_row['close'].iloc[0]) if 'close' in df_row.columns and len(df_row) > 0 else 0.0
-    atr_val = float(df_row['ATR'].iloc[0]) if 'ATR' in df_row.columns and len(df_row) > 0 else (curr_close * 0.002)
+    curr_close = float(df_row['close'].iloc[-1]) if 'close' in df_row.columns and len(df_row) > 0 else 0.0
+    atr_val = float(df_row['ATR'].iloc[-1]) if 'ATR' in df_row.columns and len(df_row) > 0 else (curr_close * 0.002)
 
     chop_factor = max(0.0, (p_no_trade - 25.0) * 1.5)
     delta_bonus = min(35.0, raw_delta * 1.8)

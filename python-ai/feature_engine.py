@@ -30,17 +30,19 @@ def detect_market_regime(df: pd.DataFrame) -> pd.DataFrame:
     is_breakout = (vol_surge >= 1.8) & (atr_exp >= 1.3) & (np.abs(ema20_slope) > 0.0005)
     is_range = (~is_trend_up) & (~is_trend_down) & (~is_breakout) & (~is_high_vol) & (~is_low_vol)
 
-    df['Regime_Trend_Up'] = is_trend_up.astype(float)
-    df['Regime_Trend_Down'] = is_trend_down.astype(float)
-    df['Regime_Range'] = is_range.astype(float)
-    df['Regime_High_Vol'] = is_high_vol.astype(float)
-    df['Regime_Low_Vol'] = is_low_vol.astype(float)
-    df['Regime_Breakout'] = is_breakout.astype(float)
-
-    # High-speed vectorized string categorization without Python row loops
     conditions = [is_breakout, is_high_vol, is_trend_up, is_trend_down, is_low_vol]
     choices = ["BREAKOUT", "HIGH_VOLATILITY", "TREND_UP", "TREND_DOWN", "LOW_VOLATILITY"]
-    df['market_regime'] = np.select(conditions, choices, default="RANGE")
+    regime_df = pd.DataFrame({
+        'Regime_Trend_Up': is_trend_up.astype(float),
+        'Regime_Trend_Down': is_trend_down.astype(float),
+        'Regime_Range': is_range.astype(float),
+        'Regime_High_Vol': is_high_vol.astype(float),
+        'Regime_Low_Vol': is_low_vol.astype(float),
+        'Regime_Breakout': is_breakout.astype(float),
+        'market_regime': np.select(conditions, choices, default="RANGE")
+    }, index=df.index)
+    df = df.drop(columns=[c for c in regime_df.columns if c in df.columns], errors='ignore')
+    df = pd.concat([df, regime_df], axis=1)
 
     return df
 
@@ -250,8 +252,8 @@ def generate_features(df: pd.DataFrame, drop_warmup: bool = True) -> pd.DataFram
     bb_span = np.maximum(bb_u - bb_l, 1e-6)
     df['BB_PctB'] = (close_np - bb_l) / bb_span
 
-    avg_vol = np.maximum(float(np.mean(vol_np)), 1e-6)
-    df['Volume_Absorption'] = (vol_np / avg_vol) / (np.maximum(np.abs(body_val), 0.00001) / safe_atr)
+    vol_ma50 = np.maximum(vol_series.rolling(50, min_periods=1).mean().to_numpy(dtype=float), 1e-6)
+    df['Volume_Absorption'] = (vol_np / vol_ma50) / (np.maximum(np.abs(body_val), 0.00001) / safe_atr)
 
     ema9_np = df['EMA_9'].to_numpy()
     ema20_np = df['EMA_20'].to_numpy()
@@ -273,7 +275,7 @@ def generate_features(df: pd.DataFrame, drop_warmup: bool = True) -> pd.DataFram
     df['Trend_Persistence_5'] = (body_dir + prev1_dir + prev2_dir + prev3_dir + prev4_dir) / 5.0
     df['Directional_Flow_10'] = pd.Series(body_dir, index=df.index).rolling(10, min_periods=1).mean()
     df['Wick_Directional_Imbalance'] = (lower_wick - upper_wick) / safe_range
-    df['Volume_Price_Agreement'] = (vol_np / avg_vol) * body_dir
+    df['Volume_Price_Agreement'] = (vol_np / vol_ma50) * body_dir
     df['Higher_High_Lower_Low'] = np.where((high_np > prev_high) & (low_np > prev_low), 1.0, np.where((high_np < prev_high) & (low_np < prev_low), -1.0, 0.0))
 
     rsi_np = rsi_s.to_numpy()
@@ -339,6 +341,54 @@ def generate_features(df: pd.DataFrame, drop_warmup: bool = True) -> pd.DataFram
     # J. Dynamic Swing Liquidity Proximity
     df['Swing_High_Dist_ATR'] = (high_series.rolling(15, min_periods=1).max() - close_series) / safe_atr
     df['Swing_Low_Dist_ATR'] = (close_series - low_series.rolling(15, min_periods=1).min()) / safe_atr
+
+    # K. Short-Horizon Candle Microstructure, Gaps & Mean-Reversion Alpha
+    prev_c_s = close_series.shift(1).fillna(open_series)
+    prev1_range = np.maximum(high_series.shift(1) - low_series.shift(1), 1e-6)
+    prev0_c2c_atr = (close_series - prev_c_s) / safe_atr
+    prev1_c2c_atr = (close_series.shift(1) - close_series.shift(2)).fillna(0.0) / safe_atr
+    bdir_s = pd.Series(body_dir, index=df.index)
+    autocorr_step = (bdir_s * bdir_s.shift(1)).fillna(0.0)
+    range_s = pd.Series(range_val, index=df.index)
+
+    k_cols: dict[str, Any] = {
+        'Open_Gap_ATR': (open_series - prev_c_s) / safe_atr,
+        'Open_Gap_Pct': (open_series - prev_c_s) / np.maximum(prev_c_s, 1e-6),
+        'Prev1_Body_ATR': (close_series.shift(1) - open_series.shift(1)).fillna(0.0) / safe_atr,
+        'Prev2_Body_ATR': (close_series.shift(2) - open_series.shift(2)).fillna(0.0) / safe_atr,
+        'Prev3_Body_ATR': (close_series.shift(3) - open_series.shift(3)).fillna(0.0) / safe_atr,
+        'Prev0_C2C_ATR': prev0_c2c_atr,
+        'Prev1_C2C_ATR': prev1_c2c_atr,
+        'Prev1_Close_Pos_Range': ((close_series.shift(1) - low_series.shift(1)) / prev1_range).fillna(0.5),
+        'Prev1_Upper_Wick': ((high_series.shift(1) - np.maximum(open_series.shift(1), close_series.shift(1))) / prev1_range).fillna(0.0),
+        'Prev1_Lower_Wick': ((np.minimum(open_series.shift(1), close_series.shift(1)) - low_series.shift(1)) / prev1_range).fillna(0.0),
+        'Local_Autocorr_10': autocorr_step.rolling(10, min_periods=1).mean(),
+        'Local_Autocorr_30': autocorr_step.rolling(30, min_periods=1).mean(),
+        'Mean_Rev_Pressure': -1.0 * (prev0_c2c_atr + prev1_c2c_atr) * (1.0 - df['Efficiency_Ratio_10']),
+        'Range_Ratio_5': range_s / np.maximum(range_s.rolling(5, min_periods=1).mean(), 1e-6),
+    }
+
+    for w in [3, 5, 10, 20]:
+        rm = close_series.rolling(w, min_periods=1).mean()
+        rs = close_series.rolling(w, min_periods=1).std().fillna(0.0)
+        k_cols[f'ZScore_{w}'] = (close_series - rm) / np.maximum(rs, safe_atr * 0.1)
+
+    # Cyclical UTC Time-of-Day session encodings
+    if 'timestamp' in df.columns:
+        ts_dt = pd.to_datetime(df['timestamp'], errors='coerce')
+        hr = ts_dt.dt.hour.fillna(12).to_numpy(dtype=float)
+        k_cols['Hour_Sin'] = np.sin(2.0 * np.pi * hr / 24.0)
+        k_cols['Hour_Cos'] = np.cos(2.0 * np.pi * hr / 24.0)
+        k_cols['London_NY_Session'] = ((hr >= 12) & (hr <= 17)).astype(float)
+        k_cols['Asia_Session'] = ((hr >= 0) & (hr <= 7)).astype(float)
+    else:
+        k_cols['Hour_Sin'] = 0.0
+        k_cols['Hour_Cos'] = 1.0
+        k_cols['London_NY_Session'] = 0.0
+        k_cols['Asia_Session'] = 0.0
+
+    df = df.drop(columns=[c for c in k_cols if c in df.columns], errors='ignore')
+    df = pd.concat([df, pd.DataFrame(k_cols, index=df.index)], axis=1)
 
     # ── 12. Market Regime Classification ──
     df = detect_market_regime(df)

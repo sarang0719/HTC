@@ -6,81 +6,59 @@ from dataset import fetch_historical_data
 from feature_engine import generate_features
 from model import train_model
 
-def prepare_target(df: pd.DataFrame, k_factor: float = 0.20, horizon_bars: int = 3) -> pd.DataFrame:
+def prepare_target(df: pd.DataFrame, k_factor: float = 0.20, horizon_bars: int = 1) -> pd.DataFrame:
     """
-    High-Precision Market Direction Target Formulation (Macro Trend & Forward Horizon Movement):
-    1 = BUY / CALL (Market is Moving Up / Bullish Trend Expansion)
-    2 = SELL / PUT (Market is Moving Down / Bearish Trend Expansion)
-    
-    Instead of single-bar micro-candle body noise (c1 > o1), we evaluate:
-    - Multi-bar forward price trajectory (t+1, t+2, t+3, t+5 forward returns)
-    - Trend Alignment (EMA_9, EMA_20, EMA_50 structure, MACD momentum)
-    - Decisive trend follow-through:
-      * When market structure is Bearish and forward drift is downward -> SELL (2)
-      * When market structure is Bullish and forward drift is upward -> BUY (1)
-    - High sample weights for decisive trend expansion moves; low weights for sideways chop.
+    True Next-Candle Trade Outcome Target Formulation (Zero Tie-Bias):
+    1 = BUY / CALL  (next candle closes strictly higher than current close)
+    2 = SELL / PUT  (next candle closes strictly lower than current close)
+
+    Drops exact zero-change flat ticks (c1 == curr_close) before fitting so
+    low-liquidity flat bars never create an artificial SELL class imbalance.
     """
     df = df.copy()
     curr_close = df['close']
     c1 = df['close'].shift(-1)
     o1 = df['open'].shift(-1)
-    c2 = df['close'].shift(-2)
-    c3 = df['close'].shift(-3)
-    c5 = df['close'].shift(-5)
 
-    # Multi-horizon forward returns
+    # Next-candle close-to-close return (exact binary option settlement PnL)
     r1 = (c1 - curr_close) / np.maximum(curr_close, 1e-6)
-    r2 = (c2 - curr_close) / np.maximum(curr_close, 1e-6)
-    r3 = (c3 - curr_close) / np.maximum(curr_close, 1e-6)
-    r5 = (c5 - curr_close) / np.maximum(curr_close, 1e-6)
+    color_up = c1 > o1
 
-    # Weighted forward price trajectory (multi-bar forward drift)
-    drift = 0.45 * r1 + 0.30 * r2 + 0.15 * r3 + 0.10 * r5
+    # Drop the final row (NaN next candle) and exact zero-change flat ties
+    valid_mask = c1.notna() & (c1 != curr_close)
+    df = df.loc[valid_mask].copy().reset_index(drop=True)
+
+    c1_v = c1.loc[valid_mask].to_numpy()
+    curr_v = curr_close.loc[valid_mask].to_numpy()
+    r1_v = r1.loc[valid_mask].to_numpy()
+
+    target = np.where(c1_v > curr_v, 1, 2)
 
     atr = df['ATR'] if 'ATR' in df.columns else (df['high'] - df['low'])
-    atr_pct = atr / np.maximum(curr_close, 1e-6)
-
-    # Macro trend signals from indicators
-    ema9 = df['EMA_9'] if 'EMA_9' in df.columns else curr_close.ewm(span=9).mean()
-    ema20 = df['EMA_20'] if 'EMA_20' in df.columns else curr_close.ewm(span=20).mean()
-    ema50 = df['EMA_50'] if 'EMA_50' in df.columns else curr_close.ewm(span=50).mean()
-
-    # Trend structure scoring
-    trend_up = (curr_close >= ema20) | (ema9 >= ema20)
-    trend_down = (curr_close <= ema20) | (ema9 <= ema20)
-
-    # Market Direction Target formulation:
-    # If market is trending up and forward trajectory is positive (or non-negative) -> BUY (1)
-    # If market is trending down and forward trajectory is negative (or non-positive) -> SELL (2)
-    target = np.where(drift >= 0, 1, 2)
-    # During strong trend down: even if a micro 1-bar wick is green, market direction is SELL
-    target = np.where(trend_down & (drift <= 0.05 * atr_pct), 2, target)
-    # During strong trend up: even if a micro 1-bar wick is red, market direction is BUY
-    target = np.where(trend_up & (drift >= -0.05 * atr_pct), 1, target)
+    atr_pct = np.maximum(atr.to_numpy() / np.maximum(curr_v, 1e-6), 1e-6)
 
     df['target'] = target
-    df['future_return'] = drift
+    df['future_return'] = r1_v
 
-    # Sample weights: heavily reward decisive trend expansions, suppress flat doji noise
-    trend_impulse = np.abs(drift) / (atr_pct + 1e-6)
-    impulse_weight = np.clip(trend_impulse, 0.6, 4.0)
-    flat_suppression = np.where(np.abs(drift) < 0.08 * atr_pct, 0.4, 1.3)
-    recency_weight = np.linspace(0.85, 1.35, len(df))
-    df['sample_weight'] = impulse_weight * flat_suppression * recency_weight
-    df = df.iloc[:-5].reset_index(drop=True)
+    move_atr = np.abs(r1_v) / atr_pct
+    impulse_weight = np.clip(move_atr, 0.35, 2.5)
+    recency_weight = np.linspace(0.80, 1.30, len(df))
+    df['sample_weight'] = impulse_weight * recency_weight
     return df
 
 def run_training(
     symbol: str,
     timeframe: str = '5m',
-    limit: int = 6000,
-    k_factor: float = 0.32
+    limit: int = 10000,
+    k_factor: float = 0.28,
+    use_cache: bool = False
 ) -> Optional[Any]:
+    import shutil
     print(f"\n=================================================================")
     print(f"  Training Canonical AI Candle Model: {symbol} ({timeframe})")
     print(f"=================================================================")
     try:
-        df = fetch_historical_data(symbol, timeframe, limit=limit)
+        df = fetch_historical_data(symbol, timeframe, limit=limit, use_cache=use_cache)
     except Exception as err:
         print(f"[-] Could not fetch data for {symbol} ({timeframe}): {err}")
         return None
@@ -105,7 +83,18 @@ def run_training(
     }
 
     model, acc, metadata = train_model(df_prepared, 'target', model_name, metadata_extra=metadata_extra)
-    print(f"[+] Successfully trained & calibrated {model_name}. Out-of-sample accuracy: {acc * 100:.2f}%\n")
+    print(f"[+] Successfully trained & calibrated {model_name}. OOS Acc: {acc * 100:.2f}% | Profit Ratio: {metadata.get('profit_ratio')}% | PF: {metadata.get('profit_factor')}\n")
+
+    # Sync canonical aliases so XAUUSD and BTCUSD never serve stale legacy weights
+    alias_map = {"BTCUSDT": "BTCUSD", "PAXGUSDT": "XAUUSD"}
+    if symbol in alias_map:
+        alias_sym = alias_map[symbol]
+        model_dir = os.path.join(os.path.dirname(__file__), "saved_models")
+        for suffix in [".pkl", "_features.pkl", "_metadata.json"]:
+            src = os.path.join(model_dir, f"{symbol}_{timeframe}{suffix}")
+            dst = os.path.join(model_dir, f"{alias_sym}_{timeframe}{suffix}")
+            if os.path.exists(src):
+                shutil.copy2(src, dst)
     return model
 
 def train_four_timeframes(symbol: str = "BTCUSDT"):
@@ -128,13 +117,13 @@ def train_four_timeframes(symbol: str = "BTCUSDT"):
     return results
 
 if __name__ == "__main__":
-    markets = ["BTCUSDT", "PAXGUSDT"]
+    markets = ["BTCUSDT", "PAXGUSDT", "ETHUSDT"]
     timeframes = ["1m", "3m", "5m", "15m", "30m", "1h"]
 
     for m in markets:
         for tf in timeframes:
             try:
-                run_training(m, tf, limit=20000, k_factor=0.28)
+                run_training(m, tf, limit=10000, k_factor=0.28, use_cache=False)
             except Exception as e:
                 print(f"[-] Error training {m}_{tf}: {e}")
 

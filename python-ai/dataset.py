@@ -323,8 +323,11 @@ def fetch_historical_data(
     is_metals = norm.get("is_metals", False)
     td_sym = norm.get("twelvedata")
 
-    # Priority 1 for Forex & Metals: TwelveData (Genuine Live Interbank Feeds)
-    if (is_forex or is_metals) and td_sym and TWELVEDATA_API_KEY and limit <= 5000:
+    # Priority 1 for Forex & non-Binance Metals: TwelveData (Live Interbank Feeds)
+    # Note: Gold (XAUUSD / PAXGUSDT) is served 24/7 via Binance PAXGUSDT in market-data.routes.ts,
+    # so Gold MUST use Binance as primary to maintain 1:1 feed consistency with live chart & training.
+    use_twelvedata_primary = is_forex or (is_metals and norm.get("binance") != "PAXGUSDT")
+    if use_twelvedata_primary and td_sym and TWELVEDATA_API_KEY and limit <= 5000:
         try:
             td_int_map = {
                 "1m": "1min", "2m": "1min", "3m": "5min", "5m": "5min",

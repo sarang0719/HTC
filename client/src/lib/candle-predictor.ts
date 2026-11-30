@@ -496,6 +496,19 @@ export function predictNextCandle(
   const greenCount = recent3.filter(x => x.close > x.open).length;
   const netMove3 = c.close - recent3[0].open;
 
+  // ── Causal Real-Time Regime Autocorrelation (Mean-Reversion vs Momentum) ──
+  const acStart = Math.max(1, n - 24);
+  let acSum = 0;
+  let acCount = 0;
+  for (let i = acStart; i <= n; i++) {
+    const d0 = src[i].close >= src[i].open ? 1 : -1;
+    const d1 = src[i - 1].close >= src[i - 1].open ? 1 : -1;
+    acSum += d0 * d1;
+    acCount++;
+  }
+  const localAutocorr = acCount > 0 ? acSum / acCount : 0;
+  const isMeanRevertingRegime = localAutocorr <= -0.05 || (isGold && candleSeconds >= 300);
+
   // ── High-Accuracy Exhaustion & Reversal Detection ──────────
   const isUpperWickRejection = upperWickRatio >= 0.30;
   const isLowerWickRejection = lowerWickRatio >= 0.30;
@@ -513,12 +526,16 @@ export function predictNextCandle(
     direction = "BUY";
   } else if (isPerfectBear) {
     direction = "SELL";
-  } else if (isRedCandle && (posInRange < 0.45 || isBreakdown || redCount >= 2 || netMove3 < 0)) {
-    // Clear selling momentum: MUST BE SELL
+  } else if (isMeanRevertingRegime && greenCount >= 2 && (rsiV >= 58 || posInRange > 0.60)) {
+    // Mean-reverting pullback after multi-bar green streak
     direction = "SELL";
-  } else if (isGreenCandle && (posInRange > 0.55 || isBreakout || greenCount >= 2 || netMove3 > 0)) {
-    // Clear buying momentum: MUST BE BUY
+  } else if (isMeanRevertingRegime && redCount >= 2 && (rsiV <= 42 || posInRange < 0.40)) {
+    // Mean-reverting bounce after multi-bar red streak
     direction = "BUY";
+  } else if (isRedCandle && (posInRange < 0.45 || isBreakdown || redCount >= 2 || netMove3 < 0)) {
+    direction = isMeanRevertingRegime ? "BUY" : "SELL";
+  } else if (isGreenCandle && (posInRange > 0.55 || isBreakout || greenCount >= 2 || netMove3 > 0)) {
+    direction = isMeanRevertingRegime ? "SELL" : "BUY";
   } else if (bearW > bullW || isRedCandle) {
     direction = "SELL";
   } else if (bullW > bearW || isGreenCandle) {
