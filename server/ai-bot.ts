@@ -17,8 +17,11 @@ import { fetchBinanceKlinesFast } from "./routes/market-data.routes";
 export function startAiBotEngine() {
   console.log("Starting auto-trade engine (SMA/momentum signal, real wallet balances)...");
 
-  // Runs every 5 seconds for fast demo profit accumulation
+  // Runs every 5 seconds for fast demo profit accumulation (with overlap guard)
+  let isAiBotTickRunning = false;
   setInterval(async () => {
+    if (isAiBotTickRunning) return;
+    isAiBotTickRunning = true;
     try {
       // 1. Find all users who consented to AI Auto-Trade
       const activeUsers = await db.select().from(users).where(eq(users.autoTradeEnabled, true));
@@ -201,6 +204,8 @@ export function startAiBotEngine() {
 
     } catch (err) {
       console.error("AI Bot Engine Error:", err);
+    } finally {
+      isAiBotTickRunning = false;
     }
   }, 5000);
 }

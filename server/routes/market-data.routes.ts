@@ -106,6 +106,14 @@ router.get(api.instruments.get.path, async (req: Request, res: Response) => {
 // ── LIVE PRICE RESOLVER ─────────────────────────────────────
 export const livePriceCache = new Map<string, { price: number; changeAbs: number; changePct: number; asOf: string; source: string; timestamp: number }>();
 
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, val: V, maxSize: number) {
+  if (map.size >= maxSize && !map.has(key)) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
 router.get("/api/market-data/price/:symbol", async (req: Request, res: Response) => {
   const symbol = String(req.params.symbol);
 
@@ -943,7 +951,7 @@ router.get("/api/market-data/history/:symbol", async (req: Request, res: Respons
       }
       const payload = { results, candles: results, source };
       if (results.length > 0) {
-        marketDataCache.set(cacheKey, { timestamp: Date.now(), payload });
+        setBoundedMap(marketDataCache, cacheKey, { timestamp: Date.now(), payload }, 120);
       }
       return payload;
     })();

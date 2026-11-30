@@ -53,6 +53,7 @@ export class WebSocketManager {
   private wss: WebSocketServer;
   private clients: Map<string, Client> = new Map();
   private priceUpdateInterval: NodeJS.Timeout | null = null;
+  private isUpdatingPrices = false;
   private orderBookData: Map<string, { bids: Array<[number, number]>; asks: Array<[number, number]> }> = new Map();
 
   constructor(server: HTTPServer) {
@@ -233,7 +234,13 @@ export class WebSocketManager {
   private startPriceUpdates() {
     // Update prices every 1 second for subscribed symbols
     this.priceUpdateInterval = setInterval(async () => {
-      await this.updatePrices();
+      if (this.isUpdatingPrices) return;
+      this.isUpdatingPrices = true;
+      try {
+        await this.updatePrices();
+      } finally {
+        this.isUpdatingPrices = false;
+      }
     }, 1000);
   }
 

@@ -485,7 +485,10 @@ export default function MarketDetail() {
     };
 
     fetchBase1m();
-    const interval = setInterval(fetchBase1m, 15000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetchBase1m();
+    }, 15000);
     return () => clearInterval(interval);
   }, [instrument?.symbol]);
 
@@ -970,7 +973,6 @@ export default function MarketDetail() {
           const finalAccuracy = validationResult.sampleSize >= 5 ? validationResult.accuracy : undefined;
 
           // Recalculate prediction using trained weights
-          const { predictNextCandle } = await import("@/lib/candle-predictor");
           const closedHistory = candlesRef.current.slice(0, -1);
           const freshPred = predictNextCandle(closedHistory, candleSecs, bestWeights, instrument?.symbol);
 
@@ -1040,7 +1042,6 @@ export default function MarketDetail() {
           await runPredictorRef.current(targetCandles, true);
         } else {
           // Direct fallback if predictor ref not yet mounted
-          const { predictNextCandle } = await import("@/lib/candle-predictor");
           const closed = targetCandles.slice(0, -1);
           const localPred = predictNextCandle(closed, 60, optimizedWeightsRef.current, symbol);
           if (localPred) {
@@ -1364,7 +1365,10 @@ export default function MarketDetail() {
     }, 1000);
 
     // Dedicated continuous auto-sync interval: automatically pulls latest candles and refreshes AI predictions and MTF matrix every 3 seconds
+    let isPySyncRunning = false;
     const pySyncInterval = setInterval(async () => {
+      if (isPySyncRunning || (typeof document !== "undefined" && document.hidden)) return;
+      isPySyncRunning = true;
       try {
         const res = await fetch(`/api/market-data/history/${symbol}?interval=${timeframe}`);
         if (res.ok) {
@@ -1379,6 +1383,8 @@ export default function MarketDetail() {
         }
       } catch {
         // Fallback to memory
+      } finally {
+        isPySyncRunning = false;
       }
       if (candlesRef.current && candlesRef.current.length >= 5) {
         fetchPythonPrediction(candlesRef.current);

@@ -278,11 +278,13 @@ function LiveTradingChartComponent({
   }, []);
 
   const [nowMs, setNowMs] = useState<number>(Date.now());
+  const hasExpiringLevels = priceLevels.some(l => Boolean(l.expiresAt));
 
   useEffect(() => {
+    if (!hasExpiringLevels) return;
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [hasExpiringLevels]);
 
   // ── Draw/update price lines for active trades ───────────────────────────
   useEffect(() => {

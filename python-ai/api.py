@@ -38,8 +38,15 @@ MASTER_MARKET_DIRECTION_REGISTRY: Dict[str, Dict[str, Any]] = {}
 # Live Rolling Accuracy Telemetry (evaluates predictions automatically on subsequent candle close)
 PREDICTION_TELEMETRY: Dict[str, Dict[str, Any]] = {}
 
+def _set_bounded(cache: Dict[str, Any], key: str, value: Any, max_size: int = 150) -> None:
+    if len(cache) >= max_size and key not in cache:
+        cache.pop(next(iter(cache)), None)
+    cache[key] = value
+
 def record_and_score_telemetry(symbol: str, tf: str, candle_ts: str, close_px: float, signal: str, conf: float):
     key = f"{symbol}_{tf}"
+    if key not in PREDICTION_TELEMETRY and len(PREDICTION_TELEMETRY) >= 100:
+        PREDICTION_TELEMETRY.pop(next(iter(PREDICTION_TELEMETRY)), None)
     entry = PREDICTION_TELEMETRY.setdefault(key, {"last_pred": None, "wins": 0, "losses": 0, "history": []})
     last = entry["last_pred"]
     if last is not None and last["ts"] != candle_ts and close_px != last["close"]:
@@ -516,7 +523,7 @@ def get_dedicated_timeframe_prediction(
             "regime": regime,
             "engine": "TriEngineConsensusV4"
         }
-        ISOLATED_TF_PRED_CACHE[cache_key] = res
+        _set_bounded(ISOLATED_TF_PRED_CACHE, cache_key, res, max_size=150)
         return res
     except Exception:
         pass
@@ -529,7 +536,7 @@ def get_dedicated_timeframe_prediction(
         "confidence": round(pure_conf, 1),
         "regime": "RANGE"
     }
-    ISOLATED_TF_PRED_CACHE[cache_key] = res
+    _set_bounded(ISOLATED_TF_PRED_CACHE, cache_key, res, max_size=150)
     return res
 
 def compute_mtf_alignment(
@@ -583,7 +590,7 @@ def compute_mtf_alignment(
             raw_sym,
             tf_target,
             direct_candles=target_candles,
-            master_direction=None  # Independent per timeframe: never override with active timeframe's signal
+            master_direction=None
         )
         sig = res["signal"]
         color = res["predicted_color"]

@@ -598,6 +598,8 @@ def fetch_orderbook_imbalance(symbol: str) -> Dict[str, Any]:
                         "sell_pct": 100 - buy_pct,
                         "live": True,
                     }
+                    if len(ORDERBOOK_CACHE) >= 100:
+                        ORDERBOOK_CACHE.pop(next(iter(ORDERBOOK_CACHE)), None)
                     ORDERBOOK_CACHE[bin_sym] = {"ts": now, "data": res}
                     return res
         except Exception:

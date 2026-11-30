@@ -1,7 +1,7 @@
 import { db } from "./db";
 import { storage } from "./storage";
 import { instruments, latestPrices, users } from "@shared/schema";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import WebSocket from "ws";
 import { sendWinAlert } from "./sms";
 import { isGlobalMarketOpen } from "@shared/market-hours";
@@ -80,26 +80,32 @@ export function startBackgroundTasks() {
   console.log("Starting API background tasks with Binance, AlphaVantage & TwelveData engines...");
 
   // High-performance batched DB flush every 3 seconds to avoid IOPS bottlenecks
+  let isFlushingUpdates = false;
   setInterval(async () => {
-    if (pendingPriceUpdates.size === 0) return;
-    const batch = Array.from(pendingPriceUpdates.values());
-    pendingPriceUpdates.clear();
+    if (isFlushingUpdates || pendingPriceUpdates.size === 0) return;
+    isFlushingUpdates = true;
+    try {
+      const batch = Array.from(pendingPriceUpdates.values());
+      pendingPriceUpdates.clear();
 
-    for (const item of batch) {
-      try {
-        const payload: Record<string, any> = {
-          asOf: item.asOf,
-          isOpen: item.isOpen ?? true,
-        };
-        if (item.price !== undefined) payload.price = item.price;
-        if (item.changeAbs !== undefined) payload.changeAbs = item.changeAbs;
-        if (item.changePct !== undefined) payload.changePct = item.changePct;
-        if (item.sparkline !== undefined) payload.sparkline = item.sparkline;
+      for (const item of batch) {
+        try {
+          const payload: Record<string, any> = {
+            asOf: item.asOf,
+            isOpen: item.isOpen ?? true,
+          };
+          if (item.price !== undefined) payload.price = item.price;
+          if (item.changeAbs !== undefined) payload.changeAbs = item.changeAbs;
+          if (item.changePct !== undefined) payload.changePct = item.changePct;
+          if (item.sparkline !== undefined) payload.sparkline = item.sparkline;
 
-        await db.update(latestPrices)
-          .set(payload)
-          .where(eq(latestPrices.instrumentId, item.instrumentId));
-      } catch {}
+          await db.update(latestPrices)
+            .set(payload)
+            .where(eq(latestPrices.instrumentId, item.instrumentId));
+        } catch {}
+      }
+    } finally {
+      isFlushingUpdates = false;
     }
   }, 3000);
 
@@ -137,11 +143,13 @@ export function startBackgroundTasks() {
 
   async function fixCryptoLogos() {
     try {
-      for (const [symbol, url] of Object.entries(LOGO_MAP)) {
-        await db.update(instruments)
-          .set({ imageUrl: url })
-          .where(eq(instruments.symbol, symbol));
-      }
+      await Promise.all(
+        Object.entries(LOGO_MAP).map(([symbol, url]) =>
+          db.update(instruments)
+            .set({ imageUrl: url })
+            .where(eq(instruments.symbol, symbol))
+        )
+      );
       console.log("Crypto logo URLs updated to coincap.io");
     } catch (e) {
       console.error("Logo migration error:", e);
@@ -492,7 +500,10 @@ export function startBackgroundTasks() {
     }
   });
 
+  let isBgPolling = false;
   setInterval(async () => {
+    if (isBgPolling) return;
+    isBgPolling = true;
     try {
       const allInstruments = await getCachedActiveInstruments();
     
@@ -503,13 +514,17 @@ export function startBackgroundTasks() {
 
       bgTick++;
       const shouldFetchTwelveData = (bgTick % 30) === 0;
+      let tickGoldQuote: { price: string; changeAbs: string; changePct: string } | null | undefined = undefined;
 
       let callCount = 0;
       for (const instrument of activeInstruments) {
         let priceData = null;
 
-        // Priority 0: Real Spot Gold (XAUUSD / PAXG) via Binance Paxos Gold Spot or TwelveData
+        // Priority 0: Real Spot Gold (XAUUSD / PAXG) fetched ONCE per tick across all Gold aliases
         if (["XAUUSD", "GOLD", "PAXGUSDT", "XAUTUSDC", "XAUTUSDT"].includes(instrument.symbol)) {
+          if (tickGoldQuote !== undefined) {
+            priceData = tickGoldQuote;
+          } else {
           // 1. Direct Binance Paxos Gold Spot (Fastest, zero rate limits, authentic 1:1 match with chart candles)
           try {
             const bRes = await fetch("https://api3.binance.com/api/v3/ticker/24hr?symbol=PAXGUSDT", { signal: AbortSignal.timeout(2000) });
@@ -596,6 +611,8 @@ export function startBackgroundTasks() {
                 }
               }
             } catch {}
+          }
+          tickGoldQuote = priceData;
           }
         } else if (instrument.symbol === "XAGUSD") {
           // Primary institutional feed for Silver: Yahoo Finance COMEX Silver (SI=F)
@@ -803,6 +820,8 @@ export function startBackgroundTasks() {
       }
     } catch (e) {
       console.error("Error fetching background info", e);
+    } finally {
+      isBgPolling = false;
     }
   }, 5000); 
 
@@ -868,118 +887,124 @@ export function startBackgroundTasks() {
 
   // 3. Time-Based Order Execution Engine
   // Checks every second for any expired ACTIVE time-based trades
+  let isSettlingTrades = false;
   setInterval(async () => {
+    if (isSettlingTrades) return;
+    isSettlingTrades = true;
     try {
       const activeTrades = await storage.getActiveTimeBasedOrders();
       if (!activeTrades || activeTrades.length === 0) return;
 
       const now = Date.now();
-      for (const trade of activeTrades) {
-        const tradeExpires = new Date(trade.expiresAt).getTime();
-        if (now >= tradeExpires) {
-          // Time expired, let's settle it!
-          const [priceRow] = await db.select().from(latestPrices).where(eq(latestPrices.instrumentId, trade.instrumentId));
-          if (!priceRow || !priceRow.price) continue;
+      const expiredTrades = activeTrades.filter((t: any) => now >= new Date(t.expiresAt).getTime());
+      if (expiredTrades.length === 0) return;
 
-          let currentPrice = parseFloat(priceRow.price as string);
-          
-          const { result, returnAmount } = getFinalResult(trade, currentPrice);
+      // Single batched latestPrices lookup across all expired instruments
+      const instIds = Array.from(new Set(expiredTrades.map((t: any) => t.instrumentId)));
+      const priceRows = await db.select().from(latestPrices).where(inArray(latestPrices.instrumentId, instIds));
+      const priceMap = new Map<number, string>();
+      for (const row of priceRows) {
+        if (row.price) priceMap.set(row.instrumentId, String(row.price));
+      }
 
-          await storage.updateTimeBasedOrder(trade.id, {
-            status: result as any, // "WIN" | "LOSS"
-            settlePrice: currentPrice.toString(),
-          });
-          
-          if ((result === "WIN" || result === "TIE") && returnAmount > 0) {
-             try {
-                // Determine which balance to credit: check the trade's deduction transaction for mode
-                const txs = await storage.getWalletTransactions(trade.userId);
-                const deductTx = txs.find(t => t.referenceId === String(trade.id) && t.type === "TRADE_DEDUCTION");
-                const tradeMode = (deductTx as any)?.mode ?? "REAL";
+      for (const trade of expiredTrades) {
+        const latestPxStr = priceMap.get(trade.instrumentId);
+        if (!latestPxStr) continue;
 
-                if (tradeMode === "DEMO") {
-                  await storage.updateDemoBalance(trade.userId, returnAmount);
-                } else {
-                  await storage.updateWalletBalance(trade.userId, returnAmount);
-                }
+        const currentPrice = parseFloat(latestPxStr);
+        const { result, returnAmount } = getFinalResult(trade, currentPrice);
 
-                await storage.createWalletTransaction({
-                   userId: trade.userId, 
-                   type: result === "WIN" ? "TRADE_WIN" : "TRADE_REFUND", 
-                   amount: String(returnAmount),
-                   status: "SUCCESS", 
-                   referenceId: String(trade.id), 
-                   mode: tradeMode
-                } as any);
+        await storage.updateTimeBasedOrder(trade.id, {
+          status: result as any, // "WIN" | "LOSS"
+          settlePrice: currentPrice.toString(),
+        });
 
-                // Send SMS Win Notification only for actual wins
-                if (result === "WIN") {
-                  try {
-                    const user = await storage.getUser(trade.userId);
-                    if (user && user.phoneNumber) {
-                      await sendWinAlert(user.phoneNumber, returnAmount.toFixed(2));
-                    }
-                  } catch (smsErr) {
-                    console.error("SMS notification failed:", smsErr);
-                  }
-                }
-             } catch(err) { console.error("Wallet payout failed for trade:", trade.id, err); }
-          }
+        // Fetch user once for SMS + AI PnL tracking
+        const user = await storage.getUser(trade.userId).catch(() => undefined);
 
-          // ── AI ROUND PROFIT/LOSS TRACKING (NON-ADMINS) ──
+        if ((result === "WIN" || result === "TIE") && returnAmount > 0) {
           try {
-            const user = await storage.getUser(trade.userId);
-            const isAdmin = ["saran123@gmail.com", "htctrade123@gmail.com"].includes((user?.email || "").toLowerCase());
-            
-            if (user && !isAdmin && trade.placedBy === "AI_BOT") {
-               const isWin = result === "WIN";
-               const profit = isWin 
-                  ? (returnAmount - parseFloat(trade.amount as string)) 
-                  : -parseFloat(trade.amount as string);
-               
-               let currentPnl = parseFloat(user.autoInvestRoundPnl as string) + profit;
-               let currentRound = user.autoInvestRound;
-               
-               let roundProfitLimit = 50.00;
-               let roundLossLimit = 20.00;
+            const txs = await storage.getWalletTransactions(trade.userId);
+            const deductTx = txs.find(t => t.referenceId === String(trade.id) && t.type === "TRADE_DEDUCTION");
+            const tradeMode = (deductTx as any)?.mode ?? "REAL";
 
-               if (currentRound === 2) {
-                  roundProfitLimit = 45.00;
-                  roundLossLimit = 20.00;
-               } else if (currentRound >= 3) {
-                  roundProfitLimit = 35.00;
-                  roundLossLimit = 15.00;
-               }
-
-               let autoTradeEnabled = user.autoTradeEnabled;
-
-               // Target Reached -> Next Round
-               if (currentPnl >= roundProfitLimit) {
-                  currentRound++;
-                  currentPnl = 0; // Reset for next tier
-               }
-
-               // Loss Limit Breach -> STOP
-               if (currentPnl <= -roundLossLimit) {
-                  autoTradeEnabled = false;
-                  console.log(`[AI Protection] User ${user.email} Round ${currentRound} STOP LOSS BREACH (-$${Math.abs(currentPnl)})`);
-               }
-
-               await db.update(users).set({ 
-                  autoInvestRound: currentRound,
-                  autoInvestRoundPnl: String(currentPnl),
-                  autoTradeEnabled
-               }).where(eq(users.id, user.id));
+            if (tradeMode === "DEMO") {
+              await storage.updateDemoBalance(trade.userId, returnAmount);
+            } else {
+              await storage.updateWalletBalance(trade.userId, returnAmount);
             }
-          } catch (pnlErr) {
-            console.error("AI PnL Tracking Error:", pnlErr);
-          }
-          
-          console.log(`Resolved Time Trade #${trade.id}: ${trade.side} @ ${trade.strikePrice} -> Settle ${currentPrice} = ${result}`);
+
+            await storage.createWalletTransaction({
+              userId: trade.userId,
+              type: result === "WIN" ? "TRADE_WIN" : "TRADE_REFUND",
+              amount: String(returnAmount),
+              status: "SUCCESS",
+              referenceId: String(trade.id),
+              mode: tradeMode
+            } as any);
+
+            if (result === "WIN" && user?.phoneNumber) {
+              try {
+                await sendWinAlert(user.phoneNumber, returnAmount.toFixed(2));
+              } catch (smsErr) {
+                console.error("SMS notification failed:", smsErr);
+              }
+            }
+          } catch (err) { console.error("Wallet payout failed for trade:", trade.id, err); }
         }
+
+        // ── AI ROUND PROFIT/LOSS TRACKING (NON-ADMINS) ──
+        try {
+          const isAdmin = ["saran123@gmail.com", "htctrade123@gmail.com"].includes((user?.email || "").toLowerCase());
+
+          if (user && !isAdmin && trade.placedBy === "AI_BOT") {
+            const isWin = result === "WIN";
+            const profit = isWin
+              ? (returnAmount - parseFloat(trade.amount as string))
+              : -parseFloat(trade.amount as string);
+
+            let currentPnl = parseFloat(user.autoInvestRoundPnl as string) + profit;
+            let currentRound = user.autoInvestRound;
+
+            let roundProfitLimit = 50.00;
+            let roundLossLimit = 20.00;
+
+            if (currentRound === 2) {
+              roundProfitLimit = 45.00;
+              roundLossLimit = 20.00;
+            } else if (currentRound >= 3) {
+              roundProfitLimit = 35.00;
+              roundLossLimit = 15.00;
+            }
+
+            let autoTradeEnabled = user.autoTradeEnabled;
+
+            if (currentPnl >= roundProfitLimit) {
+              currentRound++;
+              currentPnl = 0;
+            }
+
+            if (currentPnl <= -roundLossLimit) {
+              autoTradeEnabled = false;
+              console.log(`[AI Protection] User ${user.email} Round ${currentRound} STOP LOSS BREACH (-$${Math.abs(currentPnl)})`);
+            }
+
+            await db.update(users).set({
+              autoInvestRound: currentRound,
+              autoInvestRoundPnl: String(currentPnl),
+              autoTradeEnabled
+            }).where(eq(users.id, user.id));
+          }
+        } catch (pnlErr) {
+          console.error("AI PnL Tracking Error:", pnlErr);
+        }
+
+        console.log(`Resolved Time Trade #${trade.id}: ${trade.side} @ ${trade.strikePrice} -> Settle ${currentPrice} = ${result}`);
       }
     } catch (err) {
       console.error("Execution engine error:", err);
+    } finally {
+      isSettlingTrades = false;
     }
   }, 1000);
 }
