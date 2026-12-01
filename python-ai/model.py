@@ -325,9 +325,8 @@ def predict(
     """
     cols_to_add = [c for c in features_list if c not in df_row.columns]
     if cols_to_add:
-        df_row = df_row.copy()
-        for c in cols_to_add:
-            df_row[c] = 0.0
+        zero_df = pd.DataFrame({c: 0.0 for c in cols_to_add}, index=df_row.index)
+        df_row = pd.concat([df_row, zero_df], axis=1)
 
     classes = list(getattr(model, 'classes_', [0, 1, 2]))
 

@@ -220,7 +220,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         const pyPort = process.env.PYTHON_PORT || "8008";
         const pythonAiUrl = process.env.PYTHON_AI_URL || `http://127.0.0.1:${pyPort}`;
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 12000);
+        const timeout = setTimeout(() => controller.abort(), 16000);
 
         try {
           const response = await fetch(`${pythonAiUrl}/api/predict`, {
@@ -262,9 +262,9 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       return res.json(prediction);
     }
 
-    // Fallback: Check for any existing cached prediction for this market
+    // Fallback: Check for a recent (<120s) cached prediction for this market
     for (const [k, v] of Array.from(predictionCache.entries())) {
-      if (k.startsWith(String(market).toUpperCase()) && v?.data?.signal) {
+      if (k.startsWith(String(market).toUpperCase()) && v?.data?.signal && (now - v.expiresAt) < 120000) {
         return res.json(v.data);
       }
     }

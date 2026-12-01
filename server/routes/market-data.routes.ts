@@ -10,19 +10,27 @@ export const metalPriceCache = new Map<string, { price: number; time: number; ch
 export const marketDataCache = new Map<string, { timestamp: number; payload: any }>();
 const inFlightRequests = new Map<string, Promise<any>>();
 
+const klineFastCache = new Map<string, { ts: number; data: any[] }>();
+
 export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, limit = 500) {
+  const cKey = `${binSymbol}_${bInt}_${limit}`;
+  const cached = klineFastCache.get(cKey);
+  if (cached && Date.now() - cached.ts < 2000) {
+    return cached.data;
+  }
+
   const urls = [
     `https://api3.binance.com/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
-    `https://api.binance.com/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
     `https://api1.binance.com/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
+    `https://api.binance.com/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
     `https://data-api.binance.vision/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
   ];
 
   for (const url of urls) {
     try {
-      const res = await axios.get(url, { timeout: 2500 });
+      const res = await axios.get(url, { timeout: 1500 });
       if (Array.isArray(res.data) && res.data.length > 0) {
-        return res.data.map((d: any) => ({
+        const parsed = res.data.map((d: any) => ({
           time: Math.floor(d[0] / 1000),
           open: parseFloat(d[1]),
           high: parseFloat(d[2]),
@@ -31,10 +39,16 @@ export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, li
           volume: parseFloat(d[5] || 0),
           taker_buy_vol: d.length > 9 ? parseFloat(d[9] || 0) : undefined
         }));
+        if (klineFastCache.size > 40) {
+          const oldest = klineFastCache.keys().next().value;
+          if (oldest) klineFastCache.delete(oldest);
+        }
+        klineFastCache.set(cKey, { ts: Date.now(), data: parsed });
+        return parsed;
       }
     } catch {}
   }
-  return null;
+  return cached ? cached.data : null;
 }
 
 // ── HEALTH & STATUS ─────────────────────────────────────────

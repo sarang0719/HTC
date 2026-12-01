@@ -495,24 +495,30 @@ def get_dedicated_timeframe_prediction(
                 sell_votes += 0.6 * p_s
 
         # Engine 4: Real-Time L2 Order Book Depth Imbalance + Taker CVD (Microstructure Edge)
+        ob_dir: Optional[str] = None
+        taker_dir: Optional[str] = None
         if clean_tf in ["1m", "3m", "5m"]:
             ob = fetch_orderbook_imbalance(raw_sym)
             if ob.get("live"):
                 imb = float(ob.get("imbalance", 0.0))
                 if abs(imb) >= 0.08:
-                    buy_votes += 0.40 * max(0.0, 0.5 + 0.5 * imb)
-                    sell_votes += 0.40 * max(0.0, 0.5 - 0.5 * imb)
+                    ob_dir = "BUY" if imb > 0 else "SELL"
+                    buy_votes += 0.45 * max(0.0, 0.5 + 0.5 * imb)
+                    sell_votes += 0.45 * max(0.0, 0.5 - 0.5 * imb)
 
             if 'Taker_Net_Delta' in df_feat.columns and len(df_feat) > 0:
                 t_delta = float(df_feat['Taker_Net_Delta'].iloc[-1])
                 if abs(t_delta) >= 0.15:
-                    buy_votes += 0.25 * max(0.0, 0.5 + 0.5 * t_delta)
-                    sell_votes += 0.25 * max(0.0, 0.5 - 0.5 * t_delta)
+                    taker_dir = "BUY" if t_delta > 0 else "SELL"
+                    buy_votes += 0.30 * max(0.0, 0.5 + 0.5 * t_delta)
+                    sell_votes += 0.30 * max(0.0, 0.5 - 0.5 * t_delta)
 
         # Engine 5: Gold Intermarket DXY-Inverse Flow (EURUSDT lead-lag)
+        macro_dir: Optional[str] = None
         if (norm_sym == "XAUUSD" or raw_sym == "PAXGUSDT") and 'EUR_Ret_3' in df_feat.columns and len(df_feat) > 0:
             eur_r3 = float(df_feat['EUR_Ret_3'].iloc[-1])
             if abs(eur_r3) >= 0.0003:
+                macro_dir = "BUY" if eur_r3 > 0 else "SELL"
                 eur_bull = min(1.0, max(0.0, 0.5 + eur_r3 * 250.0))
                 buy_votes += 0.35 * eur_bull
                 sell_votes += 0.35 * (1.0 - eur_bull)
@@ -520,10 +526,36 @@ def get_dedicated_timeframe_prediction(
         sig = "BUY" if buy_votes >= sell_votes else "SELL"
         color = "GREEN" if sig == "BUY" else "RED"
 
+        # Count independent non-correlated engines actively agreeing with winning direction
+        agree_count = 0
+        ml_agrees = False
+        if pure_dir == sig and pure_conf >= 56.0:
+            agree_count += 1
+        if tree_pred is not None:
+            t_dc = tree_pred.get("directional_conviction", {})
+            t_side_pct = float(t_dc.get("buy" if sig == "BUY" else "sell", 50.0))
+            if t_side_pct >= 51.5:
+                agree_count += 1
+                ml_agrees = True
+        if deep_pred is not None:
+            p_b = float(deep_pred.get("probabilities", {}).get("buy", 0.5))
+            p_s = float(deep_pred.get("probabilities", {}).get("sell", 0.5))
+            if abs(p_b - p_s) >= 0.04 and (("BUY" if p_b >= p_s else "SELL") == sig):
+                agree_count += 1
+        if ob_dir == sig or taker_dir == sig:
+            agree_count += 1
+        if macro_dir == sig:
+            agree_count += 1
+
         total_v = buy_votes + sell_votes + 1e-9
         win_ratio = max(buy_votes, sell_votes) / total_v
-        # Honest calibrated conviction scaling: 50/50 toss -> ~51%, strong agreement -> 65%-86%
-        conf = round(float(np.clip(50.0 + (win_ratio - 0.5) * 95.0, 51.0, 88.0)), 1)
+        consensus_bonus = max(0, agree_count - 1) * 4.5
+        raw_scaled = 50.0 + (win_ratio - 0.5) * 145.0 + consensus_bonus
+        if agree_count <= 1:
+            raw_scaled = min(59.5, raw_scaled)
+        elif tree_pred is not None and not ml_agrees:
+            raw_scaled = min(61.5, raw_scaled)
+        conf = round(float(np.clip(raw_scaled, 51.0, 88.0)), 1)
 
         regime = str(df_feat['market_regime'].iloc[-1]) if 'market_regime' in df_feat.columns else "RANGE"
         res = {
@@ -965,6 +997,13 @@ async def get_prediction(req: PredictionRequest):
 
     aligned_count = sum(1 for tf_s in ["1m", "5m", "15m", "1h"] if mtf_dict.get(tf_s) == signal)
     mtf_alignment_str = f"{aligned_count}/4"
+    # Adjust conviction honestly when higher timeframes confirm or conflict
+    if aligned_count >= 4:
+        conf_val = round(float(min(91.5, conf_val + 8.5)), 1)
+    elif aligned_count == 3:
+        conf_val = round(float(min(88.0, conf_val + 5.0)), 1)
+    elif aligned_count <= 1:
+        conf_val = round(float(max(51.0, conf_val - 4.0)), 1)
     current_tenure = 1
 
     # Ensure upcoming_candle predicted_color and structural liquidity-aware targets align with constant_dir
@@ -1284,7 +1323,16 @@ async def ai_bot_predict(req: AiBotPredictRequest):
         elif canonical == "XAUUSD" and confidence < 62.0 and macro_bias != "NEUTRAL":
             macro_crowded = (raw_signal == "BUY" and macro_bias == "BEARISH") or (raw_signal == "SELL" and macro_bias == "BULLISH")
 
-    min_conf = max(float(req.min_confidence or 58.0), 62.0 if risk_mode == "SNIPER" else 58.0)
+    # Check MTF Double-Lock (higher timeframe 5m backing OR extreme sniper confluence)
+    matching_tfs = sum(1 for s in mtf_signals.values() if s == raw_signal)
+    tf5m_aligned = (mtf_signals.get("5m") == raw_signal)
+    confluence = f"{matching_tfs}/4"
+    if matching_tfs >= 4:
+        confidence = round(float(min(91.5, confidence + 8.5)), 1)
+    elif matching_tfs == 3:
+        confidence = round(float(min(88.0, confidence + 5.0)), 1)
+
+    min_conf = max(float(req.min_confidence or 58.0), 66.0 if risk_mode == "SNIPER" else 62.0)
     is_profit_edge = (
         has_liquidity
         and not ob_opposes
@@ -1294,16 +1342,11 @@ async def ai_bot_predict(req: AiBotPredictRequest):
         and (raw_signal == pred_res.get("signal", raw_signal))
     )
 
-    # Check MTF Double-Lock (higher timeframe 5m backing OR extreme sniper confluence)
-    matching_tfs = sum(1 for s in mtf_signals.values() if s == raw_signal)
-    tf5m_aligned = (mtf_signals.get("5m") == raw_signal)
-    confluence = f"{matching_tfs}/4"
-
     final_signal = raw_signal if is_profit_edge else "NO_TRADE"
     if risk_mode == "SNIPER":
         trade_recommended = is_profit_edge and (matching_tfs >= 3)
     else:
-        trade_recommended = is_profit_edge and ((matching_tfs >= 2 and tf5m_aligned) or (matching_tfs >= 3 and confidence >= 62.0))
+        trade_recommended = is_profit_edge and ((matching_tfs >= 2 and tf5m_aligned) or (matching_tfs >= 3 and confidence >= 65.0))
 
     latest_close = float(df['close'].iloc[-1])
     atr_val = float(df_feat['ATR'].iloc[-1]) if 'ATR' in df_feat.columns else (latest_close * 0.002)

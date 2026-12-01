@@ -656,7 +656,7 @@ def fetch_cross_asset_macro(symbol: str) -> Dict[str, Any]:
                 }
         elif cache_key == "XAU":
             headers = {"X-MBX-APIKEY": BINANCE_API_KEY} if BINANCE_API_KEY else {}
-            for host in ["data-api.binance.vision", "api3.binance.com", "api1.binance.com"]:
+            for host in ["api3.binance.com", "api1.binance.com", "data-api.binance.vision"]:
                 try:
                     resp = SESSION.get(
                         f"https://{host}/api/v3/klines?symbol=EURUSDT&interval=5m&limit=4",
@@ -721,7 +721,7 @@ def attach_intermarket_columns(df: pd.DataFrame, symbol: str, timeframe: str = "
         cache_key = f"{peer_sym}_{tf_clean}_{fetch_lim}"
         if not use_bulk_cache:
             cached = INTERMARKET_CACHE.get(cache_key)
-            if cached and (now - float(cached.get("ts", 0.0))) < 15.0:
+            if cached and (now - float(cached.get("ts", 0.0))) < 45.0:
                 peer_df = cached["df"]
 
         if peer_df is None:
