@@ -68,8 +68,8 @@ async function buildAll() {
     logLevel: "error",
   });
 
-  // Best-effort lightweight Python AI setup during Render/cloud deployments
-  if (process.env.RENDER || process.env.AUTO_SETUP_PYTHON === "true") {
+  // Optional Python AI setup only when explicitly requested (avoids exceeding 512MB Render free container limits)
+  if (process.env.AUTO_SETUP_PYTHON === "true") {
     const venvPy = path.resolve("python-ai/venv/bin/python");
     const reqFile = path.resolve("python-ai/requirements.txt");
     if (!existsSync(venvPy) && existsSync(reqFile)) {

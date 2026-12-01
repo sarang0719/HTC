@@ -155,8 +155,9 @@ export const initAppPromise = (async () => {
            const path = await import("path");
            const configuredPyUrl = process.env.PYTHON_AI_URL || "";
            const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
+           const skipInRenderContainer = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true";
 
-           if (!isRemotePy) {
+           if (!isRemotePy && !skipInRenderContainer) {
              let pythonBin = process.env.PYTHON_BIN;
              if (!pythonBin) {
                const localVenv = path.resolve(process.cwd(), "python-ai/venv/bin/python");

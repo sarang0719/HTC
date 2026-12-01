@@ -477,20 +477,64 @@ router.get("/api/market-data/price/:symbol", async (req: Request, res: Response)
 
 // ── DEDICATED SEPARATE AI BOT PREDICTION ENDPOINT (BTCUSD & XAUUSD ONLY) ──
 router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
+  const configuredPyUrl = process.env.PYTHON_AI_URL || "";
+  const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
+  const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
+  const pyUrl = configuredPyUrl || "http://127.0.0.1:8008";
+
+  if (!skipLocalPyOnRender) {
+    try {
+      const pyRes = await fetch(`${pyUrl}/api/ai-bot/predict`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req.body),
+        signal: AbortSignal.timeout(6000)
+      });
+      if (pyRes.ok) {
+        const data = await pyRes.json();
+        return res.json(data);
+      }
+    } catch {}
+  }
+
+  // Fallback to low-memory Node QuantEdge Engine (never fails 503 on 512MB Render containers)
   try {
-    const pyUrl = process.env.PYTHON_AI_URL || "http://127.0.0.1:8008";
-    const pyRes = await fetch(`${pyUrl}/api/ai-bot/predict`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(req.body),
-      signal: AbortSignal.timeout(6000)
-    });
-    if (!pyRes.ok) {
-      const errText = await pyRes.text();
-      return res.status(pyRes.status).send(errText);
+    const sym = String(req.body?.symbol || "XAUUSD").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const tf = String(req.body?.timeframe || "1m").toLowerCase();
+    const minConf = Number(req.body?.min_confidence || 62.0);
+    const isGold = sym.includes("XAU") || sym.includes("GOLD") || sym.includes("PAXG");
+    const canonical = isGold ? "XAUUSD" : "BTCUSD";
+    const binSym = isGold ? "PAXGUSDT" : "BTCUSDT";
+    const klines = await fetchBinanceKlinesFast(binSym, ["1m", "5m", "15m", "1h"].includes(tf) ? tf : "1m", 120);
+    if (!klines || klines.length < 15) {
+      return res.status(503).json({ status: "ERROR", message: "Market data unavailable for AI Bot" });
     }
-    const data = await pyRes.json();
-    return res.json(data);
+    const { computeNodeQuantPrediction } = await import("./ai.routes");
+    const q = await computeNodeQuantPrediction(canonical, tf, klines.map((k: any) => ({
+      timestamp: k.time, open: k.open, high: k.high, low: k.low, close: k.close, volume: k.volume ?? 0, taker_buy_vol: k.taker_buy_vol
+    })));
+    const alignedCount = parseInt(String(q.mtf_alignment || "2").charAt(0), 10) || 2;
+    const tradeRec = q.confidence >= minConf && alignedCount >= 3;
+    return res.json({
+      status: "SUCCESS",
+      pipeline: "NODE_QUANTEDGE_BOT_ENGINE",
+      market: canonical,
+      symbol: canonical,
+      raw_market: binSym,
+      timeframe: tf,
+      signal: tradeRec ? q.signal : "NO_TRADE",
+      trade_recommended: tradeRec,
+      confidence: q.confidence,
+      profit_confidence: q.confidence,
+      mtf_confluence: q.mtf_alignment,
+      mtf_alignment: q.mtf,
+      entry_price: q.entry_price,
+      target_price: q.target_price,
+      stop_loss: q.stop_loss,
+      risk_reward_ratio: q.risk_reward_ratio,
+      macro_context: q.macro_context,
+      reason: q.reason
+    });
   } catch (err: any) {
     return res.status(503).json({
       status: "ERROR",
@@ -563,24 +607,35 @@ router.get("/api/health/api-keys", async (_req: Request, res: Response) => {
     audit.alphavantage = { status: "DISCONNECTED", error: e.message };
   }
 
-  // 5. Python AI Engine
-  const pyUrl = process.env.PYTHON_AI_URL || "http://127.0.0.1:8008";
-  try {
-    const t0 = Date.now();
-    const pyRes = await fetch(`${pyUrl}/api/health`, { signal: AbortSignal.timeout(2000) });
-    const pyData = pyRes.ok ? await pyRes.json() : null;
+  // 5. Python / QuantEdge AI Engine
+  const configuredPyUrl = process.env.PYTHON_AI_URL || "";
+  const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
+  const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
+  const pyUrl = configuredPyUrl || "http://127.0.0.1:8008";
+  if (skipLocalPyOnRender) {
     audit.python_ai_engine = {
-      status: pyRes.ok ? "CONNECTED" : "FAILED",
-      latency_ms: Date.now() - t0,
-      details: pyData
+      status: "NODE_QUANTEDGE_ACTIVE",
+      mode: "single_container_512mb_optimized",
+      note: "Running integrated Node QuantEdge CVD/OrderBook/MTF engine inside 512MB container"
     };
-  } catch (e: any) {
-    const pyDiag = (globalThis as any).__pythonAiDiagnostics;
-    audit.python_ai_engine = {
-      status: "DISCONNECTED",
-      error: e.message,
-      ...(pyDiag ? { diagnostic: pyDiag } : {})
-    };
+  } else {
+    try {
+      const t0 = Date.now();
+      const pyRes = await fetch(`${pyUrl}/api/health`, { signal: AbortSignal.timeout(2000) });
+      const pyData = pyRes.ok ? await pyRes.json() : null;
+      audit.python_ai_engine = {
+        status: pyRes.ok ? "CONNECTED" : "FAILED",
+        latency_ms: Date.now() - t0,
+        details: pyData
+      };
+    } catch (e: any) {
+      const pyDiag = (globalThis as any).__pythonAiDiagnostics;
+      audit.python_ai_engine = {
+        status: "NODE_QUANTEDGE_FALLBACK",
+        error: e.message,
+        ...(pyDiag ? { diagnostic: pyDiag } : {})
+      };
+    }
   }
 
   return res.json({

@@ -212,12 +212,17 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       return res.json(cached.data);
     }
 
+    // Check if local Python AI should be queried (skip 127.0.0.1 probe on single-container Render free tier unless PYTHON_AI_URL is configured)
+    const configuredPyUrl = process.env.PYTHON_AI_URL || "";
+    const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
+    const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
+
     // 2. In-flight promise deduplication
-    let predictionPromise = inFlightPredictions.get(cacheKey);
-    if (!predictionPromise) {
+    let predictionPromise = skipLocalPyOnRender ? Promise.resolve(null) : inFlightPredictions.get(cacheKey);
+    if (!predictionPromise && !skipLocalPyOnRender) {
       predictionPromise = (async () => {
         const pyPort = process.env.PYTHON_PORT || "8008";
-        const pythonAiUrl = process.env.PYTHON_AI_URL || `http://127.0.0.1:${pyPort}`;
+        const pythonAiUrl = configuredPyUrl || `http://127.0.0.1:${pyPort}`;
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 16000);
 
@@ -268,98 +273,275 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       }
     }
 
-    // Algorithmic candle fallback with exhaustion and wick rejection
-    const lastBar = candles && candles.length > 0 ? candles[candles.length - 1] : { close: 100, open: 100, high: 101, low: 99 };
-    const prevBar = candles && candles.length > 1 ? candles[candles.length - 2] : lastBar;
-    const range = Math.max(0.0001, Number(lastBar.high) - Number(lastBar.low));
-    const upperWick = Number(lastBar.high) - Math.max(Number(lastBar.open), Number(lastBar.close));
-    const lowerWick = Math.min(Number(lastBar.open), Number(lastBar.close)) - Number(lastBar.low);
-    const upperWickRatio = upperWick / range;
-    const lowerWickRatio = lowerWick / range;
-
-    let fallbackDir: "BUY" | "SELL";
-    if (upperWickRatio >= 0.32) {
-      fallbackDir = "SELL";
-    } else if (lowerWickRatio >= 0.32) {
-      fallbackDir = "BUY";
-    } else {
-      const isBull = Number(lastBar.close) >= Number(lastBar.open);
-      fallbackDir = isBull ? "BUY" : "SELL";
-    }
-    const isBullish = fallbackDir === "BUY";
-    const fallbackColor = fallbackDir === "BUY" ? "GREEN" : "RED";
-
-    const fallbackEntry = Number(lastBar.close || 0);
-    const recentBars = (candles && candles.length > 0 ? candles : [lastBar]).slice(-14);
-    const avgRange = recentBars.reduce((acc: number, b: any) => acc + Math.max(0, Number(b.high || 0) - Number(b.low || 0)), 0) / Math.max(1, recentBars.length);
-    const safeAtr = avgRange > 0 ? avgRange : fallbackEntry * 0.0015;
-    const isGoldSym = market.includes("XAU") || market.includes("GOLD") || market.includes("PAXG");
-    const minSlDist = isGoldSym ? Math.max(1.5, safeAtr * 0.95) : Math.max(fallbackEntry * 0.0008, safeAtr * 0.95);
-    const tpDist = minSlDist * 1.6;
-    const dec = fallbackEntry >= 10 ? 2 : 5;
-    const fallbackTarget = Number((isBullish ? fallbackEntry + tpDist : fallbackEntry - tpDist).toFixed(dec));
-    const fallbackSl = Number((isBullish ? fallbackEntry - minSlDist : fallbackEntry + minSlDist).toFixed(dec));
-
-    return res.status(200).json({
-      symbol: market || "XAUUSD",
-      market: market || "XAUUSD",
-      timeframe: tf,
-      candle_timestamp: new Date().toISOString(),
-      signal: fallbackDir,
-      constant_direction: fallbackDir,
-      trend_bias: fallbackDir === "BUY" ? "BULLISH" : "BEARISH",
-      directional_tenure_bars: 1,
-      is_reversal: false,
-      probabilities: { buy: isBullish ? 0.65 : 0.35, sell: isBullish ? 0.35 : 0.65, no_trade: 0.0 },
-      model_probability: 0.78,
-      regime: "TREND",
-      mtf: { "1m": fallbackDir, "5m": fallbackDir, "15m": fallbackDir, "1h": fallbackDir, "1H": fallbackDir },
-      mtf_details: {
-        "1m": { signal: fallbackDir, predicted_color: fallbackColor, confidence: 78.0 },
-        "5m": { signal: fallbackDir, predicted_color: fallbackColor, confidence: 78.0 },
-        "15m": { signal: fallbackDir, predicted_color: fallbackColor, confidence: 78.0 },
-        "1h": { signal: fallbackDir, predicted_color: fallbackColor, confidence: 78.0 }
-      },
-      mtf_alignment: "4/4",
-      signal_quality: "HIGH",
-      confidence: 78.0,
-      probability_up: isBullish ? 65.0 : 35.0,
-      probability_down: isBullish ? 35.0 : 65.0,
-      probability_no_trade: 0.0,
-      trend: fallbackDir === "BUY" ? "Bullish" : "Bearish",
-      strength: "HIGH CONFLUENCE",
-      risk: "Low",
-      reason: [
-        `${fallbackDir === "BUY" ? "Bullish" : "Bearish"} price action structure confirmed`,
-        "Multi-timeframe algorithmic candle momentum aligned"
-      ],
-      score: 18,
-      candle_volume: Number(lastBar.volume || 1000),
-      buy_pressure_pct: isBullish ? 65 : 35,
-      sell_pressure_pct: isBullish ? 35 : 65,
-      upcoming_candle: {
-        predicted_color: fallbackColor,
-        candle_type: fallbackDir === "BUY" ? "BULLISH_EXPANSION" : "BEARISH_EXPANSION",
-        target_price: fallbackTarget,
-        invalidation_price: fallbackSl,
-        expected_range_atr: Number(safeAtr.toFixed(dec)),
-        stability_score: 72.0,
-        risk_reward_ratio: 1.6,
-        recommended_horizon_candles: 1
-      },
-      direction: fallbackDir,
-      predicted_candle_color: fallbackColor,
-      isConfirmed: true,
-      entry_price: Number(fallbackEntry.toFixed(dec)),
-      target_price: fallbackTarget,
-      stop_loss: fallbackSl,
-      risk_reward_ratio: 1.6,
-      stability_score: 72.0
-    });
+    const nodePred = await computeNodeQuantPrediction(market, tf, candles, req.body?.currentPrice ? Number(req.body.currentPrice) : undefined);
+    prunePredictionCache();
+    predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 3000 });
+    return res.status(200).json(nodePred);
   } catch (err: any) {
     return res.status(500).json({ message: "Prediction failed", error: err.message });
   }
 };
+
+const nodeOrderBookCache = new Map<string, { ts: number; buyPct: number; imb: number; live: boolean }>();
+const nodeMacroCache = new Map<string, { ts: number; eurRetPct: number; live: boolean }>();
+
+function evalCandleWindowDir(bars: any[]): { signal: "BUY" | "SELL"; conf: number; regime: string; reasons: string[] } {
+  if (!bars || bars.length < 3) {
+    return { signal: "BUY", conf: 54, regime: "RANGE", reasons: ["Insufficient bars for structure"] };
+  }
+  const last = bars[bars.length - 1];
+  const prev = bars[bars.length - 2];
+  const o0 = Number(last.open), h0 = Number(last.high), l0 = Number(last.low), c0 = Number(last.close);
+  const rng = Math.max(1e-8, h0 - l0);
+  const upperWick = (h0 - Math.max(o0, c0)) / rng;
+  const lowerWick = (Math.min(o0, c0) - l0) / rng;
+  const posInRange = (c0 - l0) / rng;
+
+  const closes = bars.map((b: any) => Number(b.close));
+  const opens = bars.map((b: any) => Number(b.open));
+  const n = closes.length;
+  const ema = (period: number) => {
+    const k = 2 / (Math.min(period, n) + 1);
+    let e = closes[0];
+    for (let i = 1; i < n; i++) e = closes[i] * k + e * (1 - k);
+    return e;
+  };
+  const ema9 = ema(9), ema20 = ema(20);
+
+  let gains = 0, losses = 0;
+  const rsiStart = Math.max(1, n - 14);
+  for (let i = rsiStart; i < n; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d > 0) gains += d;
+    else losses -= d;
+  }
+  const rsi = losses > 1e-9 ? 100 - 100 / (1 + gains / losses) : (gains > 0 ? 100 : 50);
+
+  let autocorr = 0;
+  if (n >= 12) {
+    const startAc = Math.max(1, n - 24);
+    let sum = 0, cnt = 0;
+    for (let i = startAc; i < n; i++) {
+      sum += Math.sign(closes[i] - opens[i]) * Math.sign(closes[i - 1] - opens[i - 1]);
+      cnt++;
+    }
+    autocorr = cnt > 0 ? sum / cnt : 0;
+  }
+  const isMeanRev = autocorr <= -0.05;
+  const regime = Math.abs(c0 - ema20) / Math.max(rng, 1e-6) > 1.2 ? (c0 > ema20 ? "TREND_UP" : "TREND_DOWN") : "RANGE";
+
+  let bull = 0, bear = 0;
+  const bullR: string[] = [], bearR: string[] = [];
+
+  if (isMeanRev) {
+    const recent3 = bars.slice(-3);
+    const g3 = recent3.filter((b: any) => Number(b.close) > Number(b.open)).length;
+    const r3 = recent3.filter((b: any) => Number(b.close) < Number(b.open)).length;
+    if (g3 >= 2 && posInRange > 0.55) { bear += 5; bearR.push("Mean-reversion pullback setup after bullish impulse"); }
+    else if (r3 >= 2 && posInRange < 0.45) { bull += 5; bullR.push("Mean-reversion bounce setup after bearish leg"); }
+    if (rsi >= 65) { bear += 5; bearR.push(`Overbought exhaustion pressure (RSI ${rsi.toFixed(1)})`); }
+    else if (rsi <= 35) { bull += 5; bullR.push(`Oversold mean-reversion recovery (RSI ${rsi.toFixed(1)})`); }
+  } else {
+    if (c0 > ema20 && ema9 > ema20) { bull += 6; bullR.push("Confirmed uptrend EMA9 > EMA20"); }
+    else if (c0 < ema20 && ema9 < ema20) { bear += 6; bearR.push("Confirmed downtrend EMA9 < EMA20"); }
+    if (c0 > Number(prev.high)) { bull += 3; bullR.push("Breakout above prior candle high"); }
+    else if (c0 < Number(prev.low)) { bear += 3; bearR.push("Breakdown below prior candle low"); }
+  }
+
+  if (upperWick >= 0.34) { bear += 6; bull = Math.max(0, bull - 3); bearR.push("Upper-wick liquidity sweep rejection"); }
+  if (lowerWick >= 0.34) { bull += 6; bear = Math.max(0, bear - 3); bullR.push("Lower-wick liquidity sweep defense"); }
+
+  // Taker CVD delta if available
+  const tbLast = Number(last.taker_buy_vol);
+  const vLast = Number(last.volume || 0);
+  if (!isNaN(tbLast) && vLast > 0) {
+    const delta = (2 * (tbLast / vLast)) - 1;
+    if (delta >= 0.16) { bull += 3; bullR.push(`Taker buy volume pressure (${Math.round((tbLast / vLast) * 100)}%)`); }
+    else if (delta <= -0.16) { bear += 3; bearR.push(`Taker sell volume pressure (${Math.round((1 - tbLast / vLast) * 100)}%)`); }
+  }
+
+  const signal: "BUY" | "SELL" = bull > bear ? "BUY" : (bear > bull ? "SELL" : (c0 >= ema20 ? "BUY" : "SELL"));
+  const conf = Math.min(82, Math.max(53, 53 + Math.abs(bull - bear) * 2.5));
+  return { signal, conf: Number(conf.toFixed(1)), regime, reasons: signal === "BUY" ? bullR : bearR };
+}
+
+function aggregateBars(bars: any[], groupN: number): any[] {
+  if (!bars || bars.length < groupN) return bars;
+  const out: any[] = [];
+  for (let i = 0; i + groupN <= bars.length; i += groupN) {
+    const sl = bars.slice(i, i + groupN);
+    out.push({
+      open: sl[0].open,
+      close: sl[sl.length - 1].close,
+      high: Math.max(...sl.map((b: any) => Number(b.high))),
+      low: Math.min(...sl.map((b: any) => Number(b.low))),
+      volume: sl.reduce((a: number, b: any) => a + Number(b.volume || 0), 0),
+      taker_buy_vol: sl.every((b: any) => typeof b.taker_buy_vol === "number")
+        ? sl.reduce((a: number, b: any) => a + Number(b.taker_buy_vol), 0)
+        : undefined
+    });
+  }
+  return out.length >= 4 ? out : bars;
+}
+
+export async function computeNodeQuantPrediction(market: string, tf: string, candles: any[], livePrice?: number) {
+  const symUpper = (market || "XAUUSD").toUpperCase();
+  const isGold = symUpper.includes("XAU") || symUpper.includes("GOLD") || symUpper.includes("PAXG");
+  const isBtc = symUpper.includes("BTC");
+  const binSym = isGold ? "PAXGUSDT" : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
+
+  // Live L2 Order Book (3s TTL cache)
+  let ob = nodeOrderBookCache.get(binSym);
+  if (!ob || Date.now() - ob.ts > 3000) {
+    let nextOb = { ts: Date.now(), buyPct: 50, imb: 0, live: false };
+    try {
+      const hit = await fetchBinanceJson(`/api/v3/depth?symbol=${binSym}&limit=20`, {}, 1500);
+      if (hit?.data?.bids && hit?.data?.asks) {
+        const bids = hit.data.bids.slice(0, 20).reduce((s: number, b: any) => s + parseFloat(b[1]), 0);
+        const asks = hit.data.asks.slice(0, 20).reduce((s: number, a: any) => s + parseFloat(a[1]), 0);
+        const imb = (bids - asks) / Math.max(bids + asks, 1e-9);
+        const buyPct = Math.round(Math.min(90, Math.max(10, (0.5 + 0.5 * imb) * 100)));
+        nextOb = { ts: Date.now(), buyPct, imb, live: true };
+      }
+    } catch {}
+    nodeOrderBookCache.set(binSym, nextOb);
+    ob = nextOb;
+  }
+
+  // Live EURUSDT DXY-inverse macro check for Gold (15s TTL cache)
+  let macro = nodeMacroCache.get(isGold ? "XAU" : symUpper);
+  if (isGold && (!macro || Date.now() - macro.ts > 15000)) {
+    let nextMacro = { ts: Date.now(), eurRetPct: 0, live: false };
+    try {
+      const hit = await fetchBinanceJson(`/api/v3/klines?symbol=EURUSDT&interval=5m&limit=4`, {}, 1500);
+      if (hit && Array.isArray(hit.data) && hit.data.length >= 3) {
+        const cStart = parseFloat(hit.data[0][4]);
+        const cEnd = parseFloat(hit.data[hit.data.length - 1][4]);
+        const retPct = cStart > 0 ? ((cEnd - cStart) / cStart) * 100 : 0;
+        nextMacro = { ts: Date.now(), eurRetPct: Number(retPct.toFixed(4)), live: true };
+      }
+    } catch {}
+    nodeMacroCache.set("XAU", nextMacro);
+    macro = nextMacro;
+  }
+
+  const tfNorm = (tf || "1m").toLowerCase() === "60m" ? "1h" : (tf || "1m").toLowerCase();
+  const baseEval = evalCandleWindowDir(candles);
+  const tf5Eval = evalCandleWindowDir(aggregateBars(candles, tfNorm === "1m" ? 5 : 1));
+  const tf15Eval = evalCandleWindowDir(aggregateBars(candles, tfNorm === "1m" ? 15 : 3));
+  const tf1hEval = evalCandleWindowDir(aggregateBars(candles, tfNorm === "1m" ? 60 : 12));
+
+  const mtfDetails: Record<string, any> = {
+    "1m": { signal: tfNorm === "1m" ? baseEval.signal : baseEval.signal, predicted_color: baseEval.signal === "BUY" ? "GREEN" : "RED", confidence: baseEval.conf },
+    "5m": { signal: tf5Eval.signal, predicted_color: tf5Eval.signal === "BUY" ? "GREEN" : "RED", confidence: tf5Eval.conf },
+    "15m": { signal: tf15Eval.signal, predicted_color: tf15Eval.signal === "BUY" ? "GREEN" : "RED", confidence: tf15Eval.conf },
+    "1h": { signal: tf1hEval.signal, predicted_color: tf1hEval.signal === "BUY" ? "GREEN" : "RED", confidence: tf1hEval.conf }
+  };
+
+  let sig = baseEval.signal;
+  let conf = baseEval.conf;
+  const reasons = [...baseEval.reasons];
+
+  if (ob.live && Math.abs(ob.imb) >= 0.08) {
+    if ((sig === "BUY" && ob.imb > 0) || (sig === "SELL" && ob.imb < 0)) {
+      conf = Math.min(88, conf + 4.5);
+      reasons.push(`Live L2 Order Book confirms ${sig} (${ob.buyPct}% Bids)`);
+    } else if (Math.abs(ob.imb) >= 0.25) {
+      conf = Math.max(52, conf - 5.0);
+    }
+  }
+  if (isGold && macro?.live && Math.abs(macro.eurRetPct) >= 0.04) {
+    const macroDir = macro.eurRetPct > 0 ? "BUY" : "SELL";
+    if (macroDir === sig) {
+      conf = Math.min(88, conf + 3.5);
+      reasons.push(`Macro EUR/USD inverse DXY flow (${macro.eurRetPct > 0 ? "+" : ""}${macro.eurRetPct}%) confirms ${sig}`);
+    }
+  }
+
+  const aligned = ["1m", "5m", "15m", "1h"].filter(k => mtfDetails[k].signal === sig).length;
+  if (aligned >= 4) conf = Math.min(90, conf + 8.0);
+  else if (aligned === 3) conf = Math.min(86, conf + 4.5);
+  else if (aligned <= 1) conf = Math.max(51, conf - 4.0);
+  conf = Number(conf.toFixed(1));
+
+  // Structural Liquidity-Behind Stop Loss & Regime-Adaptive Target Price
+  const lastBar = candles && candles.length > 0 ? candles[candles.length - 1] : { close: 100, open: 100, high: 101, low: 99 };
+  const closePx = Number(lastBar.close || 0);
+  const entryPx = (livePrice && isFinite(livePrice) && livePrice > 0 && closePx > 0 && Math.abs(livePrice - closePx) / closePx <= 0.015) ? livePrice : closePx;
+  const recent14 = (candles && candles.length > 0 ? candles : [lastBar]).slice(-14);
+  const avgRange = recent14.reduce((a: number, b: any) => a + Math.max(0, Number(b.high) - Number(b.low)), 0) / Math.max(1, recent14.length);
+  const safeAtr = avgRange > 0 ? avgRange : entryPx * 0.0015;
+  const minSl = isGold ? Math.max(1.5, safeAtr * 0.95) : (isBtc ? Math.max(entryPx * 0.0008, safeAtr * 0.95) : Math.max(entryPx * 0.0005, safeAtr * 0.95));
+  const maxSl = Math.max(safeAtr * 1.85, minSl * 1.15);
+
+  const swing8 = recent14.slice(-8);
+  const swingLow8 = Math.min(...swing8.map((b: any) => Number(b.low)));
+  const swingHigh8 = Math.max(...swing8.map((b: any) => Number(b.high)));
+  const isTrend = baseEval.regime !== "RANGE";
+  const rrTarget = isTrend ? 2.1 : 1.5;
+
+  const isBuy = sig === "BUY";
+  const rawSlDist = isBuy ? Math.max(0, entryPx - (swingLow8 - 0.35 * safeAtr)) : Math.max(0, (swingHigh8 + 0.35 * safeAtr) - entryPx);
+  const slDist = Math.min(maxSl, Math.max(minSl, rawSlDist || minSl));
+  const tpDist = slDist * rrTarget;
+  const dec = entryPx >= 10 ? 2 : 5;
+  const epOut = Number(entryPx.toFixed(dec));
+  const tpOut = Number((isBuy ? entryPx + tpDist : entryPx - tpDist).toFixed(dec));
+  const slOut = Number((isBuy ? entryPx - slDist : entryPx + slDist).toFixed(dec));
+  const col = isBuy ? "GREEN" : "RED";
+
+  return {
+    symbol: symUpper,
+    market: symUpper,
+    timeframe: tfNorm,
+    candle_timestamp: new Date().toISOString(),
+    signal: sig,
+    constant_direction: sig,
+    trend_bias: isBuy ? "BULLISH" : "BEARISH",
+    directional_tenure_bars: 1,
+    is_reversal: false,
+    probabilities: { buy: isBuy ? Number((conf / 100).toFixed(3)) : Number(((100 - conf) / 100).toFixed(3)), sell: isBuy ? Number(((100 - conf) / 100).toFixed(3)) : Number((conf / 100).toFixed(3)), no_trade: 0.0 },
+    model_probability: Number((conf / 100).toFixed(3)),
+    model_version: "quantedge_node_v4",
+    regime: baseEval.regime,
+    mtf: { "1m": mtfDetails["1m"].signal, "5m": mtfDetails["5m"].signal, "15m": mtfDetails["15m"].signal, "1h": mtfDetails["1h"].signal, "1H": mtfDetails["1h"].signal },
+    mtf_details: mtfDetails,
+    mtf_alignment: `${aligned}/4`,
+    signal_quality: conf >= 68 ? "HIGH" : (conf >= 58 ? "MODERATE" : "NEUTRAL"),
+    confidence: conf,
+    probability_up: isBuy ? conf : Number((100 - conf).toFixed(1)),
+    probability_down: isBuy ? Number((100 - conf).toFixed(1)) : conf,
+    probability_no_trade: 0.0,
+    trend: isBuy ? "Bullish" : "Bearish",
+    strength: `${conf >= 68 ? "HIGH" : "MODERATE"} CONFLUENCE`,
+    risk: conf >= 70 ? "Low" : "Medium",
+    reason: reasons.length > 0 ? reasons : [`${sig} QuantEdge institutional confluence setup`],
+    explanation: reasons,
+    score: Math.min(23, Math.max(1, Math.round((conf / 100) * 23))),
+    candle_volume: Number(lastBar.volume || 1000),
+    buy_pressure_pct: ob.live ? ob.buyPct : (isBuy ? 62 : 38),
+    sell_pressure_pct: ob.live ? (100 - ob.buyPct) : (isBuy ? 38 : 62),
+    upcoming_candle: {
+      predicted_color: col,
+      candle_type: isBuy ? "BULLISH_EXPANSION" : "BEARISH_EXPANSION",
+      target_price: tpOut,
+      invalidation_price: slOut,
+      expected_range_atr: Number(safeAtr.toFixed(dec)),
+      stability_score: Number(Math.min(95, Math.max(52, conf + 4)).toFixed(1)),
+      risk_reward_ratio: Number((tpDist / Math.max(slDist, 1e-8)).toFixed(2)),
+      recommended_horizon_candles: 1
+    },
+    direction: sig,
+    predicted_candle_color: col,
+    isConfirmed: true,
+    entry_price: epOut,
+    target_price: tpOut,
+    stop_loss: slOut,
+    risk_reward_ratio: Number((tpDist / Math.max(slDist, 1e-8)).toFixed(2)),
+    stability_score: Number(Math.min(95, Math.max(52, conf + 4)).toFixed(1)),
+    macro_context: macro ? { live: macro.live, eur_ret_15m_pct: macro.eurRetPct } : { live: false }
+  };
+}
 
 router.get("/api/ai/predict", handleAiPrediction);
 router.post("/api/ai/predict", handleAiPrediction);
