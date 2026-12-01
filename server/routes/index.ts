@@ -36,10 +36,7 @@ export async function registerRoutes(
   // 2. Structured Logging Middleware
   app.use(requestLogger);
 
-  // 3. Database Seed Initialization
-  await storage.seed();
-
-  // 4. Domain-Driven Modular Routers
+  // 3. Domain-Driven Modular Routers (DB migrations/seed run immediately after port bind)
   app.use(marketDataRouter);
   app.use(aiRouter);
   app.use(ordersRouter);

@@ -104,15 +104,20 @@ app.use((req, res, next) => {
 export const initAppPromise = (async () => {
   try {
     log(`Initializing Institutional AI Trading Engine [Fast Boot]...`);
-    
-    // PHASE 0: Synchronize institutional database schema
     const { runMigrations } = await import("./db");
-    log("Synchronizing institutional database schema...");
-    await runMigrations();
+    const { storage } = await import("./storage");
 
-    // PHASE 1: Immediate API & Static Readiness
+    // In test mode, initialize DB synchronously so test cases can query immediately
+    if (process.env.NODE_ENV === "test") {
+      await runMigrations();
+      await registerRoutes(httpServer, app);
+      await storage.seed();
+      return;
+    }
+
+    // PHASE 1: Immediate Route & Static Readiness (before DB roundtrips so Render wake probe never times out)
     await registerRoutes(httpServer, app);
-    
+
     // Setup WebSocket server
     const wsManager = setupWebSocket(httpServer);
     httpServer.on('upgrade', (req, socket, head) => {
@@ -122,31 +127,36 @@ export const initAppPromise = (async () => {
         wsManager.handleUpgrade(req, socket, head);
       }
     });
-    
+
     if (process.env.NODE_ENV === "production") {
       serveStatic(app);
-    } else if (process.env.NODE_ENV !== "test") {
+    } else {
       const { setupVite } = await import("./vite");
       await setupVite(httpServer, app);
     }
 
-    // PHASE 2: Explicit 0.0.0.0 Port Binding (Prevents 502/504 on Render edge proxy)
+    // PHASE 2: Explicit 0.0.0.0 Port Binding FIRST (Prevents 502/504/wake timeout on Render edge proxy)
     const port = parseInt(process.env.PORT || "3000", 10);
     const host = "0.0.0.0";
     httpServer.keepAliveTimeout = 65000;
     httpServer.headersTimeout = 66000;
-    if (!process.env.VERCEL && process.env.NODE_ENV !== "test") {
-      httpServer.listen(port, host, () => {
-        log(`serving on http://${host}:${port} [Ready for traffic]`);
+    if (!process.env.VERCEL) {
+      await new Promise<void>((resolve) => {
+        httpServer.listen(port, host, () => {
+          log(`serving on http://${host}:${port} [Ready for traffic]`);
+          resolve();
+        });
       });
     }
 
-    // PHASE 3: Non-blocking Background Initialization
-    if (process.env.NODE_ENV !== "test") {
-      setTimeout(async () => {
-         try {
-           startBackgroundTasks();
-           startAiBotEngine();
+    // PHASE 3: Asynchronous DB Migrations, Seed & Background Engines (non-blocking)
+    setTimeout(async () => {
+      try {
+        log("Synchronizing institutional database schema...");
+        await runMigrations();
+        await storage.seed();
+        startBackgroundTasks();
+        startAiBotEngine();
 
          // Auto-start Python AI engine if available on localhost
          try {
@@ -252,13 +262,11 @@ export const initAppPromise = (async () => {
               console.error("[Sync Error]", syncErr);
             }
           }, 2000); // Delay to not block startup
-       } catch (error) {
-         console.error("[Background Init Error]", error);
-       }
-    }, 1000); // Start background tasks after 1 second
-    }
-
-  } catch (error: any) {
+        } catch (error) {
+          console.error("[Background Init Error]", error);
+        }
+      }, 300); // Run migrations, seed, and background engines asynchronously immediately after port bind
+    } catch (error: any) {
     console.error(`[Critical Error] Startup failed:`, error);
     // CRITICAL: Always return the error details for structural debugging
     app.all("/api/*path", (_req, res) => {

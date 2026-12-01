@@ -778,15 +778,16 @@ export class DatabaseStorage implements IStorage {
       { symbol: "QQQ",      exchange: "NASDAQ",  name: "Nasdaq Tracker", assetClass: "ETF" as any, currency: "USD", country: "US", isActive: true, imageUrl: null },
     ];
 
-    for (const inst of seededInstruments) {
-      const existing = await db.select().from(instruments).where(eq(instruments.symbol, inst.symbol));
-      if (existing.length === 0) {
-        const [inserted] = await db.insert(instruments).values(inst as any).returning();
-        
-        // Institutional Price Calibration v3.0
+    // Single batched lookup instead of 45+ sequential roundtrips during boot
+    const existingRows = await db.select().from(instruments);
+    const existingSymbols = new Set<string>(existingRows.map((r: any) => String(r.symbol)));
+
+    const missingInsts = seededInstruments.filter((inst) => !existingSymbols.has(inst.symbol));
+    if (missingInsts.length > 0) {
+      const insertedRows = await db.insert(instruments).values(missingInsts as any).returning();
+      const pricePayloads = insertedRows.map((inserted: any) => {
         let base = 150;
-        const sym = (inserted.symbol as string);
-        // Institutional Base-price Mapping v4.0
+        const sym = String(inserted.symbol);
         if (sym === "BTCUSD" || sym === "BTCUSDT") base = 69717.92;
         else if (sym === "ETHUSDT") base = 3755.20;
         else if (sym === "XAUUSD" || sym === "GOLD" || sym === "PAXGUSDT") base = 3558.00;
@@ -810,12 +811,11 @@ export class DatabaseStorage implements IStorage {
         else if (sym === "BANKBARODA") base = 256.70;
         else if (sym === "BANKNIFTY") base = 51250.00;
         else if (sym.includes("USD")) {
-          if (inserted.assetClass === "FOREX") base = 1.05; // EURUSD, GBPUSD approx
+          if (inserted.assetClass === "FOREX") base = 1.05;
           else base = 150;
         }
-
         const price = base + (Math.random() - 0.5) * base * 0.01;
-        await db.insert(latestPrices).values({
+        return {
           instrumentId: inserted.id,
           asOf: new Date(),
           price: String(price),
@@ -823,7 +823,10 @@ export class DatabaseStorage implements IStorage {
           changePct: "0.00",
           sparkline: [String(price)],
           isOpen: true
-        } as any);
+        };
+      });
+      if (pricePayloads.length > 0) {
+        await db.insert(latestPrices).values(pricePayloads as any);
       }
     }
 
