@@ -9,9 +9,9 @@ from fastapi import FastAPI, HTTPException, Body
 from pydantic import BaseModel
 import uvicorn
 
-from dataset import normalize_symbol, fetch_orderbook_imbalance
+from dataset import normalize_symbol, fetch_orderbook_imbalance, fetch_cross_asset_macro, attach_intermarket_columns
 from feature_engine import generate_features, detect_market_regime
-from model import load_model, predict, CLASS_BUY, CLASS_SELL, CLASS_NO_TRADE
+from model import load_model, predict, compute_structural_levels, CLASS_BUY, CLASS_SELL, CLASS_NO_TRADE
 
 try:
     from deep_sequential_model import (
@@ -132,6 +132,7 @@ class PredictionRequest(BaseModel):
     market: Optional[str] = None
     symbol: Optional[str] = None
     timeframe: str = "5m"
+    currentPrice: Optional[float] = None
     candles: List[Dict[str, Any]] = []
 
     def get_market(self) -> str:
@@ -438,6 +439,8 @@ def get_dedicated_timeframe_prediction(
         return {"signal": fallback_dir, "predicted_color": fallback_color, "confidence": 75.0, "regime": "RANGE"}
 
     try:
+        if norm_sym == "XAUUSD" or raw_sym == "PAXGUSDT":
+            df = attach_intermarket_columns(df, raw_sym, clean_tf)
         df_feat = generate_features(df, drop_warmup=False)
         df_feat = detect_market_regime(df_feat)
 
@@ -505,6 +508,14 @@ def get_dedicated_timeframe_prediction(
                 if abs(t_delta) >= 0.15:
                     buy_votes += 0.25 * max(0.0, 0.5 + 0.5 * t_delta)
                     sell_votes += 0.25 * max(0.0, 0.5 - 0.5 * t_delta)
+
+        # Engine 5: Gold Intermarket DXY-Inverse Flow (EURUSDT lead-lag)
+        if (norm_sym == "XAUUSD" or raw_sym == "PAXGUSDT") and 'EUR_Ret_3' in df_feat.columns and len(df_feat) > 0:
+            eur_r3 = float(df_feat['EUR_Ret_3'].iloc[-1])
+            if abs(eur_r3) >= 0.0003:
+                eur_bull = min(1.0, max(0.0, 0.5 + eur_r3 * 250.0))
+                buy_votes += 0.35 * eur_bull
+                sell_votes += 0.35 * (1.0 - eur_bull)
 
         sig = "BUY" if buy_votes >= sell_votes else "SELL"
         color = "GREEN" if sig == "BUY" else "RED"
@@ -801,6 +812,8 @@ async def get_prediction(req: PredictionRequest):
         return cached_resp
 
     # ── 5. Feature Engineering & Regime Detection (Rule 10, 11, 12) ──
+    if is_gold:
+        df = attach_intermarket_columns(df, mapped_market, tf_clean)
     df_feat = generate_features(df, drop_warmup=False)
     if df_feat.empty:
         raise HTTPException(status_code=500, detail="Feature generation failed.")
@@ -954,21 +967,31 @@ async def get_prediction(req: PredictionRequest):
     mtf_alignment_str = f"{aligned_count}/4"
     current_tenure = 1
 
-    # Ensure upcoming_candle predicted_color and targets align with constant_dir
+    # Ensure upcoming_candle predicted_color and structural liquidity-aware targets align with constant_dir
     decimals = 5 if (close_p < 10.0 or norm["is_forex"]) else 2
+    struct_levels = compute_structural_levels(
+        df,
+        signal=constant_dir,
+        atr_val=atr_val,
+        regime=regime_str,
+        decimals=decimals,
+        live_price=req.currentPrice,
+        symbol=canonical_sym,
+        close_fallback=close_p,
+    )
     upcoming = pred_res.get("upcoming_candle")
     if isinstance(upcoming, dict):
         if constant_dir == "BUY":
             upcoming["predicted_color"] = "GREEN"
-            upcoming["target_price"] = round(close_p + (0.80 * atr_val), decimals)
-            upcoming["invalidation_price"] = round(close_p - (0.40 * atr_val), decimals)
-            upcoming["risk_reward_ratio"] = 2.0
+            upcoming["target_price"] = struct_levels["target_price"]
+            upcoming["invalidation_price"] = struct_levels["stop_loss"]
+            upcoming["risk_reward_ratio"] = struct_levels["risk_reward_ratio"]
             upcoming["candle_type"] = "BULLISH_EXPANSION" if not is_volatility_shock else "BULLISH_CONTINUATION"
         elif constant_dir == "SELL":
             upcoming["predicted_color"] = "RED"
-            upcoming["target_price"] = round(close_p - (0.80 * atr_val), decimals)
-            upcoming["invalidation_price"] = round(close_p + (0.40 * atr_val), decimals)
-            upcoming["risk_reward_ratio"] = 2.0
+            upcoming["target_price"] = struct_levels["target_price"]
+            upcoming["invalidation_price"] = struct_levels["stop_loss"]
+            upcoming["risk_reward_ratio"] = struct_levels["risk_reward_ratio"]
             upcoming["candle_type"] = "BEARISH_EXPANSION" if not is_volatility_shock else "BEARISH_CONTINUATION"
         pred_res["upcoming_candle"] = upcoming
 
@@ -1018,6 +1041,7 @@ async def get_prediction(req: PredictionRequest):
     hold_level = f"${ob_low} - ${round(close_p, decimals)}" if (signal == "BUY" or close_p >= open_p) else f"${round(close_p, decimals)} - ${ob_high}"
 
     ob_book = fetch_orderbook_imbalance(mapped_market)
+    macro_ctx = fetch_cross_asset_macro(canonical_sym)
     candle_buy_pct = round(min(88, max(50, 50 + (body / range_c) * 38))) if close_p >= open_p else round(max(12, min(50, 50 - (body / range_c) * 38)))
     if ob_book.get("live"):
         buy_pct = round(0.55 * float(ob_book["buy_pct"]) + 0.45 * float(candle_buy_pct))
@@ -1039,6 +1063,15 @@ async def get_prediction(req: PredictionRequest):
             explanation_factors.append(f"Live Order Book bid pressure ({ob_b}% Bids vs {ob_s}% Asks)")
         elif signal == "SELL" and imb_val <= -0.12 and ob_s > 50:
             explanation_factors.append(f"Live Order Book ask pressure ({ob_s}% Asks vs {ob_b}% Bids)")
+
+    if macro_ctx.get("live"):
+        macro_bias = str(macro_ctx.get("bias", "NEUTRAL"))
+        if is_gold and ((signal == "BUY" and macro_bias == "BULLISH") or (signal == "SELL" and macro_bias == "BEARISH")):
+            eur_pct = float(macro_ctx.get("eur_ret_15m_pct", 0.0))
+            explanation_factors.append(f"Macro USD Inverse Flow: EUR/USD {eur_pct:+.3f}% aligns with Gold {signal}")
+        elif canonical_sym == "BTCUSD" and macro_ctx.get("crowding") == "NEUTRAL":
+            fr = float(macro_ctx.get("funding_rate", 0.0)) * 100.0
+            explanation_factors.append(f"BTC Futures Funding balanced ({fr:+.4f}%) — healthy continuation room")
 
     if signal in ["BUY", "SELL"]:
         record_and_score_telemetry(canonical_sym, tf_clean, candle_ts_str, close_p, signal, conf_val)
@@ -1109,21 +1142,22 @@ async def get_prediction(req: PredictionRequest):
         "upcoming_candle": upcoming if isinstance(upcoming, dict) else {
             "predicted_color": "GREEN" if signal == "BUY" else ("RED" if signal == "SELL" else "GRAY"),
             "candle_type": "BULLISH_EXPANSION" if signal == "BUY" else ("BEARISH_EXPANSION" if signal == "SELL" else "CONSOLIDATION_DOJI"),
-            "target_price": round(close_p + (0.80 * atr_val) if signal == "BUY" else (close_p - (0.80 * atr_val) if signal == "SELL" else close_p), decimals),
-            "invalidation_price": round(close_p - (0.40 * atr_val) if signal == "BUY" else (close_p + (0.40 * atr_val) if signal == "SELL" else close_p), decimals),
+            "target_price": struct_levels["target_price"],
+            "invalidation_price": struct_levels["stop_loss"],
             "expected_range_atr": round(atr_val, decimals),
-            "risk_reward_ratio": 2.0,
+            "risk_reward_ratio": struct_levels["risk_reward_ratio"],
             "stability_score": _safe_float(pred_res.get("stability_score"), 65.0),
             "recommended_horizon_candles": 1
         },
         "direction": signal,
         "predicted_candle_color": upcoming.get("predicted_color", "GREEN" if signal == "BUY" else "RED") if isinstance(upcoming, dict) else ("GREEN" if signal == "BUY" else "RED"),
         "isConfirmed": signal in ["BUY", "SELL"],
-        "entry_price": close_p,
-        "target_price": upcoming.get("target_price", close_p) if isinstance(upcoming, dict) else close_p,
-        "stop_loss": upcoming.get("invalidation_price", close_p) if isinstance(upcoming, dict) else close_p,
-        "risk_reward_ratio": upcoming.get("risk_reward_ratio", 2.0) if isinstance(upcoming, dict) else 2.0,
-        "stability_score": _safe_float(pred_res.get("stability_score"), 65.0)
+        "entry_price": struct_levels["entry_price"],
+        "target_price": upcoming.get("target_price", struct_levels["target_price"]) if isinstance(upcoming, dict) else struct_levels["target_price"],
+        "stop_loss": upcoming.get("invalidation_price", struct_levels["stop_loss"]) if isinstance(upcoming, dict) else struct_levels["stop_loss"],
+        "risk_reward_ratio": upcoming.get("risk_reward_ratio", struct_levels["risk_reward_ratio"]) if isinstance(upcoming, dict) else struct_levels["risk_reward_ratio"],
+        "stability_score": _safe_float(pred_res.get("stability_score"), 65.0),
+        "macro_context": macro_ctx
     }
 
     # Store in deduplication cache with FIFO eviction
@@ -1197,6 +1231,8 @@ async def ai_bot_predict(req: AiBotPredictRequest):
         AI_BOT_CANDLE_BUFFER[f"{canonical}_{tf_clean}"] = df
 
     # Feature generation & market regime detection
+    if canonical == "XAUUSD":
+        df = attach_intermarket_columns(df, bin_sym, tf_clean)
     df_feat = generate_features(df, drop_warmup=False)
     df_feat = detect_market_regime(df_feat)
 
@@ -1233,13 +1269,26 @@ async def ai_bot_predict(req: AiBotPredictRequest):
     has_liquidity = (latest_high - latest_low) > 1e-8 and float(df['volume'].iloc[-1]) > 0.0 and not (canonical == "XAUUSD" and tf_clean == "1m" and latest_vol_surge < 0.75)
 
     ob_book = fetch_orderbook_imbalance(bin_sym)
+    macro_ctx = fetch_cross_asset_macro(canonical)
     ob_imb = float(ob_book.get("imbalance", 0.0)) if ob_book.get("live") else 0.0
-    ob_opposes = (raw_signal == "BUY" and ob_imb < -0.30) or (raw_signal == "SELL" and ob_imb > 0.30)
+    risk_mode = (req.risk_mode or "BALANCED").upper()
+    ob_wall_thresh = 0.18 if risk_mode == "SNIPER" else 0.30
+    ob_opposes = (raw_signal == "BUY" and ob_imb < -ob_wall_thresh) or (raw_signal == "SELL" and ob_imb > ob_wall_thresh)
 
-    min_conf = float(req.min_confidence or 58.0)
+    macro_crowded = False
+    if macro_ctx.get("live"):
+        crowding = str(macro_ctx.get("crowding", "NEUTRAL"))
+        macro_bias = str(macro_ctx.get("bias", "NEUTRAL"))
+        if canonical == "BTCUSD" and confidence < 65.0:
+            macro_crowded = (raw_signal == "BUY" and crowding == "CROWDED_LONG") or (raw_signal == "SELL" and crowding == "CROWDED_SHORT")
+        elif canonical == "XAUUSD" and confidence < 62.0 and macro_bias != "NEUTRAL":
+            macro_crowded = (raw_signal == "BUY" and macro_bias == "BEARISH") or (raw_signal == "SELL" and macro_bias == "BULLISH")
+
+    min_conf = max(float(req.min_confidence or 58.0), 62.0 if risk_mode == "SNIPER" else 58.0)
     is_profit_edge = (
         has_liquidity
         and not ob_opposes
+        and not macro_crowded
         and (confidence >= min_conf)
         and (raw_signal in ["BUY", "SELL"])
         and (raw_signal == pred_res.get("signal", raw_signal))
@@ -1251,14 +1300,27 @@ async def ai_bot_predict(req: AiBotPredictRequest):
     confluence = f"{matching_tfs}/4"
 
     final_signal = raw_signal if is_profit_edge else "NO_TRADE"
-    trade_recommended = is_profit_edge and ((matching_tfs >= 2 and tf5m_aligned) or (matching_tfs >= 3 and confidence >= 62.0))
+    if risk_mode == "SNIPER":
+        trade_recommended = is_profit_edge and (matching_tfs >= 3)
+    else:
+        trade_recommended = is_profit_edge and ((matching_tfs >= 2 and tf5m_aligned) or (matching_tfs >= 3 and confidence >= 62.0))
 
     latest_close = float(df['close'].iloc[-1])
     atr_val = float(df_feat['ATR'].iloc[-1]) if 'ATR' in df_feat.columns else (latest_close * 0.002)
     decimals = 2 if latest_close >= 10.0 else 5
+    regime_bot = str(df_feat['market_regime'].iloc[-1]) if 'market_regime' in df_feat.columns else "RANGE"
 
-    target_price = round(latest_close + (0.80 * atr_val) if final_signal == "BUY" else (latest_close - (0.80 * atr_val) if final_signal == "SELL" else latest_close), decimals)
-    stop_loss = round(latest_close - (0.40 * atr_val) if final_signal == "BUY" else (latest_close + (0.40 * atr_val) if final_signal == "SELL" else latest_close), decimals)
+    bot_levels = compute_structural_levels(
+        df,
+        signal=final_signal,
+        atr_val=atr_val,
+        regime=regime_bot,
+        decimals=decimals,
+        symbol=canonical,
+        close_fallback=latest_close,
+    )
+    target_price = bot_levels["target_price"]
+    stop_loss = bot_levels["stop_loss"]
 
     return {
         "status": "SUCCESS",
@@ -1276,13 +1338,16 @@ async def ai_bot_predict(req: AiBotPredictRequest):
         "min_required_profit_ratio": 60.0,
         "mtf_confluence": confluence,
         "mtf_alignment": mtf_signals,
-        "entry_price": latest_close,
+        "risk_mode": risk_mode,
+        "macro_context": macro_ctx,
+        "entry_price": bot_levels["entry_price"],
         "target_price": target_price,
         "stop_loss": stop_loss,
+        "risk_reward_ratio": bot_levels["risk_reward_ratio"],
         "predicted_candle_color": "GREEN" if final_signal == "BUY" else ("RED" if final_signal == "SELL" else "GRAY"),
         "direction": "UP" if final_signal == "BUY" else ("DOWN" if final_signal == "SELL" else "NEUTRAL"),
         "reason": [
-            f"Dedicated AI Bot Engine ({metadata.get('model_version', 'v4') if metadata else 'v4'})",
+            f"Dedicated AI Bot Engine ({metadata.get('model_version', 'v4') if metadata else 'v4'} · {risk_mode})",
             f"High Profit Conviction: {confidence:.1f}% (Required: >={min_conf:.1f}%)",
             f"Multi-Timeframe Confluence: {confluence} aligned in {raw_signal} direction",
             f"Historical Out-Of-Sample Profit Ratio: {profit_ratio:.1f}%"
@@ -1291,9 +1356,13 @@ async def ai_bot_predict(req: AiBotPredictRequest):
                 f"Live Order Book opposes {raw_signal} (imbalance {ob_imb:+.2f}) — skipped"
                 if ob_opposes
                 else (
-                    f"Engine disagreement ({raw_signal} vs {pred_res.get('signal')}) — awaiting strict consensus"
-                    if raw_signal != pred_res.get("signal")
-                    else f"Conviction {confidence:.1f}% below profit threshold {min_conf:.1f}%"
+                    f"Macro Lead-Lag / Futures Crowding guardrail blocked {raw_signal}"
+                    if macro_crowded
+                    else (
+                        f"Engine disagreement ({raw_signal} vs {pred_res.get('signal')}) — awaiting strict consensus"
+                        if raw_signal != pred_res.get("signal")
+                        else f"Conviction {confidence:.1f}% below profit threshold {min_conf:.1f}%"
+                    )
                 )
             ),
             "Awaiting high-probability directional expansion setup"

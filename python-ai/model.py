@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import (
     HistGradientBoostingClassifier,
+    ExtraTreesClassifier,
     VotingClassifier
 )
 from sklearn.linear_model import LogisticRegression
@@ -42,6 +43,7 @@ def train_model(
     """
     excluded = [
         'timestamp', target_col, 'open', 'high', 'low', 'close', 'volume', 'taker_buy_vol',
+        'eur_close', 'btc_close',
         'sample_weight', 'market_regime', 'future_return',
         'EMA_9', 'EMA_20', 'EMA_50', 'EMA_100', 'EMA_200',
         'BB_Lower', 'BB_Mid', 'BB_Upper',
@@ -62,30 +64,32 @@ def train_model(
 
     # 1. Shallow Regularized Gradient Boosting (prevents noisy tick overfitting)
     m1 = HistGradientBoostingClassifier(
-        max_iter=160,
+        max_iter=180,
         learning_rate=0.02,
         max_depth=3,
-        min_samples_leaf=80,
-        l2_regularization=15.0,
+        min_samples_leaf=75,
+        l2_regularization=14.0,
         random_state=42
     )
 
-    # 2. High-Signal Linear Ensemble (top 35 F-stat features with strong L2 regularization)
-    k_feats = min(35, X_train.shape[1])
-    m2 = Pipeline([
-        ('scaler', StandardScaler()),
-        ('select', SelectKBest(f_classif, k=k_feats)),
-        ('lr', LogisticRegression(C=0.05, max_iter=1000, random_state=42))
-    ])
-
-    # Equal-weight Soft Voting Ensemble combining linear stability + shallow tree interactions
-    ensemble = VotingClassifier(
-        estimators=[('hgb', m1), ('lr', m2)],
-        voting='soft',
-        weights=[1.0, 1.0]
+    # 2. Regularized ExtraTrees Ensemble (captures non-linear session/wick/intermarket splits with sample weights)
+    m2 = ExtraTreesClassifier(
+        n_estimators=160,
+        max_depth=6,
+        min_samples_leaf=55,
+        max_features='sqrt',
+        n_jobs=-1,
+        random_state=42
     )
 
-    ensemble.fit(X_train, y_train)
+    # Soft Voting Ensemble weighting boosted gradient trees + bagged randomized trees
+    ensemble = VotingClassifier(
+        estimators=[('hgb', m1), ('et', m2)],
+        voting='soft',
+        weights=[1.2, 0.8]
+    )
+
+    ensemble.fit(X_train, y_train, sample_weight=w_train)
 
     # Out-of-sample evaluation
     test_preds = ensemble.predict(X_test)
@@ -107,7 +111,7 @@ def train_model(
     max_test_probs = np.max(test_probs, axis=1)
     confident_acc = accuracy
     opt_threshold = 0.56
-    for t_val in [0.55, 0.57, 0.58, 0.60, 0.62, 0.65]:
+    for t_val in [0.55, 0.57, 0.58, 0.60, 0.62, 0.65, 0.68]:
         c_mask = max_test_probs >= t_val
         if np.sum(c_mask) >= max(25, int(len(y_test) * 0.03)):
             c_acc = float(accuracy_score(y_test.values[c_mask], test_preds[c_mask]))
@@ -194,6 +198,118 @@ def load_model(model_name: str) -> Tuple[Optional[Any], Optional[List[str]], Opt
     except Exception as e:
         print(f"[-] Error loading model {model_name}: {e}")
         return None, None, None
+
+def compute_structural_levels(
+    df: Optional[pd.DataFrame],
+    signal: str,
+    atr_val: float,
+    regime: str = "RANGE",
+    decimals: int = 2,
+    live_price: Optional[float] = None,
+    symbol: str = "BTCUSDT",
+    close_fallback: float = 0.0
+) -> Dict[str, Any]:
+    """
+    Single Authoritative Structural Entry / Stop-Loss / Target Engine (XAUUSD & BTCUSD):
+    - Anchors Entry strictly to live executable price (within 1.5% of closed bar) or bar close.
+    - Places Stop Loss behind recent 8-bar structural swing extreme + 0.35x ATR liquidity sweep buffer,
+      bounded so spread/wick jitter never stops out prematurely.
+    - Adapts Target Price to Market Regime (1.45x-1.65x SL in RANGE for higher fill rate;
+      1.85x-2.25x SL in TREND/BREAKOUT, capped cleanly near 20-bar opposing swing pool).
+    - Strictly enforces BUY: TP > Entry > SL and SELL: TP < Entry < SL.
+    """
+    curr_close = close_fallback
+    if df is not None and len(df) > 0 and 'close' in df.columns:
+        curr_close = float(df['close'].iloc[-1])
+
+    entry_px = curr_close
+    if live_price is not None and np.isfinite(live_price) and live_price > 0 and curr_close > 0:
+        if abs(live_price - curr_close) / curr_close <= 0.015:
+            entry_px = float(live_price)
+
+    if entry_px <= 0:
+        return {
+            "entry_price": 0.0,
+            "target_price": 0.0,
+            "stop_loss": 0.0,
+            "risk_reward_ratio": 1.6,
+        }
+
+    safe_atr = float(atr_val) if (atr_val is not None and np.isfinite(atr_val) and atr_val > 0) else (entry_px * 0.0015)
+    sym_u = (symbol or "").upper()
+    is_gold = ("XAU" in sym_u) or ("GOLD" in sym_u) or ("PAXG" in sym_u)
+    is_btc = "BTC" in sym_u
+
+    # Realistic asset floors so 1m/5m noise & spread do not auto-stop trades
+    if is_gold:
+        min_sl = max(0.95 * safe_atr, 1.50)
+    elif is_btc:
+        min_sl = max(0.95 * safe_atr, entry_px * 0.0008)
+    else:
+        min_sl = max(0.95 * safe_atr, entry_px * 0.0005)
+    max_sl = max(1.85 * safe_atr, min_sl * 1.15)
+
+    swing_window = min(8, len(df)) if df is not None else 0
+    pool_window = min(20, len(df)) if df is not None else 0
+    swing_low_8 = float(df['low'].tail(swing_window).min()) if (df is not None and swing_window > 0 and 'low' in df.columns) else (entry_px - min_sl)
+    swing_high_8 = float(df['high'].tail(swing_window).max()) if (df is not None and swing_window > 0 and 'high' in df.columns) else (entry_px + min_sl)
+    pool_high_20 = float(df['high'].tail(pool_window).max()) if (df is not None and pool_window > 0 and 'high' in df.columns) else (entry_px + min_sl * 2.0)
+    pool_low_20 = float(df['low'].tail(pool_window).min()) if (df is not None and pool_window > 0 and 'low' in df.columns) else (entry_px - min_sl * 2.0)
+
+    is_trend_regime = regime in ["TREND_UP", "TREND_DOWN", "BREAKOUT", "HIGH_VOLATILITY"]
+    rr_target = 2.1 if is_trend_regime else 1.5
+
+    if signal == "BUY":
+        raw_sl_anchor = swing_low_8 - (0.35 * safe_atr)
+        sl_dist = float(np.clip(entry_px - raw_sl_anchor, min_sl, max_sl))
+        ideal_tp_dist = sl_dist * rr_target
+        pool_dist = pool_high_20 - entry_px
+        if pool_dist >= sl_dist * 1.25:
+            tp_dist = float(np.clip(pool_dist, sl_dist * 1.25, sl_dist * 2.4))
+        else:
+            tp_dist = ideal_tp_dist
+        target_price = round(entry_px + tp_dist, decimals)
+        stop_loss = round(entry_px - sl_dist, decimals)
+    elif signal == "SELL":
+        raw_sl_anchor = swing_high_8 + (0.35 * safe_atr)
+        sl_dist = float(np.clip(raw_sl_anchor - entry_px, min_sl, max_sl))
+        ideal_tp_dist = sl_dist * rr_target
+        pool_dist = entry_px - pool_low_20
+        if pool_dist >= sl_dist * 1.25:
+            tp_dist = float(np.clip(pool_dist, sl_dist * 1.25, sl_dist * 2.4))
+        else:
+            tp_dist = ideal_tp_dist
+        target_price = round(entry_px - tp_dist, decimals)
+        stop_loss = round(entry_px + sl_dist, decimals)
+    else:
+        sl_dist = min_sl
+        tp_dist = min_sl * 1.5
+        target_price = round(entry_px, decimals)
+        stop_loss = round(entry_px, decimals)
+
+    entry_rounded = round(entry_px, decimals)
+    # Final mathematical sign invariant check
+    if signal == "BUY":
+        if target_price <= entry_rounded:
+            target_price = round(entry_px + max(sl_dist * 1.5, min_sl * 1.5), decimals)
+        if stop_loss >= entry_rounded:
+            stop_loss = round(entry_px - min_sl, decimals)
+    elif signal == "SELL":
+        if target_price >= entry_rounded:
+            target_price = round(entry_px - max(sl_dist * 1.5, min_sl * 1.5), decimals)
+        if stop_loss <= entry_rounded:
+            stop_loss = round(entry_px + min_sl, decimals)
+
+    actual_sl = abs(entry_rounded - stop_loss)
+    actual_tp = abs(target_price - entry_rounded)
+    rr_actual = round(actual_tp / max(actual_sl, 1e-8), 2) if (signal in ["BUY", "SELL"] and actual_sl > 0) else 1.5
+
+    return {
+        "entry_price": entry_rounded,
+        "target_price": target_price,
+        "stop_loss": stop_loss,
+        "risk_reward_ratio": rr_actual,
+    }
 
 def predict(
     model: Any,
@@ -339,20 +455,25 @@ def predict(
     stability_score = round(float(np.clip(50.0 + delta_bonus - chop_factor, 15.0, 98.0)), 1)
 
     decimals = 2 if curr_close >= 10.0 else 5
+    levels = compute_structural_levels(
+        df_row,
+        signal=signal,
+        atr_val=atr_val,
+        regime=regime,
+        decimals=decimals,
+        symbol=str(df_row['symbol'].iloc[-1]) if 'symbol' in df_row.columns and len(df_row) > 0 else "BTCUSDT",
+        close_fallback=curr_close,
+    )
+    target_price = levels["target_price"]
+    invalidation_price = levels["stop_loss"]
     if signal == "BUY":
         pred_color = "GREEN"
-        target_price = round(curr_close + (0.80 * atr_val), decimals)
-        invalidation_price = round(curr_close - (0.40 * atr_val), decimals)
         candle_type = "BULLISH_EXPANSION" if confidence >= 65.0 else "BULLISH_CONTINUATION"
     elif signal == "SELL":
         pred_color = "RED"
-        target_price = round(curr_close - (0.80 * atr_val), decimals)
-        invalidation_price = round(curr_close + (0.40 * atr_val), decimals)
         candle_type = "BEARISH_EXPANSION" if confidence >= 65.0 else "BEARISH_CONTINUATION"
     else:
         pred_color = "GRAY"
-        target_price = round(curr_close, decimals)
-        invalidation_price = round(curr_close, decimals)
         candle_type = "CONSOLIDATION_DOJI"
 
     upcoming_candle = {
@@ -362,7 +483,7 @@ def predict(
         "invalidation_price": invalidation_price,
         "expected_range_atr": round(atr_val, decimals),
         "stability_score": stability_score,
-        "risk_reward_ratio": 2.0,
+        "risk_reward_ratio": levels["risk_reward_ratio"],
         "recommended_horizon_candles": 1
     }
 

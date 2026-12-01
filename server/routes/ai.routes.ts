@@ -88,16 +88,17 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const tf = String(req.body?.timeframe || req.query?.timeframe || req.query?.tf || "1m");
     let candles = req.body?.candles;
 
+    const binSym = ["XAUUSD", "PAXGUSD", "PAXGUSDT", "GOLD"].includes(market)
+      ? "PAXGUSDT"
+      : (market === "BTCUSD" ? "BTCUSDT" : (market.endsWith("USDT") ? market : `${market}USDT`));
+    const tfLower = tf.toLowerCase();
+    const bInt = (tfLower === "1h" || tfLower === "60m")
+      ? "1h"
+      : (tfLower === "15m" ? "15m" : (tfLower === "5m" ? "5m" : (tfLower === "3m" ? "3m" : (tfLower === "4h" ? "4h" : (tfLower === "1d" ? "1d" : "1m")))));
+
     // Auto-fetch real exchange candles if not supplied by the caller or insufficient for indicator warmup
     if (!Array.isArray(candles) || candles.length < 35) {
       try {
-        const binSym = ["XAUUSD", "PAXGUSD", "PAXGUSDT", "GOLD"].includes(market)
-          ? "PAXGUSDT"
-          : (market === "BTCUSD" ? "BTCUSDT" : (market.endsWith("USDT") ? market : `${market}USDT`));
-        const tfLower = tf.toLowerCase();
-        const bInt = (tfLower === "1h" || tfLower === "60m")
-          ? "1h"
-          : (tfLower === "15m" ? "15m" : (tfLower === "5m" ? "5m" : (tfLower === "3m" ? "3m" : (tfLower === "4h" ? "4h" : (tfLower === "1d" ? "1d" : "1m")))));
         const klines = await fetchBinanceKlinesFast(binSym, bInt, 120);
         if (klines && klines.length >= 15) {
           candles = klines.map((k: any) => ({
@@ -113,6 +114,28 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       } catch (err) {
         // Fall through
       }
+    } else if (
+      (binSym === "PAXGUSDT" || binSym === "BTCUSDT" || binSym === "ETHUSDT") &&
+      candles.some((c: any) => typeof c?.taker_buy_vol !== "number")
+    ) {
+      // Enrich UI-supplied candles with authentic Binance taker_buy_vol without touching frontend code
+      try {
+        const klines = await fetchBinanceKlinesFast(binSym, bInt, 120);
+        if (klines && klines.length >= 15) {
+          const tbMap = new Map<number, number>();
+          for (const k of klines) {
+            if (typeof k.taker_buy_vol === "number") {
+              tbMap.set(Number(k.time), k.taker_buy_vol);
+            }
+          }
+          candles = candles.map((c: any) => {
+            const tsRaw = Number(c.timestamp ?? c.time ?? 0);
+            const tsSec = tsRaw > 1e11 ? Math.floor(tsRaw / 1000) : Math.floor(tsRaw);
+            const tb = tbMap.get(tsSec);
+            return typeof tb === "number" ? { ...c, taker_buy_vol: tb } : c;
+          });
+        }
+      } catch {}
     }
 
     // Secondary fallback: generate authentic continuous bars anchored strictly to current asset price
@@ -205,7 +228,12 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             headers: { 
               "Content-Type": "application/json"
             },
-            body: JSON.stringify({ market, timeframe: tf, candles }),
+            body: JSON.stringify({
+              market,
+              timeframe: tf,
+              ...(req.body?.currentPrice ? { currentPrice: Number(req.body.currentPrice) } : {}),
+              candles
+            }),
             signal: controller.signal,
           }).finally(() => clearTimeout(timeout));
 
@@ -262,6 +290,17 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const isBullish = fallbackDir === "BUY";
     const fallbackColor = fallbackDir === "BUY" ? "GREEN" : "RED";
 
+    const fallbackEntry = Number(lastBar.close || 0);
+    const recentBars = (candles && candles.length > 0 ? candles : [lastBar]).slice(-14);
+    const avgRange = recentBars.reduce((acc: number, b: any) => acc + Math.max(0, Number(b.high || 0) - Number(b.low || 0)), 0) / Math.max(1, recentBars.length);
+    const safeAtr = avgRange > 0 ? avgRange : fallbackEntry * 0.0015;
+    const isGoldSym = market.includes("XAU") || market.includes("GOLD") || market.includes("PAXG");
+    const minSlDist = isGoldSym ? Math.max(1.5, safeAtr * 0.95) : Math.max(fallbackEntry * 0.0008, safeAtr * 0.95);
+    const tpDist = minSlDist * 1.6;
+    const dec = fallbackEntry >= 10 ? 2 : 5;
+    const fallbackTarget = Number((isBullish ? fallbackEntry + tpDist : fallbackEntry - tpDist).toFixed(dec));
+    const fallbackSl = Number((isBullish ? fallbackEntry - minSlDist : fallbackEntry + minSlDist).toFixed(dec));
+
     return res.status(200).json({
       symbol: market || "XAUUSD",
       market: market || "XAUUSD",
@@ -302,20 +341,20 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       upcoming_candle: {
         predicted_color: fallbackColor,
         candle_type: fallbackDir === "BUY" ? "BULLISH_EXPANSION" : "BEARISH_EXPANSION",
-        target_price: Number(lastBar.close || 0),
-        invalidation_price: Number(lastBar.close || 0),
-        expected_range_atr: 2.0,
+        target_price: fallbackTarget,
+        invalidation_price: fallbackSl,
+        expected_range_atr: Number(safeAtr.toFixed(dec)),
         stability_score: 72.0,
-        risk_reward_ratio: 2.0,
+        risk_reward_ratio: 1.6,
         recommended_horizon_candles: 1
       },
       direction: fallbackDir,
       predicted_candle_color: fallbackColor,
       isConfirmed: true,
-      entry_price: Number(lastBar.close || 0),
-      target_price: Number(lastBar.close || 0),
-      stop_loss: Number(lastBar.close || 0),
-      risk_reward_ratio: 2.0,
+      entry_price: Number(fallbackEntry.toFixed(dec)),
+      target_price: fallbackTarget,
+      stop_loss: fallbackSl,
+      risk_reward_ratio: 1.6,
       stability_score: 72.0
     });
   } catch (err: any) {

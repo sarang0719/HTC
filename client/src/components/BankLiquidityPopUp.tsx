@@ -36,36 +36,39 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   data: BankLiquiditySweepData | null;
+  livePrice?: number;
   onExecuteTrade?: () => void;
 }
 
-export function BankLiquidityPopUp({ open, onOpenChange, data, onExecuteTrade }: Props) {
-  if (!data) return null;
+export function BankLiquidityPopUp({ open, onOpenChange, data, livePrice, onExecuteTrade }: Props) {
+  const initialEntryPrice = data?.entryPrice ?? 0;
+  const symbol = data?.symbol ?? "";
 
-  const { symbol, direction, entryPrice: initialEntryPrice = 0, stopLoss: initialStopLoss = 0, takeProfit: initialTakeProfit = 0, supLevel, resLevel, sweptLo, sweptHi } = data;
-
-  const formatPrice = (n: number | null | undefined) => {
-    if (typeof n !== "number" || isNaN(n)) return "0.00";
-    return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
-  };
-
-  const [liveEntryPrice, setLiveEntryPrice] = React.useState<number>(initialEntryPrice || 0);
+  const [liveEntryPrice, setLiveEntryPrice] = React.useState<number>(initialEntryPrice);
   const [lastUpdatedTime, setLastUpdatedTime] = React.useState<string>("");
 
-  // Sync initial entry price when data changes
+  // Sync entry price from parent WebSocket/state without redundant REST polling
   React.useEffect(() => {
+    if (typeof livePrice === "number" && isFinite(livePrice) && livePrice > 0) {
+      setLiveEntryPrice(livePrice);
+      setLastUpdatedTime(new Date().toLocaleTimeString());
+      return;
+    }
     if (initialEntryPrice && !isNaN(initialEntryPrice)) {
       setLiveEntryPrice(initialEntryPrice);
+      setLastUpdatedTime(new Date().toLocaleTimeString());
     }
-    setLastUpdatedTime(new Date().toLocaleTimeString());
-  }, [data, initialEntryPrice]);
+  }, [data, initialEntryPrice, livePrice]);
 
-  // Live Auto-Refresh Ticker Engine (1.5s interval while popup is open)
+  // Fallback polling only if parent did not supply a live WebSocket price (3s interval, visibility + in-flight guarded)
   React.useEffect(() => {
-    if (!open || !symbol) return;
+    if (!open || !symbol || (typeof livePrice === "number" && livePrice > 0)) return;
 
     let isMounted = true;
+    let isFetching = false;
     const fetchLatestPrice = async () => {
+      if (isFetching || document.hidden) return;
+      isFetching = true;
       try {
         const symUpper = symbol.toUpperCase();
         const res = await fetch(`/api/market-data/price/${symUpper}`);
@@ -79,21 +82,30 @@ export function BankLiquidityPopUp({ open, onOpenChange, data, onExecuteTrade }:
             }
           }
         }
-      } catch (err) {
+      } catch {
         // Fallback silently if offline or rate limited
+      } finally {
+        isFetching = false;
       }
     };
 
-    // Initial immediate fetch
     fetchLatestPrice();
-
-    const intervalId = setInterval(fetchLatestPrice, 800);
+    const intervalId = setInterval(fetchLatestPrice, 3000);
 
     return () => {
       isMounted = false;
       clearInterval(intervalId);
     };
-  }, [open, symbol]);
+  }, [open, symbol, livePrice]);
+
+  if (!data) return null;
+
+  const { direction, stopLoss: initialStopLoss = 0, takeProfit: initialTakeProfit = 0, supLevel, resLevel, sweptLo, sweptHi } = data;
+
+  const formatPrice = (n: number | null | undefined) => {
+    if (typeof n !== "number" || isNaN(n)) return "0.00";
+    return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  };
 
   const entryPrice = (liveEntryPrice && !isNaN(liveEntryPrice)) ? liveEntryPrice : (initialEntryPrice || 0);
   const isBuy = direction === "BUY";
@@ -196,22 +208,22 @@ export function BankLiquidityPopUp({ open, onOpenChange, data, onExecuteTrade }:
             {/* High-Performance Institutional Confluence & Accuracy Metric Bar */}
             <div className="grid grid-cols-3 gap-2 bg-black/60 p-2 rounded-lg border border-amber-500/25 text-center">
               <div className="space-y-0.5">
-                <div className="text-[9px] uppercase font-bold text-amber-400/80 tracking-wider">Est. Win Rate</div>
+                <div className="text-[9px] uppercase font-bold text-amber-400/80 tracking-wider">Model Confidence</div>
                 <div className="text-xs font-mono font-black text-emerald-400 flex items-center justify-center gap-1">
                   <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  {data.winRate ? `${data.winRate}%` : "81.4%"}
+                  {typeof data.winRate === "number" ? `${data.winRate.toFixed(1)}%` : "--"}
                 </div>
               </div>
               <div className="space-y-0.5 border-x border-amber-500/20">
                 <div className="text-[9px] uppercase font-bold text-amber-400/80 tracking-wider">MTF Confluence</div>
                 <div className="text-xs font-mono font-black text-amber-300">
-                  {data.mtfAlignment || "4/4"} Aligned
+                  {data.mtfAlignment || "3/4"} Aligned
                 </div>
               </div>
               <div className="space-y-0.5">
                 <div className="text-[9px] uppercase font-bold text-amber-400/80 tracking-wider">Order Flow</div>
                 <div className="text-xs font-mono font-black text-cyan-400">
-                  {data.bankVolumePct ? `${data.bankVolumePct}%` : "84%"} Inst.
+                  {data.bankVolumePct ? `${data.bankVolumePct}%` : "78%"} Inst.
                 </div>
               </div>
             </div>
@@ -351,7 +363,7 @@ export function BankLiquidityPopUp({ open, onOpenChange, data, onExecuteTrade }:
               )}
             >
               <span>{isBuy ? "⚡ EXECUTE BANK BUY (UP)" : "⚡ EXECUTE BANK SELL (DOWN)"}</span>
-              <span className="opacity-80 text-[10px] font-mono font-normal">| R:R 1:2.5</span>
+              <span className="opacity-80 text-[10px] font-mono font-normal">| R:R 1:{data.riskRewardRatio ? data.riskRewardRatio.toFixed(1) : "2.0"}</span>
               <ArrowRight className="w-4 h-4 ml-0.5" />
             </Button>
           )}

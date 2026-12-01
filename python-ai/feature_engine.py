@@ -406,6 +406,34 @@ def generate_features(df: pd.DataFrame, drop_warmup: bool = True) -> pd.DataFram
     k_cols['Taker_Delta_Divergence'] = net_delta_ratio - (ret_sign * 0.5)
     k_cols['Active_Liquidity_Flag'] = ((vol_series > 0.0) & ((high_series - low_series) > 0.0)).astype(float)
 
+    # M. Cross-Asset Intermarket Lead-Lag Alpha (EUR/USD DXY inverse & BTC flow when present)
+    gold_ret3 = close_series.pct_change(3).fillna(0.0)
+    if 'eur_close' in df.columns:
+        eur_s = pd.to_numeric(df['eur_close'], errors='coerce').ffill().bfill()
+        eur_safe = eur_s.where(eur_s > 0, np.nan).ffill().fillna(1.0)
+        eur_ret1 = eur_safe.pct_change(1).fillna(0.0)
+        eur_ret3 = eur_safe.pct_change(3).fillna(0.0)
+        eur_ret5 = eur_safe.pct_change(5).fillna(0.0)
+        k_cols['EUR_Ret_1'] = eur_ret1
+        k_cols['EUR_Ret_3'] = eur_ret3
+        k_cols['EUR_Ret_5'] = eur_ret5
+        k_cols['EUR_Gold_Div'] = eur_ret3 - gold_ret3
+    else:
+        k_cols['EUR_Ret_1'] = 0.0
+        k_cols['EUR_Ret_3'] = 0.0
+        k_cols['EUR_Ret_5'] = 0.0
+        k_cols['EUR_Gold_Div'] = 0.0
+
+    if 'btc_close' in df.columns:
+        btc_s = pd.to_numeric(df['btc_close'], errors='coerce').ffill().bfill()
+        btc_safe = btc_s.where(btc_s > 0, np.nan).ffill().fillna(1.0)
+        btc_ret3 = btc_safe.pct_change(3).fillna(0.0)
+        k_cols['BTC_Ret_3'] = btc_ret3
+        k_cols['BTC_Gold_Div'] = btc_ret3 - gold_ret3
+    else:
+        k_cols['BTC_Ret_3'] = 0.0
+        k_cols['BTC_Gold_Div'] = 0.0
+
     df = df.drop(columns=[c for c in k_cols if c in df.columns], errors='ignore')
     df = pd.concat([df, pd.DataFrame(k_cols, index=df.index)], axis=1)
 

@@ -420,6 +420,15 @@ def fetch_historical_data(
                         break
                     continue
 
+                raw_fetched_len = len(raw_data)
+                # For live inference, drop the still-forming unclosed final bar (closeTime > now)
+                if not use_cache and end_time is None and raw_fetched_len > 25 and len(raw_data[-1]) > 6:
+                    try:
+                        if int(raw_data[-1][6]) > int(time.time() * 1000):
+                            raw_data = raw_data[:-1]
+                    except Exception:
+                        pass
+
                 batch_rows = []
                 for k in raw_data:
                     t_buy = float(k[9]) if len(k) > 9 else float(k[5]) * 0.5
@@ -429,7 +438,7 @@ def fetch_historical_data(
                     ))
                 all_rows = batch_rows + all_rows
                 end_time = int(raw_data[0][0]) - 1
-                if len(raw_data) < batch_size:
+                if raw_fetched_len < batch_size:
                     break
                 time.sleep(0.04)
 
@@ -606,6 +615,139 @@ def fetch_orderbook_imbalance(symbol: str) -> Dict[str, Any]:
             continue
 
     return cached["data"] if cached else {"imbalance": 0.0, "top5_imbalance": 0.0, "buy_pct": 50, "sell_pct": 50, "live": False}
+
+MACRO_CACHE: Dict[str, Dict[str, Any]] = {}
+
+def fetch_cross_asset_macro(symbol: str) -> Dict[str, Any]:
+    """
+    Fetches free cross-asset lead-lag and futures positioning telemetry with a 15-second TTL cache:
+    - BTC: Binance Futures funding rate + mark/index basis (detects crowded longs/shorts).
+    - Gold (XAUUSD / PAXGUSDT): Live EURUSDT 15m momentum (free Dollar-inverse DXY proxy).
+    """
+    norm = normalize_symbol(symbol)
+    bin_sym = norm.get("binance") or ""
+    canonical = norm.get("canonical") or symbol.upper()
+    cache_key = "XAU" if canonical == "XAUUSD" or bin_sym == "PAXGUSDT" else ("BTC" if bin_sym == "BTCUSDT" else canonical)
+
+    now = time.time()
+    cached = MACRO_CACHE.get(cache_key)
+    if cached and (now - float(cached.get("ts", 0.0))) < 15.0:
+        return cached["data"]
+
+    result: Dict[str, Any] = {"live": False, "bias": "NEUTRAL", "crowding": "NEUTRAL"}
+    try:
+        if cache_key == "BTC":
+            resp = SESSION.get("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT", timeout=1.2)
+            if resp.status_code == 200:
+                d = resp.json()
+                funding_rate = float(d.get("lastFundingRate", 0.0))
+                mark_px = float(d.get("markPrice", 0.0))
+                index_px = float(d.get("indexPrice", 0.0))
+                basis_pct = ((mark_px - index_px) / index_px * 100.0) if index_px > 0 else 0.0
+                crowding = "CROWDED_LONG" if funding_rate >= 0.00045 else ("CROWDED_SHORT" if funding_rate <= -0.00025 else "NEUTRAL")
+                bias = "BEARISH" if crowding == "CROWDED_LONG" else ("BULLISH" if crowding == "CROWDED_SHORT" else "NEUTRAL")
+                result = {
+                    "live": True,
+                    "source": "binance_futures_premium",
+                    "funding_rate": round(funding_rate, 6),
+                    "basis_pct": round(basis_pct, 4),
+                    "crowding": crowding,
+                    "bias": bias,
+                }
+        elif cache_key == "XAU":
+            headers = {"X-MBX-APIKEY": BINANCE_API_KEY} if BINANCE_API_KEY else {}
+            for host in ["data-api.binance.vision", "api3.binance.com", "api1.binance.com"]:
+                try:
+                    resp = SESSION.get(
+                        f"https://{host}/api/v3/klines?symbol=EURUSDT&interval=5m&limit=4",
+                        headers=headers,
+                        timeout=1.2,
+                    )
+                    if resp.status_code == 200:
+                        klines = resp.json()
+                        if isinstance(klines, list) and len(klines) >= 3:
+                            old_close = float(klines[0][4])
+                            cur_close = float(klines[-1][4])
+                            eur_ret = ((cur_close - old_close) / old_close) if old_close > 0 else 0.0
+                            bias = "BULLISH" if eur_ret >= 0.0004 else ("BEARISH" if eur_ret <= -0.0004 else "NEUTRAL")
+                            result = {
+                                "live": True,
+                                "source": "eurusdt_dxy_proxy",
+                                "eur_ret_15m_pct": round(eur_ret * 100.0, 4),
+                                "crowding": "NEUTRAL",
+                                "bias": bias,
+                            }
+                            break
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    if len(MACRO_CACHE) >= 50 and cache_key not in MACRO_CACHE:
+        MACRO_CACHE.pop(next(iter(MACRO_CACHE)), None)
+    MACRO_CACHE[cache_key] = {"ts": now, "data": result}
+    return result
+
+INTERMARKET_CACHE: Dict[str, Dict[str, Any]] = {}
+
+def attach_intermarket_columns(df: pd.DataFrame, symbol: str, timeframe: str = "5m", limit: Optional[int] = None) -> pd.DataFrame:
+    """
+    Attaches causal timestamp-aligned intermarket close prices (`eur_close`, `btc_close`)
+    for Gold (XAUUSD / PAXGUSDT) using a 15-second TTL cache during live inference.
+    Never modifies original rows if feeds are unavailable.
+    """
+    if df is None or len(df) < 15 or 'timestamp' not in df.columns:
+        return df
+
+    norm = normalize_symbol(symbol)
+    if norm.get("canonical") != "XAUUSD" and norm.get("binance") != "PAXGUSDT":
+        return df
+
+    tf_clean = timeframe.lower()
+    if tf_clean in ["60m", "1h"]: tf_clean = "1h"
+    fetch_lim = max(int(limit or len(df) + 10), min(len(df) + 10, 12000))
+    use_bulk_cache = fetch_lim >= 3000
+
+    out = df.copy()
+    out['timestamp'] = pd.to_datetime(out['timestamp'], errors='coerce')
+    if getattr(out['timestamp'].dt, 'tz', None) is not None:
+        out['timestamp'] = out['timestamp'].dt.tz_localize(None)
+    out['timestamp'] = out['timestamp'].astype('datetime64[ms]')
+    out = out.sort_values('timestamp').reset_index(drop=True)
+
+    now = time.time()
+    for peer_sym, col_name in [("EURUSDT", "eur_close"), ("BTCUSDT", "btc_close")]:
+        peer_df: Optional[pd.DataFrame] = None
+        cache_key = f"{peer_sym}_{tf_clean}_{fetch_lim}"
+        if not use_bulk_cache:
+            cached = INTERMARKET_CACHE.get(cache_key)
+            if cached and (now - float(cached.get("ts", 0.0))) < 15.0:
+                peer_df = cached["df"]
+
+        if peer_df is None:
+            try:
+                fetched = fetch_historical_data(peer_sym, tf_clean, limit=fetch_lim, use_cache=use_bulk_cache)
+                if fetched is not None and len(fetched) >= 15 and 'timestamp' in fetched.columns:
+                    p = fetched[['timestamp', 'close']].copy()
+                    p['timestamp'] = pd.to_datetime(p['timestamp'], errors='coerce')
+                    if getattr(p['timestamp'].dt, 'tz', None) is not None:
+                        p['timestamp'] = p['timestamp'].dt.tz_localize(None)
+                    p['timestamp'] = p['timestamp'].astype('datetime64[ms]')
+                    p = p.rename(columns={'close': col_name}).sort_values('timestamp').drop_duplicates(subset=['timestamp'], keep='last')
+                    peer_df = p
+                    if not use_bulk_cache:
+                        if len(INTERMARKET_CACHE) >= 30 and cache_key not in INTERMARKET_CACHE:
+                            INTERMARKET_CACHE.pop(next(iter(INTERMARKET_CACHE)), None)
+                        INTERMARKET_CACHE[cache_key] = {"ts": now, "df": peer_df}
+            except Exception:
+                peer_df = None
+
+        if peer_df is not None and not peer_df.empty:
+            out = out.drop(columns=[col_name], errors='ignore')
+            out = pd.merge_asof(out, peer_df, on='timestamp', direction='backward')
+            out[col_name] = out[col_name].ffill().bfill()
+
+    return out
 
 def generate_mock_synthetic_data(symbol: str, timeframe: str = '5m', limit: int = 500) -> pd.DataFrame:
     """

@@ -2,30 +2,33 @@ import os
 from typing import Optional, Any
 import pandas as pd
 import numpy as np
-from dataset import fetch_historical_data
+from dataset import fetch_historical_data, attach_intermarket_columns
 from feature_engine import generate_features
 from model import train_model
 
-def prepare_target(df: pd.DataFrame, k_factor: float = 0.20, horizon_bars: int = 1) -> pd.DataFrame:
+def prepare_target(df: pd.DataFrame, k_factor: float = 0.20, horizon_bars: int = 1, noise_floor_atr: float = 0.0) -> pd.DataFrame:
     """
     True Next-Candle Trade Outcome Target Formulation (Zero Tie-Bias):
     1 = BUY / CALL  (next candle closes strictly higher than current close)
     2 = SELL / PUT  (next candle closes strictly lower than current close)
 
-    Drops exact zero-change flat ticks (c1 == curr_close) before fitting so
-    low-liquidity flat bars never create an artificial SELL class imbalance.
+    Drops exact zero-change flat ticks and optional sub-noise spread jitter (< noise_floor_atr * ATR)
+    before fitting so low-liquidity micro-ticks never dilute directional boundaries.
     """
     df = df.copy()
     curr_close = df['close']
     c1 = df['close'].shift(-1)
-    o1 = df['open'].shift(-1)
 
     # Next-candle close-to-close return (exact binary option settlement PnL)
     r1 = (c1 - curr_close) / np.maximum(curr_close, 1e-6)
-    color_up = c1 > o1
+    atr_series = df['ATR'] if 'ATR' in df.columns else (df['high'] - df['low'])
+    atr_pct_all = np.maximum(atr_series.to_numpy() / np.maximum(curr_close.to_numpy(), 1e-6), 1e-6)
 
-    # Drop the final row (NaN next candle) and exact zero-change flat ties
+    # Drop final row (NaN next candle), flat zero-change ties, and tiny sub-noise jitter when configured
     valid_mask = c1.notna() & (c1 != curr_close)
+    if noise_floor_atr > 0.0:
+        valid_mask = valid_mask & (r1.abs().to_numpy() >= (noise_floor_atr * atr_pct_all))
+
     df = df.loc[valid_mask].copy().reset_index(drop=True)
 
     c1_v = c1.loc[valid_mask].to_numpy()
@@ -41,8 +44,8 @@ def prepare_target(df: pd.DataFrame, k_factor: float = 0.20, horizon_bars: int =
     df['future_return'] = r1_v
 
     move_atr = np.abs(r1_v) / atr_pct
-    impulse_weight = np.clip(move_atr, 0.35, 2.5)
-    recency_weight = np.linspace(0.80, 1.30, len(df))
+    impulse_weight = np.clip(move_atr, 0.45, 2.8)
+    recency_weight = np.linspace(0.75, 1.35, len(df))
     df['sample_weight'] = impulse_weight * recency_weight
     return df
 
@@ -67,9 +70,14 @@ def run_training(
         print(f"[-] Insufficient real data for {symbol} ({timeframe}): {len(df)} candles.")
         return None
 
+    is_gold = symbol.upper() in ["PAXGUSDT", "XAUUSD", "GOLD"]
+    if is_gold:
+        df = attach_intermarket_columns(df, symbol, timeframe, limit=limit)
+
     print(f"[*] Fetched {len(df)} real market candles. Generating ATR-normalized features & regimes...")
     df_feat = generate_features(df, drop_warmup=True)
-    df_prepared = prepare_target(df_feat, k_factor=k_factor)
+    noise_floor = 0.10 if (is_gold and timeframe in ["1m", "3m", "5m"]) else 0.0
+    df_prepared = prepare_target(df_feat, k_factor=k_factor, noise_floor_atr=noise_floor)
 
     class_dist = df_prepared['target'].value_counts().to_dict()
     print(f"[*] Target distribution (1=BUY/GREEN, 2=SELL/RED): {class_dist}")

@@ -612,30 +612,55 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
             <div className="space-y-2">
               <div
                 onClick={() => {
-                  const mtfAlignmentStr = prediction?.mtfAlignment || (persistentMtfDetails ? `${Object.values(persistentMtfDetails).filter(d => (isBuy ? d.signal === "BUY" : d.signal === "SELL")).length}/4` : "4/4");
-                  const alignedCount = parseInt(mtfAlignmentStr.charAt(0)) || 3;
-                  const estWinRate = alignedCount >= 4 ? 83.4 : (alignedCount === 3 ? 76.8 : 68.2);
-                  const bankPct = bankerPanel?.bankPct || (alignedCount >= 4 ? 88 : 82);
+                  const tradeDir = isBuy ? "BUY" : "SELL";
+                  const tfSigValues = displayedTfSigs
+                    ? Object.values(displayedTfSigs)
+                    : (persistentMtfDetails ? Object.values(persistentMtfDetails).map((d) => d.signal) : []);
+                  const totalTfs = tfSigValues.length || 4;
+                  const alignedCount = tfSigValues.length > 0
+                    ? tfSigValues.filter((sig) => sig === tradeDir).length
+                    : (parseInt(String(prediction?.mtfAlignment || "3").charAt(0), 10) || 3);
+                  const mtfAlignmentStr = `${alignedCount}/${totalTfs}`;
+                  const rawWinRate = Number(prediction?.probability ?? conf ?? 58);
+                  const estWinRate = Number(Math.min(95, Math.max(45, isFinite(rawWinRate) ? rawWinRate : 58)).toFixed(1));
+                  const bankPct = bankerPanel?.bankPct || Math.min(95, Math.max(55, 68 + alignedCount * 5));
+
+                  const rawObBottom = prediction?.orderBlock?.bottom;
+                  const rawObTop = prediction?.orderBlock?.top;
+                  const safeSupLevel = (typeof rawObBottom === "number" && isFinite(rawObBottom) && rawObBottom > 0 && rawObBottom < epVal)
+                    ? rawObBottom
+                    : (isBuy ? slVal : tpVal);
+                  const safeResLevel = (typeof rawObTop === "number" && isFinite(rawObTop) && rawObTop > 0 && rawObTop > epVal)
+                    ? rawObTop
+                    : (isBuy ? tpVal : slVal);
+
+                  const defenseAnchor = isBuy ? safeSupLevel : safeResLevel;
+                  const defenseHalfSpread = epVal > 0 ? Math.abs(epVal - slVal) * 0.35 : 0;
+                  const zoneLo = Math.min(defenseAnchor, isBuy ? Math.min(epVal, defenseAnchor + defenseHalfSpread) : Math.max(epVal, defenseAnchor - defenseHalfSpread));
+                  const zoneHi = Math.max(defenseAnchor, isBuy ? Math.min(epVal, defenseAnchor + defenseHalfSpread) : Math.max(epVal, defenseAnchor - defenseHalfSpread));
+                  const rrRatio = Math.abs(epVal - slVal) > 0
+                    ? Number((Math.abs(tpVal - epVal) / Math.abs(epVal - slVal)).toFixed(2))
+                    : 2.0;
 
                   setBankSweepDetails({
                     symbol: symUpper,
-                    direction: isBuy ? "BUY" : "SELL",
+                    direction: tradeDir,
                     entryPrice: epVal,
                     stopLoss: slVal,
                     takeProfit: tpVal,
-                    supLevel: prediction?.orderBlock?.bottom ?? slVal,
-                    resLevel: prediction?.orderBlock?.top ?? slVal,
+                    supLevel: safeSupLevel,
+                    resLevel: safeResLevel,
                     sweptLo: isBuy,
                     sweptHi: !isBuy,
                     time: Math.floor(Date.now() / 1000),
-                    bankZoneTop: prediction?.orderBlock?.top ?? (isBuy ? epVal + Math.abs(tpVal - epVal) * 0.4 : slVal),
-                    bankZoneBottom: prediction?.orderBlock?.bottom ?? (isBuy ? slVal : epVal - Math.abs(tpVal - epVal) * 0.4),
+                    bankZoneTop: Number(zoneHi.toFixed(4)),
+                    bankZoneBottom: Number(zoneLo.toFixed(4)),
                     sweepTypeDetail: isBuy ? "Sell-Side Liquidity (SSL) Hunt & Accumulation Reversal" : "Buy-Side Liquidity (BSL) Hunt & Distribution Reversal",
                     winRate: estWinRate,
                     mtfAlignment: mtfAlignmentStr,
                     bankVolumePct: bankPct,
-                    confluenceScore: prediction?.confluenceScore ?? 84,
-                    riskRewardRatio: 2.5,
+                    confluenceScore: prediction?.confluenceScore ?? score ?? 15,
+                    riskRewardRatio: rrRatio,
                     marketRegime: prediction?.marketRegime ?? "TREND"
                   });
                   setBankPopUpOpen(true);

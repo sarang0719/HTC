@@ -761,10 +761,18 @@ export default function MarketDetail() {
     const isBuy = aiConfluenceState.isBuy;
     let tpVal = prediction?.targetPrice ?? (isBuy ? epVal + tpDistVal : epVal - tpDistVal);
     let slVal = prediction?.stopLossPrice ?? (isBuy ? epVal - slDistVal : epVal + slDistVal);
-    if (epVal > 0 && Math.abs(tpVal - epVal) / epVal > 0.05) {
+    const tpInvalid =
+      !isFinite(tpVal) ||
+      tpVal <= 0 ||
+      (epVal > 0 && (Math.abs(tpVal - epVal) / epVal > 0.05 || (isBuy ? tpVal <= epVal : tpVal >= epVal)));
+    const slInvalid =
+      !isFinite(slVal) ||
+      slVal <= 0 ||
+      (epVal > 0 && (Math.abs(slVal - epVal) / epVal > 0.05 || (isBuy ? slVal >= epVal : slVal <= epVal)));
+    if (tpInvalid) {
       tpVal = isBuy ? epVal + tpDistVal : epVal - tpDistVal;
     }
-    if (epVal > 0 && Math.abs(slVal - epVal) / epVal > 0.05) {
+    if (slInvalid || Math.abs(tpVal - slVal) < 1e-8) {
       slVal = isBuy ? epVal - slDistVal : epVal + slDistVal;
     }
 
@@ -2285,6 +2293,7 @@ export default function MarketDetail() {
         open={bankPopUpOpen}
         onOpenChange={setBankPopUpOpen}
         data={bankSweepDetails}
+        livePrice={displayPrice}
         onExecuteTrade={() => {
           if (bankSweepDetails && instrument) {
             placeTrade.mutate({
