@@ -148,34 +148,71 @@ export const initAppPromise = (async () => {
            startBackgroundTasks();
            startAiBotEngine();
 
-         // Auto-start Python AI engine if available
+         // Auto-start Python AI engine if available on localhost
          try {
            const { spawn } = await import("child_process");
            const fs = await import("fs");
            const path = await import("path");
-           let pythonBin = process.env.PYTHON_BIN;
-           if (!pythonBin) {
-             const localVenv = path.resolve(process.cwd(), "python-ai/venv/bin/python");
-             if (fs.existsSync(localVenv)) {
-               pythonBin = localVenv;
-             } else {
-               pythonBin = "python3";
+           const configuredPyUrl = process.env.PYTHON_AI_URL || "";
+           const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
+
+           if (!isRemotePy) {
+             let pythonBin = process.env.PYTHON_BIN;
+             if (!pythonBin) {
+               const localVenv = path.resolve(process.cwd(), "python-ai/venv/bin/python");
+               pythonBin = fs.existsSync(localVenv) ? localVenv : "python3";
              }
-           }
-           const scriptPath = path.resolve(process.cwd(), "python-ai/api.py");
-           if (fs.existsSync(scriptPath)) {
-             const pyPort = process.env.PYTHON_PORT || "8008";
-             fetch(`http://127.0.0.1:${pyPort}/health`).then(res => {
-               if (!res.ok) throw new Error("Not Python AI service");
-             }).catch(() => {
-               const child = spawn(pythonBin!, [scriptPath], {
-                 stdio: "ignore",
-                 detached: true,
-                 env: { ...process.env, PORT: pyPort, PYTHON_PORT: pyPort }
+             const scriptPath = path.resolve(process.cwd(), "python-ai/api.py");
+             const reqPath = path.resolve(process.cwd(), "python-ai/requirements.txt");
+
+             if (fs.existsSync(scriptPath)) {
+               const pyPort = process.env.PYTHON_PORT || "8008";
+               const launchPython = (allowBootstrap: boolean) => {
+                 let stderrTail = "";
+                 const child = spawn(pythonBin!, [scriptPath], {
+                   stdio: ["ignore", "pipe", "pipe"],
+                   detached: true,
+                   env: { ...process.env, PORT: pyPort, PYTHON_PORT: pyPort }
+                 });
+                 child.stderr?.on("data", (chunk: Buffer) => {
+                   stderrTail = (stderrTail + chunk.toString()).slice(-1200);
+                   (globalThis as any).__pythonAiDiagnostics = stderrTail.trim();
+                 });
+                 child.on("error", (err: Error) => {
+                   (globalThis as any).__pythonAiDiagnostics = `spawn error (${pythonBin}): ${err.message}`;
+                   console.error("[Python AI Spawn Error]", err.message);
+                 });
+                 child.on("exit", (code: number | null) => {
+                   if (code && code !== 0) {
+                     (globalThis as any).__pythonAiDiagnostics = `exit(${code}): ${stderrTail.trim()}`;
+                     console.error(`[Python AI] exited with code ${code}: ${stderrTail.slice(-300)}`);
+                     if (allowBootstrap && stderrTail.includes("No module named") && fs.existsSync(reqPath)) {
+                       log("Bootstrapping missing python-ai runtime packages asynchronously...");
+                       const pipProc = spawn(pythonBin!, ["-m", "pip", "install", "--no-cache-dir", "--user", "-r", reqPath], {
+                         stdio: ["ignore", "ignore", "pipe"]
+                       });
+                       let pipErr = "";
+                       pipProc.stderr?.on("data", (d: Buffer) => { pipErr = (pipErr + d.toString()).slice(-600); });
+                       pipProc.on("exit", (pipCode: number | null) => {
+                         if (pipCode === 0) {
+                           launchPython(false);
+                         } else {
+                           (globalThis as any).__pythonAiDiagnostics = `bootstrap exit(${pipCode}): ${pipErr.trim()}`;
+                         }
+                       });
+                     }
+                   }
+                 });
+                 child.unref();
+                 log(`Python AI FastAPI service auto-started on port ${pyPort} via ${pythonBin}.`);
+               };
+
+               fetch(`http://127.0.0.1:${pyPort}/health`, { signal: AbortSignal.timeout(1500) }).then(res => {
+                 if (!res.ok) throw new Error("Not Python AI service");
+               }).catch(() => {
+                 launchPython(true);
                });
-               child.unref();
-               log(`Python AI FastAPI service auto-started on port ${pyPort} via ${pythonBin}.`);
-             });
+             }
            }
          } catch (pyErr) {
            console.error("[Python AI Launcher Error]", pyErr);

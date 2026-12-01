@@ -78,7 +78,7 @@ router.get("/api/ai/credits", isAuthenticated, async (req: any, res: Response) =
   }
 });
 
-import { fetchBinanceKlinesFast } from "./market-data.routes";
+import { fetchBinanceKlinesFast, fetchBinanceJson } from "./market-data.routes";
 
 // ── PROXY AI NEXT CANDLE PREDICTION ─────────────────────────
 export const handleAiPrediction = async (req: Request, res: Response) => {
@@ -167,10 +167,9 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         try {
           const isGold = market.includes("XAU") || market.includes("GOLD") || market.includes("PAXG");
           const binSym = isGold ? "PAXGUSDT" : (market.includes("BTC") ? "BTCUSDT" : (market.endsWith("USDT") ? market : `${market}USDT`));
-          const r = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${binSym}`, { signal: AbortSignal.timeout(1800) });
-          if (r.ok) {
-            const d: any = await r.json();
-            const px = parseFloat(d.price);
+          const bHit = await fetchBinanceJson(`/api/v3/ticker/price?symbol=${binSym}`, {}, 1800);
+          if (bHit?.data?.price) {
+            const px = parseFloat(bHit.data.price);
             if (!isNaN(px) && px > 0) basePx = px;
           }
         } catch {}

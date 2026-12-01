@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { sendWinAlert } from "./sms";
 import { isGlobalMarketOpen } from "@shared/market-hours";
 import { broadcastPriceTick } from "./websocket";
+import { fetchBinanceJson } from "./routes/market-data.routes";
 
 const ZERODHA_API_KEY = process.env.ZERODHA_API_KEY || "";
 const ZERODHA_ACCESS_TOKEN = process.env.ZERODHA_ACCESS_TOKEN || "";
@@ -181,10 +182,9 @@ export function startBackgroundTasks() {
         else if (instrument.symbol === "ETHUSD") binSym = "ETHUSDT";
         else if (instrument.symbol === "SOLUSD") binSym = "SOLUSDT";
         else if (["XAUTUSDC", "XAUTUSDT", "XAUUSD", "GOLD"].includes(instrument.symbol)) binSym = "PAXGUSDT";
-        const res = await fetch(`https://api3.binance.com/api/v3/klines?symbol=${binSym}&interval=15m&limit=60`, { headers });
-        if (res.ok) {
-          const data = await res.json() as any[];
-          const closes = data.map(k => parseFloat(k[4]).toString());
+        const binHit = await fetchBinanceJson(`/api/v3/klines?symbol=${binSym}&interval=15m&limit=60`, headers, 2000);
+        if (binHit && Array.isArray(binHit.data)) {
+          const closes = binHit.data.map((k: any) => parseFloat(k[4]).toString());
           if (closes.length > 0) return closes;
         }
       } else {
@@ -235,11 +235,15 @@ export function startBackgroundTasks() {
   }
 
   let isBinanceGeoBlocked = false;
-  
+  let useBinanceVisionWs = Boolean(process.env.RENDER);
+
   function setupBinanceWebsocket() {
     if (isBinanceGeoBlocked) return;
 
-    const ws = new WebSocket("wss://stream.binance.com:9443/stream?streams=!miniTicker@arr/paxgusdt@bookTicker");
+    const wsUrl = useBinanceVisionWs
+      ? "wss://data-stream.binance.vision/stream?streams=!miniTicker@arr/paxgusdt@bookTicker"
+      : "wss://stream.binance.com:9443/stream?streams=!miniTicker@arr/paxgusdt@bookTicker";
+    const ws = new WebSocket(wsUrl);
 
     ws.on("open", async () => {
       console.log("Connected to live Binance WebSocket mirror for Cryptos & Gold (with BookTicker)!");
@@ -333,9 +337,14 @@ export function startBackgroundTasks() {
     });
 
     ws.on("error", (err) => {
-     
+      if (err.message.includes("451") && !useBinanceVisionWs) {
+         console.warn("[Binance Connectivity] 451 region block on stream.binance.com — switching to data-stream.binance.vision.");
+         useBinanceVisionWs = true;
+         ws.terminate();
+         return;
+      }
       if (err.message.includes("451")) {
-         console.warn("[Binance Connectivity] Switching to Institutional Stealth Fallback (Geo-blocked).");
+         console.warn("[Binance Connectivity] Switching to REST/Finnhub fallback (Geo-blocked).");
          isBinanceGeoBlocked = true;
          ws.terminate();
          return;
@@ -527,38 +536,34 @@ export function startBackgroundTasks() {
           } else {
           // 1. Direct Binance Paxos Gold Spot (Fastest, zero rate limits, authentic 1:1 match with chart candles)
           try {
-            const bRes = await fetch("https://api3.binance.com/api/v3/ticker/24hr?symbol=PAXGUSDT", { signal: AbortSignal.timeout(2000) });
-            if (bRes.ok) {
-              const bData = await bRes.json() as any;
-              if (bData && bData.lastPrice) {
-                const mid = parseFloat(bData.lastPrice);
-                const chg = parseFloat(bData.priceChange || "0");
-                const chgPct = parseFloat(bData.priceChangePercent || "0");
-                priceData = {
-                  price: String(mid.toFixed(2)),
-                  changeAbs: String(chg.toFixed(2)),
-                  changePct: String(chgPct.toFixed(2))
-                };
-              }
+            const bHit = await fetchBinanceJson("/api/v3/ticker/24hr?symbol=PAXGUSDT", {}, 2000);
+            const bData = bHit?.data as any;
+            if (bData && bData.lastPrice) {
+              const mid = parseFloat(bData.lastPrice);
+              const chg = parseFloat(bData.priceChange || "0");
+              const chgPct = parseFloat(bData.priceChangePercent || "0");
+              priceData = {
+                price: String(mid.toFixed(2)),
+                changeAbs: String(chg.toFixed(2)),
+                changePct: String(chgPct.toFixed(2))
+              };
             }
           } catch {}
 
           if (!priceData) {
             try {
-              const bRes = await fetch("https://api3.binance.com/api/v3/ticker/bookTicker?symbol=PAXGUSDT", { signal: AbortSignal.timeout(2000) });
-              if (bRes.ok) {
-                const bData = await bRes.json() as any;
-                if (bData && bData.bidPrice && bData.askPrice) {
-                  const b = parseFloat(bData.bidPrice);
-                  const a = parseFloat(bData.askPrice);
-                  const spread = Math.abs(a - b);
-                  const mid = (spread <= 2.0 && b > 0 && spread / b < 0.0008) ? (b + a) / 2 : b;
-                  priceData = {
-                    price: String(mid.toFixed(2)),
-                    changeAbs: "0.00",
-                    changePct: "0.00"
-                  };
-                }
+              const bHit = await fetchBinanceJson("/api/v3/ticker/bookTicker?symbol=PAXGUSDT", {}, 2000);
+              const bData = bHit?.data as any;
+              if (bData && bData.bidPrice && bData.askPrice) {
+                const b = parseFloat(bData.bidPrice);
+                const a = parseFloat(bData.askPrice);
+                const spread = Math.abs(a - b);
+                const mid = (spread <= 2.0 && b > 0 && spread / b < 0.0008) ? (b + a) / 2 : b;
+                priceData = {
+                  price: String(mid.toFixed(2)),
+                  changeAbs: "0.00",
+                  changePct: "0.00"
+                };
               }
             } catch {}
           }

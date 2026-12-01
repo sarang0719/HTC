@@ -5,7 +5,10 @@ from typing import Dict, Any, Optional
 import numpy as np
 import pandas as pd
 import requests
-import ccxt
+try:
+    import ccxt
+except ImportError:
+    ccxt = None
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), 'data')
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -42,10 +45,12 @@ ALPHA_VANTAGE_API_KEY = os.environ.get("ALPHA_VANTAGE_API_KEY", "X0VZ7P494AUCZCP
 FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "d9c7kppr01qs0pv947ogd9c7kppr01qs0pv947p0")
 
 # Cached CCXT exchange instance
-EXCHANGE_INSTANCE: Optional[ccxt.binance] = None
+EXCHANGE_INSTANCE: Optional[Any] = None
 
-def get_ccxt_exchange() -> ccxt.binance:
+def get_ccxt_exchange() -> Any:
     global EXCHANGE_INSTANCE
+    if ccxt is None:
+        raise RuntimeError("ccxt is not installed in lightweight runtime")
     if EXCHANGE_INSTANCE is None:
         EXCHANGE_INSTANCE = ccxt.binance({"enableRateLimit": True, "timeout": 8000})
     return EXCHANGE_INSTANCE
@@ -705,7 +710,7 @@ def attach_intermarket_columns(df: pd.DataFrame, symbol: str, timeframe: str = "
 
     tf_clean = timeframe.lower()
     if tf_clean in ["60m", "1h"]: tf_clean = "1h"
-    fetch_lim = max(int(limit or len(df) + 10), min(len(df) + 10, 12000))
+    fetch_lim = max(limit if limit is not None else len(df) + 10, min(len(df) + 10, 12000))
     use_bulk_cache = fetch_lim >= 3000
 
     out = df.copy()

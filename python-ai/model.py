@@ -170,6 +170,8 @@ def train_model(
     with open(meta_path, "w") as f:
         json.dump(metadata, f, indent=2)
 
+    if len(MODEL_CACHE) >= 16 and model_name not in MODEL_CACHE:
+        MODEL_CACHE.pop(next(iter(MODEL_CACHE)), None)
     MODEL_CACHE[model_name] = (ensemble, features, metadata)
     print(f"[+] Model {model_name} trained. OOS Accuracy: {accuracy*100:.2f}% | Buy Prec: {buy_prec*100:.1f}% | Sell Prec: {sell_prec*100:.1f}%")
 
@@ -193,6 +195,8 @@ def load_model(model_name: str) -> Tuple[Optional[Any], Optional[List[str]], Opt
         if os.path.exists(meta_path):
             with open(meta_path, "r") as f:
                 metadata = json.load(f)
+        if len(MODEL_CACHE) >= 16 and model_name not in MODEL_CACHE:
+            MODEL_CACHE.pop(next(iter(MODEL_CACHE)), None)
         MODEL_CACHE[model_name] = (model, features, metadata)
         return model, features, metadata
     except Exception as e:

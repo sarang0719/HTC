@@ -1,6 +1,9 @@
 import { build as esbuild } from "esbuild";
 import { build as viteBuild } from "vite";
 import { rm, readFile } from "fs/promises";
+import { existsSync } from "fs";
+import { execSync } from "child_process";
+import path from "path";
 
 // server deps to bundle to reduce openat(2) syscalls
 // which helps cold start times
@@ -64,6 +67,25 @@ async function buildAll() {
     external: externals,
     logLevel: "error",
   });
+
+  // Best-effort lightweight Python AI setup during Render/cloud deployments
+  if (process.env.RENDER || process.env.AUTO_SETUP_PYTHON === "true") {
+    const venvPy = path.resolve("python-ai/venv/bin/python");
+    const reqFile = path.resolve("python-ai/requirements.txt");
+    if (!existsSync(venvPy) && existsSync(reqFile)) {
+      console.log("setting up lightweight python-ai runtime for deployment...");
+      try {
+        execSync("python3 -m venv python-ai/venv && python-ai/venv/bin/pip install --no-cache-dir -r python-ai/requirements.txt", { stdio: "inherit" });
+      } catch (venvErr) {
+        console.warn("venv setup unavailable, falling back to user pip install...");
+        try {
+          execSync("python3 -m pip install --no-cache-dir --user -r python-ai/requirements.txt", { stdio: "inherit" });
+        } catch (pipErr) {
+          console.warn("Python dependency install skipped during build:", pipErr?.message || pipErr);
+        }
+      }
+    }
+  }
 
   // Also include api/index.js for Vercel backwards compatibility
   if (process.env.VERCEL) {

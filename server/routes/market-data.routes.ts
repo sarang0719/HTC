@@ -12,6 +12,28 @@ const inFlightRequests = new Map<string, Promise<any>>();
 
 const klineFastCache = new Map<string, { ts: number; data: any[] }>();
 
+const BINANCE_HOSTS = process.env.RENDER
+  ? ["https://data-api.binance.vision", "https://api3.binance.com", "https://api1.binance.com", "https://api.binance.com"]
+  : ["https://api3.binance.com", "https://data-api.binance.vision", "https://api1.binance.com", "https://api.binance.com"];
+
+export async function fetchBinanceJson(
+  pathWithQuery: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 2000
+): Promise<{ data: any; endpoint: string } | null> {
+  for (const host of BINANCE_HOSTS) {
+    const endpoint = `${host}${pathWithQuery}`;
+    try {
+      const res = await fetch(endpoint, { headers, signal: AbortSignal.timeout(timeoutMs) });
+      if (res.ok) {
+        const data = await res.json();
+        return { data, endpoint };
+      }
+    } catch {}
+  }
+  return null;
+}
+
 export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, limit = 500) {
   const cKey = `${binSymbol}_${bInt}_${limit}`;
   const cached = klineFastCache.get(cKey);
@@ -19,34 +41,23 @@ export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, li
     return cached.data;
   }
 
-  const urls = [
-    `https://api3.binance.com/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
-    `https://api1.binance.com/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
-    `https://api.binance.com/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
-    `https://data-api.binance.vision/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`,
-  ];
-
-  for (const url of urls) {
-    try {
-      const res = await axios.get(url, { timeout: 1500 });
-      if (Array.isArray(res.data) && res.data.length > 0) {
-        const parsed = res.data.map((d: any) => ({
-          time: Math.floor(d[0] / 1000),
-          open: parseFloat(d[1]),
-          high: parseFloat(d[2]),
-          low: parseFloat(d[3]),
-          close: parseFloat(d[4]),
-          volume: parseFloat(d[5] || 0),
-          taker_buy_vol: d.length > 9 ? parseFloat(d[9] || 0) : undefined
-        }));
-        if (klineFastCache.size > 40) {
-          const oldest = klineFastCache.keys().next().value;
-          if (oldest) klineFastCache.delete(oldest);
-        }
-        klineFastCache.set(cKey, { ts: Date.now(), data: parsed });
-        return parsed;
-      }
-    } catch {}
+  const fetched = await fetchBinanceJson(`/api/v3/klines?symbol=${binSymbol}&interval=${bInt}&limit=${limit}`, {}, 1800);
+  if (fetched && Array.isArray(fetched.data) && fetched.data.length > 0) {
+    const parsed = fetched.data.map((d: any) => ({
+      time: Math.floor(d[0] / 1000),
+      open: parseFloat(d[1]),
+      high: parseFloat(d[2]),
+      low: parseFloat(d[3]),
+      close: parseFloat(d[4]),
+      volume: parseFloat(d[5] || 0),
+      taker_buy_vol: d.length > 9 ? parseFloat(d[9] || 0) : undefined
+    }));
+    if (klineFastCache.size > 40) {
+      const oldest = klineFastCache.keys().next().value;
+      if (oldest) klineFastCache.delete(oldest);
+    }
+    klineFastCache.set(cKey, { ts: Date.now(), data: parsed });
+    return parsed;
   }
   return cached ? cached.data : null;
 }
@@ -156,9 +167,9 @@ router.get("/api/market-data/price/:symbol", async (req: Request, res: Response)
       if (symUpper === "BTCUSD") binSym = "BTCUSDT";
       else if (isGoldSymbol) binSym = "PAXGUSDT";
 
-      const binRes = await fetch(`https://api3.binance.com/api/v3/ticker/24hr?symbol=${binSym}`, { headers, signal: AbortSignal.timeout(2500) });
-      if (binRes.ok) {
-        const rawData = await binRes.json();
+      const binHit = await fetchBinanceJson(`/api/v3/ticker/24hr?symbol=${binSym}`, headers, 2500);
+      if (binHit) {
+        const rawData = binHit.data;
         const bData = Array.isArray(rawData) ? rawData[0] : rawData;
         if (bData && bData.lastPrice) {
           const currentPrice = parseFloat(bData.lastPrice);
@@ -284,12 +295,11 @@ router.get("/api/market-data/price/:symbol", async (req: Request, res: Response)
   // 4. PAXG / XAUT Crypto Gold Tokens Direct Binance Spot Engine
   if (symbol === "PAXGUSDT" || symbol === "XAUTUSDT" || symbol === "XAUTUSDC") {
     try {
-      let bRes = await fetch("https://api3.binance.com/api/v3/ticker/24hr?symbol=XAUTUSDT", { signal: AbortSignal.timeout(2000) });
-      if (!bRes.ok) {
-        bRes = await fetch("https://api3.binance.com/api/v3/ticker/24hr?symbol=PAXGUSDT", { signal: AbortSignal.timeout(2000) });
-      }
-      if (bRes.ok) {
-        const bData = await bRes.json() as any;
+      const binHit =
+        (await fetchBinanceJson(`/api/v3/ticker/24hr?symbol=XAUTUSDT`, {}, 2000)) ||
+        (await fetchBinanceJson(`/api/v3/ticker/24hr?symbol=PAXGUSDT`, {}, 2000));
+      if (binHit) {
+        const bData = binHit.data as any;
         if (bData && bData.lastPrice && parseFloat(bData.lastPrice) > 0) {
           const currentPrice = parseFloat(bData.lastPrice);
           const openPrice = parseFloat(bData.openPrice || bData.lastPrice);
@@ -494,17 +504,16 @@ router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
 router.get("/api/health/api-keys", async (_req: Request, res: Response) => {
   const audit: Record<string, any> = {};
 
-  // 1. Binance
+  // 1. Binance (global data-api.binance.vision failover avoids US 451 region block)
   try {
     const t0 = Date.now();
-    const bRes = await fetch("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT", { signal: AbortSignal.timeout(3000) });
-    const bData = bRes.ok ? await bRes.json() : null;
+    const bHit = await fetchBinanceJson("/api/v3/ticker/price?symbol=BTCUSDT", {}, 3000);
     audit.binance = {
-      status: bRes.ok ? "CONNECTED" : "FAILED",
+      status: bHit?.data?.price ? "CONNECTED" : "FAILED",
       latency_ms: Date.now() - t0,
       active_symbol: "BTCUSDT",
-      price: bData?.price,
-      endpoint: "https://api.binance.com/api/v3/ticker/price"
+      price: bHit?.data?.price,
+      endpoint: bHit?.endpoint || "https://data-api.binance.vision/api/v3/ticker/price"
     };
   } catch (e: any) {
     audit.binance = { status: "DISCONNECTED", error: e.message };
@@ -566,7 +575,12 @@ router.get("/api/health/api-keys", async (_req: Request, res: Response) => {
       details: pyData
     };
   } catch (e: any) {
-    audit.python_ai_engine = { status: "DISCONNECTED", error: e.message };
+    const pyDiag = (globalThis as any).__pythonAiDiagnostics;
+    audit.python_ai_engine = {
+      status: "DISCONNECTED",
+      error: e.message,
+      ...(pyDiag ? { diagnostic: pyDiag } : {})
+    };
   }
 
   return res.json({
@@ -847,11 +861,8 @@ router.get("/api/market-data/history/:symbol", async (req: Request, res: Respons
           try {
             const isGold = symUpper.includes("XAU") || symUpper.includes("PAXG");
             const binSym = isGold ? "PAXGUSDT" : (symUpper.includes("BTC") ? "BTCUSDT" : `${symUpper}USDT`);
-            const r = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${binSym}`, { signal: AbortSignal.timeout(1800) });
-            if (r.ok) {
-              const d: any = await r.json();
-              if (d && d.price && parseFloat(d.price) > 0) basePrice = parseFloat(d.price);
-            }
+            const bHit = await fetchBinanceJson(`/api/v3/ticker/price?symbol=${binSym}`, {}, 1800);
+            if (bHit?.data?.price && parseFloat(bHit.data.price) > 0) basePrice = parseFloat(bHit.data.price);
           } catch {}
         }
 
