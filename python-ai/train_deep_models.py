@@ -32,7 +32,7 @@ TIMEFRAMES = [
     ("1h",  35000),
 ]
 
-def run_deep_training():
+def run_deep_training(target_tfs=None):
     print("=" * 100)
     print("  🧠 TRAINING DEEP SEQUENTIAL TRANSFORMER-BiLSTM NEURAL NETWORK")
     print("  Architecture: 10-Candle Sequences | Bidirectional LSTM + Multi-Head Self-Attention")
@@ -42,6 +42,7 @@ def run_deep_training():
     model_dir = os.path.join(os.path.dirname(__file__), "saved_models")
     os.makedirs(model_dir, exist_ok=True)
     summary_report = {}
+    tfs_to_run = [x for x in TIMEFRAMES if not target_tfs or x[0] in target_tfs]
 
     for raw_symbol, display_symbol, asset_name in ASSETS:
         print(f"\n" + "#" * 90)
@@ -50,15 +51,13 @@ def run_deep_training():
 
         asset_results = []
 
-        for tf, limit in TIMEFRAMES:
-            print(f"\n[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] ---> Loading {display_symbol} [{tf}] data...")
-            df = load_cached_data(raw_symbol, tf)
-            if df is None or len(df) < 500:
-                try:
-                    df = fetch_historical_data(raw_symbol, tf, limit=limit, use_cache=True)
-                except Exception as e:
-                    print(f"[-] Data fetch error for {display_symbol} {tf}: {e}")
-                    continue
+        for tf, limit in tfs_to_run:
+            print(f"\n[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] ---> Fetching live {display_symbol} [{tf}] data...")
+            try:
+                df = fetch_historical_data(raw_symbol, tf, limit=min(limit, 20000), use_cache=False)
+            except Exception as e:
+                print(f"[-] Live fetch error for {display_symbol} {tf}: {e}, falling back to cache")
+                df = load_cached_data(raw_symbol, tf)
 
             if df is None or len(df) < 200:
                 print(f"[-] Insufficient data for {display_symbol} {tf}")
@@ -118,4 +117,8 @@ def run_deep_training():
     return summary_report
 
 if __name__ == "__main__":
-    run_deep_training()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tf", nargs="*", default=None, help="Optional timeframes e.g. --tf 1m 5m")
+    args = parser.parse_args()
+    run_deep_training(target_tfs=set(args.tf) if args.tf else None)

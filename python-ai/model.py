@@ -428,8 +428,11 @@ def compute_structural_levels(
         tp1_dist = max(sl_dist * 1.0, min(tp_dist * 0.62, sl_dist * 1.15))
         if tp1_dist >= tp_dist:
             tp1_dist = tp_dist * 0.60
+        scalp_floor = 0.35 if is_gold else (10.0 if is_btc else entry_px * 0.00025)
+        tp_scalp_dist = min(tp1_dist * 0.78, max(0.35 * safe_atr + ob_spread, scalp_floor))
         target_price = round(entry_px + tp_dist, decimals)
         tp1_price = round(entry_px + tp1_dist, decimals)
+        tp_scalp_price = round(entry_px + tp_scalp_dist, decimals)
         breakeven_trigger = round(entry_px + sl_dist * 0.85, decimals)
         stop_loss = round(entry_px - sl_dist, decimals)
     elif signal == "SELL":
@@ -464,8 +467,11 @@ def compute_structural_levels(
         tp1_dist = max(sl_dist * 1.0, min(tp_dist * 0.62, sl_dist * 1.15))
         if tp1_dist >= tp_dist:
             tp1_dist = tp_dist * 0.60
+        scalp_floor = 0.35 if is_gold else (10.0 if is_btc else entry_px * 0.00025)
+        tp_scalp_dist = min(tp1_dist * 0.78, max(0.35 * safe_atr + ob_spread, scalp_floor))
         target_price = round(entry_px - tp_dist, decimals)
         tp1_price = round(entry_px - tp1_dist, decimals)
+        tp_scalp_price = round(entry_px - tp_scalp_dist, decimals)
         breakeven_trigger = round(entry_px - sl_dist * 0.85, decimals)
         stop_loss = round(entry_px + sl_dist, decimals)
     else:
@@ -473,6 +479,7 @@ def compute_structural_levels(
         tp_dist = min_sl * 1.5
         target_price = round(entry_px, decimals)
         tp1_price = round(entry_px, decimals)
+        tp_scalp_price = round(entry_px, decimals)
         breakeven_trigger = round(entry_px, decimals)
         stop_loss = round(entry_px, decimals)
 
@@ -484,6 +491,8 @@ def compute_structural_levels(
             target_price = round(entry_px + max(sl_dist * 1.35, min_sl * 1.35), decimals)
         if tp1_price <= entry_rounded or tp1_price >= target_price:
             tp1_price = round(entry_px + (target_price - entry_px) * 0.55, decimals)
+        if tp_scalp_price <= entry_rounded or tp_scalp_price >= tp1_price:
+            tp_scalp_price = round(entry_px + (tp1_price - entry_px) * 0.45, decimals)
         if breakeven_trigger <= entry_rounded:
             breakeven_trigger = round(entry_px + max(sl_dist * 0.75, min_sl * 0.5), decimals)
         if stop_loss >= entry_rounded:
@@ -493,6 +502,8 @@ def compute_structural_levels(
             target_price = round(entry_px - max(sl_dist * 1.35, min_sl * 1.35), decimals)
         if tp1_price >= entry_rounded or tp1_price <= target_price:
             tp1_price = round(entry_px - (entry_px - target_price) * 0.55, decimals)
+        if tp_scalp_price >= entry_rounded or tp_scalp_price <= tp1_price:
+            tp_scalp_price = round(entry_px - (entry_px - tp1_price) * 0.45, decimals)
         if breakeven_trigger >= entry_rounded:
             breakeven_trigger = round(entry_px - max(sl_dist * 0.75, min_sl * 0.5), decimals)
         if stop_loss <= entry_rounded:
@@ -505,6 +516,7 @@ def compute_structural_levels(
     return {
         "entry_price": entry_rounded,
         "optimal_entry_price": opt_entry_rounded,
+        "tp_scalp_price": tp_scalp_price,
         "target_price": target_price,
         "tp1_price": tp1_price,
         "tp2_price": target_price,

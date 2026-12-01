@@ -28,17 +28,8 @@
   ],
   "seq_len": 10,
   "device": "mps",
-  "oos_accuracy_pct": 53.26,
-  "fit_time_sec": 66.5,
-  "tier_results": {
-    ">=55%": {
-      "trades": 862,
-      "accuracy_pct": 58.7
-    },
-    ">=60%": {
-      "trades": 64,
-      "accuracy_pct": 59.38
-    }
-  },
-  "trained_at": "2026-10-23 19:34:31 UTC"
+  "oos_accuracy_pct": 51.24,
+  "fit_time_sec": 39.1,
+  "tier_results": {},
+  "trained_at": "2026-12-01 21:02:18 UTC"
 }

@@ -863,6 +863,7 @@ async def get_prediction(req: PredictionRequest):
         )
         cached_resp["entry_price"] = fresh_levels["entry_price"]
         cached_resp["optimal_entry_price"] = fresh_levels["optimal_entry_price"]
+        cached_resp["tp_scalp_price"] = fresh_levels["tp_scalp_price"]
         cached_resp["target_price"] = fresh_levels["target_price"]
         cached_resp["tp1_price"] = fresh_levels["tp1_price"]
         cached_resp["tp2_price"] = fresh_levels["tp2_price"]
@@ -873,6 +874,7 @@ async def get_prediction(req: PredictionRequest):
         if isinstance(cached_resp.get("upcoming_candle"), dict):
             uc = dict(cached_resp["upcoming_candle"])
             uc["target_price"] = fresh_levels["target_price"]
+            uc["tp_scalp_price"] = fresh_levels["tp_scalp_price"]
             uc["tp1_price"] = fresh_levels["tp1_price"]
             uc["tp2_price"] = fresh_levels["tp2_price"]
             uc["invalidation_price"] = fresh_levels["stop_loss"]
@@ -1065,6 +1067,7 @@ async def get_prediction(req: PredictionRequest):
         if constant_dir == "BUY":
             upcoming["predicted_color"] = "GREEN"
             upcoming["target_price"] = struct_levels["target_price"]
+            upcoming["tp_scalp_price"] = struct_levels["tp_scalp_price"]
             upcoming["tp1_price"] = struct_levels["tp1_price"]
             upcoming["tp2_price"] = struct_levels["tp2_price"]
             upcoming["invalidation_price"] = struct_levels["stop_loss"]
@@ -1074,6 +1077,7 @@ async def get_prediction(req: PredictionRequest):
         elif constant_dir == "SELL":
             upcoming["predicted_color"] = "RED"
             upcoming["target_price"] = struct_levels["target_price"]
+            upcoming["tp_scalp_price"] = struct_levels["tp_scalp_price"]
             upcoming["tp1_price"] = struct_levels["tp1_price"]
             upcoming["tp2_price"] = struct_levels["tp2_price"]
             upcoming["invalidation_price"] = struct_levels["stop_loss"]
@@ -1240,6 +1244,7 @@ async def get_prediction(req: PredictionRequest):
         "isConfirmed": signal in ["BUY", "SELL"],
         "entry_price": struct_levels["entry_price"],
         "optimal_entry_price": struct_levels["optimal_entry_price"],
+        "tp_scalp_price": struct_levels["tp_scalp_price"],
         "target_price": upcoming.get("target_price", struct_levels["target_price"]) if isinstance(upcoming, dict) else struct_levels["target_price"],
         "tp1_price": struct_levels["tp1_price"],
         "tp2_price": struct_levels["tp2_price"],
@@ -1444,6 +1449,7 @@ async def ai_bot_predict(req: AiBotPredictRequest):
         "macro_context": macro_ctx,
         "entry_price": bot_levels["entry_price"],
         "optimal_entry_price": bot_levels["optimal_entry_price"],
+        "tp_scalp_price": bot_levels["tp_scalp_price"],
         "target_price": target_price,
         "tp1_price": bot_levels["tp1_price"],
         "tp2_price": bot_levels["tp2_price"],

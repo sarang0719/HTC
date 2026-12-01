@@ -6,22 +6,76 @@ from dataset import fetch_historical_data, attach_intermarket_columns
 from feature_engine import generate_features
 from model import train_model
 
-def prepare_target(df: pd.DataFrame, k_factor: float = 0.20, horizon_bars: int = 1, noise_floor_atr: float = 0.0) -> pd.DataFrame:
+def prepare_target(
+    df: pd.DataFrame,
+    k_factor: float = 0.20,
+    horizon_bars: int = 1,
+    noise_floor_atr: float = 0.0,
+    triple_barrier_1m: bool = False
+) -> pd.DataFrame:
     """
-    True Next-Candle Trade Outcome Target Formulation (Zero Tie-Bias):
-    1 = BUY / CALL  (next candle closes strictly higher than current close)
-    2 = SELL / PUT  (next candle closes strictly lower than current close)
-
-    Drops exact zero-change flat ticks and optional sub-noise spread jitter (< noise_floor_atr * ATR)
-    before fitting so low-liquidity micro-ticks never dilute directional boundaries.
+    Next-Candle or Option-A Triple-Barrier Target Formulation (Zero Tie-Bias):
+    1 = BUY / CALL
+    2 = SELL / PUT
+    When triple_barrier_1m=True, labels whether +0.40 ATR scalp target is reached
+    before -1.40 ATR invalidation inside the next 4 bars (240s Option-A window).
     """
     df = df.copy()
     curr_close = df['close']
+    atr_series = df['ATR'] if 'ATR' in df.columns else (df['high'] - df['low'])
+    atr_arr = np.maximum(atr_series.to_numpy(dtype=float), np.maximum(curr_close.to_numpy(dtype=float) * 0.0003, 1e-6))
+
+    if triple_barrier_1m:
+        closes = curr_close.to_numpy(dtype=float)
+        highs = df['high'].to_numpy(dtype=float)
+        lows = df['low'].to_numpy(dtype=float)
+        n = len(df)
+        horizon = 4
+        targets_arr = np.zeros(n, dtype=np.int64)
+        move_atr_arr = np.ones(n, dtype=float)
+        fut_ret_arr = np.zeros(n, dtype=float)
+
+        for i in range(n - horizon):
+            ep = closes[i]
+            atr_v = atr_arr[i]
+            tp_d = max(0.40 * atr_v, ep * 0.00015)
+            sl_d = max(1.40 * atr_v, ep * 0.00055)
+            buy_ok = False
+            sell_ok = False
+            for j in range(i + 1, i + horizon + 1):
+                if not buy_ok and lows[j] > ep - sl_d and highs[j] >= ep + tp_d:
+                    buy_ok = True
+                    break
+                if lows[j] <= ep - sl_d:
+                    break
+            for j in range(i + 1, i + horizon + 1):
+                if not sell_ok and highs[j] < ep + sl_d and lows[j] <= ep - tp_d:
+                    sell_ok = True
+                    break
+                if highs[j] >= ep + sl_d:
+                    break
+            if buy_ok and not sell_ok:
+                targets_arr[i] = 1
+                fut_ret_arr[i] = tp_d / ep
+                move_atr_arr[i] = 1.6
+            elif sell_ok and not buy_ok:
+                targets_arr[i] = 2
+                fut_ret_arr[i] = -tp_d / ep
+                move_atr_arr[i] = 1.6
+
+        valid_mask = targets_arr > 0
+        df = df.loc[valid_mask].copy().reset_index(drop=True)
+        df['target'] = targets_arr[valid_mask]
+        df['future_return'] = fut_ret_arr[valid_mask]
+        impulse_weight = np.clip(move_atr_arr[valid_mask], 0.65, 2.5)
+        recency_weight = np.linspace(0.75, 1.40, len(df))
+        df['sample_weight'] = impulse_weight * recency_weight
+        return df
+
     c1 = df['close'].shift(-1)
 
     # Next-candle close-to-close return (exact binary option settlement PnL)
     r1 = (c1 - curr_close) / np.maximum(curr_close, 1e-6)
-    atr_series = df['ATR'] if 'ATR' in df.columns else (df['high'] - df['low'])
     atr_pct_all = np.maximum(atr_series.to_numpy() / np.maximum(curr_close.to_numpy(), 1e-6), 1e-6)
 
     # Drop final row (NaN next candle), flat zero-change ties, and tiny sub-noise jitter when configured
@@ -77,7 +131,8 @@ def run_training(
     print(f"[*] Fetched {len(df)} real market candles. Generating ATR-normalized features & regimes...")
     df_feat = generate_features(df, drop_warmup=True)
     noise_floor = 0.10 if (is_gold and timeframe in ["1m", "3m", "5m"]) else 0.0
-    df_prepared = prepare_target(df_feat, k_factor=k_factor, noise_floor_atr=noise_floor)
+    use_barrier_1m = (timeframe == "1m") and (symbol.upper() in ["PAXGUSDT", "XAUUSD", "BTCUSDT", "BTCUSD"])
+    df_prepared = prepare_target(df_feat, k_factor=k_factor, noise_floor_atr=noise_floor, triple_barrier_1m=use_barrier_1m)
 
     class_dist = df_prepared['target'].value_counts().to_dict()
     print(f"[*] Target distribution (1=BUY/GREEN, 2=SELL/RED): {class_dist}")

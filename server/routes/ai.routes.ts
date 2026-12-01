@@ -717,12 +717,15 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   }
   let tp1Dist = Math.max(slDist * 1.0, Math.min(tpDist * 0.62, slDist * 1.15));
   if (tp1Dist >= tpDist) tp1Dist = tpDist * 0.6;
+  const scalpFloor = isGold ? 0.35 : (isBtc ? 10.0 : entryPx * 0.00025);
+  const tpScalpDist = Math.min(tp1Dist * 0.78, Math.max(0.35 * safeAtr + obSpread, scalpFloor));
 
   const dec = entryPx >= 10 ? 2 : 5;
   const epOut = Number(entryPx.toFixed(dec));
   const optEpOut = Number(optimalEntryPx.toFixed(dec));
   const tpOut = Number((isBuy ? entryPx + tpDist : entryPx - tpDist).toFixed(dec));
   const tp1Out = Number((isBuy ? entryPx + tp1Dist : entryPx - tp1Dist).toFixed(dec));
+  const tpScalpOut = Number((isBuy ? entryPx + tpScalpDist : entryPx - tpScalpDist).toFixed(dec));
   const beTriggerOut = Number((isBuy ? entryPx + slDist * 0.85 : entryPx - slDist * 0.85).toFixed(dec));
   const slOut = Number((isBuy ? entryPx - slDist : entryPx + slDist).toFixed(dec));
   const col = isBuy ? "GREEN" : "RED";
@@ -762,6 +765,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
       predicted_color: col,
       candle_type: isBuy ? "BULLISH_EXPANSION" : "BEARISH_EXPANSION",
       target_price: tpOut,
+      tp_scalp_price: tpScalpOut,
       tp1_price: tp1Out,
       tp2_price: tpOut,
       invalidation_price: slOut,
@@ -776,6 +780,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     isConfirmed: true,
     entry_price: epOut,
     optimal_entry_price: optEpOut,
+    tp_scalp_price: tpScalpOut,
     target_price: tpOut,
     tp1_price: tp1Out,
     tp2_price: tpOut,

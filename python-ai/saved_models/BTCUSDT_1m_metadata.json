@@ -2,16 +2,16 @@
   "model_version": "BTCUSDT_1m_v4",
   "model_name": "BTCUSDT_1m",
   "target": "ATR_NORMALIZED_3_CLASS",
-  "training_timestamp": "2026-12-01T07:10:21.554089+00:00",
-  "train_samples": 8913,
-  "test_samples": 2972,
-  "out_of_sample_accuracy": 51.65,
-  "profit_accuracy": 56.86,
-  "profit_ratio": 56.86,
+  "training_timestamp": "2026-12-01T21:01:29.988924+00:00",
+  "train_samples": 7001,
+  "test_samples": 2334,
+  "out_of_sample_accuracy": 50.04,
+  "profit_accuracy": 53.3,
+  "profit_ratio": 53.3,
   "conviction_threshold": 0.55,
-  "buy_precision": 49.75,
-  "sell_precision": 53.32,
-  "profit_factor": 1.44,
+  "buy_precision": 49.21,
+  "sell_precision": 51.28,
+  "profit_factor": 1.16,
   "features": [
     "ATR_Pct",
     "ATR_Expansion_Ratio",
@@ -139,5 +139,5 @@
   "symbol": "BTCUSDT",
   "timeframe": "1m",
   "k_factor": 0.28,
-  "dataset_rows": 11885
+  "dataset_rows": 9335
 }

@@ -558,6 +558,7 @@ router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
       mtf_alignment: q.mtf,
       entry_price: q.entry_price,
       optimal_entry_price: q.optimal_entry_price,
+      tp_scalp_price: q.tp_scalp_price,
       target_price: q.target_price,
       tp1_price: q.tp1_price,
       tp2_price: q.tp2_price,

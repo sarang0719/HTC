@@ -7,6 +7,7 @@ import { sendWinAlert } from "./sms";
 import { isGlobalMarketOpen } from "@shared/market-hours";
 import { broadcastPriceTick } from "./websocket";
 import { fetchBinanceJson } from "./routes/market-data.routes";
+import { aiBotScalpTargets, lastAiBotTradeState } from "./ai-bot";
 
 const ZERODHA_API_KEY = process.env.ZERODHA_API_KEY || "";
 const ZERODHA_ACCESS_TOKEN = process.env.ZERODHA_ACCESS_TOKEN || "";
@@ -890,8 +891,107 @@ export function startBackgroundTasks() {
     } catch (err) { }
   }, 5000);
 
-  // 3. Time-Based Order Execution Engine
-  // Checks every second for any expired ACTIVE time-based trades
+  // Shared helper so Expiry Settlement & Option-A TP_SCALP Early Lock use one identical ledger path
+  async function finalizeTimeTradeSettlement(
+    trade: any,
+    currentPrice: number,
+    result: string,
+    returnAmount: number,
+    reasonTag = "EXPIRY"
+  ) {
+    const trackedMeta = aiBotScalpTargets.get(trade.id);
+    aiBotScalpTargets.delete(trade.id);
+    if (trackedMeta && trade.placedBy === "AI_BOT") {
+      lastAiBotTradeState.set(`${trade.userId}:${trackedMeta.symbol}`, { ts: Date.now(), side: trackedMeta.side });
+    }
+    await storage.updateTimeBasedOrder(trade.id, {
+      status: result as any, // "WIN" | "LOSS" | "TIE"
+      settlePrice: currentPrice.toString(),
+    });
+
+    const user = await storage.getUser(trade.userId).catch(() => undefined);
+
+    if ((result === "WIN" || result === "TIE") && returnAmount > 0) {
+      try {
+        const txs = await storage.getWalletTransactions(trade.userId);
+        const deductTx = txs.find(t => t.referenceId === String(trade.id) && t.type === "TRADE_DEDUCTION");
+        const tradeMode = (deductTx as any)?.mode ?? "REAL";
+
+        if (tradeMode === "DEMO") {
+          await storage.updateDemoBalance(trade.userId, returnAmount);
+        } else {
+          await storage.updateWalletBalance(trade.userId, returnAmount);
+        }
+
+        await storage.createWalletTransaction({
+          userId: trade.userId,
+          type: result === "WIN" ? "TRADE_WIN" : "TRADE_REFUND",
+          amount: String(returnAmount),
+          status: "SUCCESS",
+          referenceId: String(trade.id),
+          mode: tradeMode
+        } as any);
+
+        if (result === "WIN" && user?.phoneNumber) {
+          try {
+            await sendWinAlert(user.phoneNumber, returnAmount.toFixed(2));
+          } catch (smsErr) {
+            console.error("SMS notification failed:", smsErr);
+          }
+        }
+      } catch (err) { console.error("Wallet payout failed for trade:", trade.id, err); }
+    }
+
+    // ── AI ROUND PROFIT/LOSS TRACKING (NON-ADMINS) ──
+    try {
+      const isAdmin = ["saran123@gmail.com", "htctrade123@gmail.com"].includes((user?.email || "").toLowerCase());
+
+      if (user && !isAdmin && trade.placedBy === "AI_BOT") {
+        const isWin = result === "WIN";
+        const profit = isWin
+          ? (returnAmount - parseFloat(trade.amount as string))
+          : -parseFloat(trade.amount as string);
+
+        let currentPnl = parseFloat(user.autoInvestRoundPnl as string) + profit;
+        let currentRound = user.autoInvestRound;
+
+        let roundProfitLimit = 50.00;
+        let roundLossLimit = 20.00;
+
+        if (currentRound === 2) {
+          roundProfitLimit = 45.00;
+          roundLossLimit = 20.00;
+        } else if (currentRound >= 3) {
+          roundProfitLimit = 35.00;
+          roundLossLimit = 15.00;
+        }
+
+        let autoTradeEnabled = user.autoTradeEnabled;
+
+        if (currentPnl >= roundProfitLimit) {
+          currentRound++;
+          currentPnl = 0;
+        }
+
+        if (currentPnl <= -roundLossLimit) {
+          autoTradeEnabled = false;
+          console.log(`[AI Protection] User ${user.email} Round ${currentRound} STOP LOSS BREACH (-$${Math.abs(currentPnl)})`);
+        }
+
+        await db.update(users).set({
+          autoInvestRound: currentRound,
+          autoInvestRoundPnl: String(currentPnl),
+          autoTradeEnabled
+        }).where(eq(users.id, user.id));
+      }
+    } catch (pnlErr) {
+      console.error("AI PnL Tracking Error:", pnlErr);
+    }
+
+    console.log(`Resolved Time Trade #${trade.id} [${reasonTag}]: ${trade.side} @ ${trade.strikePrice} -> Settle ${currentPrice} = ${result}`);
+  }
+
+  // 3. Time-Based Order Execution Engine (Option-A TP_SCALP Early Lock + Expiry Settlement)
   let isSettlingTrades = false;
   setInterval(async () => {
     if (isSettlingTrades) return;
@@ -901,110 +1001,43 @@ export function startBackgroundTasks() {
       if (!activeTrades || activeTrades.length === 0) return;
 
       const now = Date.now();
-      const expiredTrades = activeTrades.filter((t: any) => now >= new Date(t.expiresAt).getTime());
-      if (expiredTrades.length === 0) return;
+      const tradesToCheck = activeTrades.filter((t: any) =>
+        now >= new Date(t.expiresAt).getTime() || aiBotScalpTargets.has(t.id)
+      );
+      if (tradesToCheck.length === 0) return;
 
-      // Single batched latestPrices lookup across all expired instruments
-      const instIds = Array.from(new Set(expiredTrades.map((t: any) => t.instrumentId)));
+      const instIds = Array.from(new Set(tradesToCheck.map((t: any) => t.instrumentId)));
       const priceRows = await db.select().from(latestPrices).where(inArray(latestPrices.instrumentId, instIds));
       const priceMap = new Map<number, string>();
       for (const row of priceRows) {
         if (row.price) priceMap.set(row.instrumentId, String(row.price));
       }
 
-      for (const trade of expiredTrades) {
+      for (const trade of tradesToCheck) {
         const latestPxStr = priceMap.get(trade.instrumentId);
         if (!latestPxStr) continue;
 
         const currentPrice = parseFloat(latestPxStr);
-        const { result, returnAmount } = getFinalResult(trade, currentPrice);
+        const isExpired = now >= new Date(trade.expiresAt).getTime();
 
-        await storage.updateTimeBasedOrder(trade.id, {
-          status: result as any, // "WIN" | "LOSS"
-          settlePrice: currentPrice.toString(),
-        });
-
-        // Fetch user once for SMS + AI PnL tracking
-        const user = await storage.getUser(trade.userId).catch(() => undefined);
-
-        if ((result === "WIN" || result === "TIE") && returnAmount > 0) {
-          try {
-            const txs = await storage.getWalletTransactions(trade.userId);
-            const deductTx = txs.find(t => t.referenceId === String(trade.id) && t.type === "TRADE_DEDUCTION");
-            const tradeMode = (deductTx as any)?.mode ?? "REAL";
-
-            if (tradeMode === "DEMO") {
-              await storage.updateDemoBalance(trade.userId, returnAmount);
-            } else {
-              await storage.updateWalletBalance(trade.userId, returnAmount);
-            }
-
-            await storage.createWalletTransaction({
-              userId: trade.userId,
-              type: result === "WIN" ? "TRADE_WIN" : "TRADE_REFUND",
-              amount: String(returnAmount),
-              status: "SUCCESS",
-              referenceId: String(trade.id),
-              mode: tradeMode
-            } as any);
-
-            if (result === "WIN" && user?.phoneNumber) {
-              try {
-                await sendWinAlert(user.phoneNumber, returnAmount.toFixed(2));
-              } catch (smsErr) {
-                console.error("SMS notification failed:", smsErr);
-              }
-            }
-          } catch (err) { console.error("Wallet payout failed for trade:", trade.id, err); }
-        }
-
-        // ── AI ROUND PROFIT/LOSS TRACKING (NON-ADMINS) ──
-        try {
-          const isAdmin = ["saran123@gmail.com", "htctrade123@gmail.com"].includes((user?.email || "").toLowerCase());
-
-          if (user && !isAdmin && trade.placedBy === "AI_BOT") {
-            const isWin = result === "WIN";
-            const profit = isWin
-              ? (returnAmount - parseFloat(trade.amount as string))
-              : -parseFloat(trade.amount as string);
-
-            let currentPnl = parseFloat(user.autoInvestRoundPnl as string) + profit;
-            let currentRound = user.autoInvestRound;
-
-            let roundProfitLimit = 50.00;
-            let roundLossLimit = 20.00;
-
-            if (currentRound === 2) {
-              roundProfitLimit = 45.00;
-              roundLossLimit = 20.00;
-            } else if (currentRound >= 3) {
-              roundProfitLimit = 35.00;
-              roundLossLimit = 15.00;
-            }
-
-            let autoTradeEnabled = user.autoTradeEnabled;
-
-            if (currentPnl >= roundProfitLimit) {
-              currentRound++;
-              currentPnl = 0;
-            }
-
-            if (currentPnl <= -roundLossLimit) {
-              autoTradeEnabled = false;
-              console.log(`[AI Protection] User ${user.email} Round ${currentRound} STOP LOSS BREACH (-$${Math.abs(currentPnl)})`);
-            }
-
-            await db.update(users).set({
-              autoInvestRound: currentRound,
-              autoInvestRoundPnl: String(currentPnl),
-              autoTradeEnabled
-            }).where(eq(users.id, user.id));
+        // Option A: Check early 0.35-ATR TP_SCALP profit lock on active AI_BOT trades before expiry
+        const scalpTarget = aiBotScalpTargets.get(trade.id);
+        if (!isExpired && scalpTarget) {
+          const hitScalp = scalpTarget.side === "BUY"
+            ? (currentPrice >= scalpTarget.tpScalp && currentPrice > scalpTarget.strike)
+            : (currentPrice <= scalpTarget.tpScalp && currentPrice < scalpTarget.strike);
+          if (hitScalp) {
+            const amt = parseFloat(trade.amount as string);
+            const payout = parseFloat(trade.payoutRatio || "0.85");
+            await finalizeTimeTradeSettlement(trade, currentPrice, "WIN", amt + amt * payout, "OPTION_A_TP_SCALP_LOCK");
+            continue;
           }
-        } catch (pnlErr) {
-          console.error("AI PnL Tracking Error:", pnlErr);
         }
 
-        console.log(`Resolved Time Trade #${trade.id}: ${trade.side} @ ${trade.strikePrice} -> Settle ${currentPrice} = ${result}`);
+        if (isExpired) {
+          const { result, returnAmount } = getFinalResult(trade, currentPrice);
+          await finalizeTimeTradeSettlement(trade, currentPrice, result, returnAmount, "EXPIRY");
+        }
       }
     } catch (err) {
       console.error("Execution engine error:", err);

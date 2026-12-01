@@ -14,6 +14,9 @@ import { fetchBinanceKlinesFast } from "./routes/market-data.routes";
  * bypass that skipped balance/risk checks and granted "unlimited capital" —
  * that has been removed entirely. There should be no backdoor accounts here.
  */
+export const aiBotScalpTargets = new Map<number, { side: "BUY" | "SELL"; tpScalp: number; strike: number; symbol: string }>();
+export const lastAiBotTradeState = new Map<string, { ts: number; side: "BUY" | "SELL" }>();
+
 export function startAiBotEngine() {
   console.log("Starting auto-trade engine (SMA/momentum signal, real wallet balances)...");
 
@@ -39,8 +42,9 @@ export function startAiBotEngine() {
         
         const price = Number(priceData.price);
 
-        // 3. ── Dedicated AI Bot Prediction API (Strictly for BTCUSD & XAUUSD) ──
+        // 3. ── Dedicated AI Bot Prediction API (Strictly 1m Signal for BTCUSD & XAUUSD) ──
         let signal: "BUY" | "SELL" | null = null;
+        let tpScalpTarget = 0;
         let reason = "";
 
         try {
@@ -51,7 +55,9 @@ export function startAiBotEngine() {
             body: JSON.stringify({
               symbol: sym,
               timeframe: "1m",
-              min_confidence: 58.0
+              min_confidence: 68.0,
+              risk_mode: "BALANCED",
+              current_price: price
             }),
             signal: AbortSignal.timeout(4000)
           });
@@ -60,11 +66,23 @@ export function startAiBotEngine() {
             const aiData: any = await resp.json();
             const conf = Number(aiData.confidence ?? 50);
             const profitRatio = Number(aiData.profit_ratio ?? 60);
-            if (aiData.trade_recommended && (aiData.signal === "BUY" || aiData.signal === "SELL")) {
+            if (aiData.trade_recommended && conf >= 70.0 && (aiData.signal === "BUY" || aiData.signal === "SELL")) {
               signal = aiData.signal;
-              reason = `Dedicated AI Bot Engine · ${aiData.symbol} (Profit Ratio: ${profitRatio.toFixed(1)}%, Conf: ${conf.toFixed(1)}%, MTF: ${aiData.mtf_confluence || "Confluent"})`;
+              const rawScalp = Number(aiData.tp_scalp_price);
+              const optEp = Number(aiData.optimal_entry_price || price);
+              const fallbackOffset = sym === "XAUUSD" ? 0.50 : 18.0;
+              tpScalpTarget = (isFinite(rawScalp) && rawScalp > 0)
+                ? rawScalp
+                : (signal === "BUY" ? price + fallbackOffset : price - fallbackOffset);
+              // Anti-chase filter: skip entering if price already ran too far past optimal pullback entry
+              const scalpSpan = Math.abs(tpScalpTarget - price) || fallbackOffset;
+              const chaseDist = signal === "BUY" ? (price - optEp) : (optEp - price);
+              if (isFinite(optEp) && optEp > 0 && chaseDist > scalpSpan * 1.35) {
+                continue;
+              }
+              reason = `Option-A 1m Scalp Engine · ${aiData.symbol} (Profit Ratio: ${profitRatio.toFixed(1)}%, Conf: ${conf.toFixed(1)}%, MTF: ${aiData.mtf_confluence || "Confluent"})`;
             } else {
-              // Dedicated engine returned NO_TRADE or edge < 60% — abstain from trading!
+              // Strict high-conviction filter: skip weak or non-recommended setups
               continue;
             }
           } else {
@@ -109,14 +127,20 @@ export function startAiBotEngine() {
             
             if (userActiveTrades.length >= 5) continue; // concurrent trade cap, applies to everyone
 
+            // Cooldown guard: prevent immediate same-direction re-entry on same symbol for 90s after a close/open
+            const cdKey = `${user.id}:${sym}`;
+            const lastSt = lastAiBotTradeState.get(cdKey);
+            if (lastSt && lastSt.side === signal && (Date.now() - lastSt.ts) < 90_000) {
+              continue;
+            }
+
             try {
               const risk = await storage.checkRiskManagement(user.id);
               if (!risk.allowed) continue;
 
-              // Candle-synchronized expiry: close strictly at candle close!
-              const nowSec = Math.floor(Date.now() / 1000);
-              const remainingSecs = Math.max(15, 60 - (nowSec % 60));
-              const expiresAt = new Date(Date.now() + remainingSecs * 1000);
+              // Option A: 1m strict signal with 240s expiry + early 0.35-ATR TP_SCALP profit lock
+              const OPTION_A_DURATION_SECS = 240;
+              const expiresAt = new Date(Date.now() + OPTION_A_DURATION_SECS * 1000);
 
               let amountNum = parseFloat(user.autoTradeAmount || "0.00");
               if (amountNum < 1.0) continue; // Safety: skip if not configured
@@ -176,10 +200,17 @@ export function startAiBotEngine() {
                 side: signal,
                 amount: String(amountNum),
                 strikePrice: String(price),
-                durationSeconds: 30,
+                durationSeconds: OPTION_A_DURATION_SECS,
                 expiresAt,
                 status: "ACTIVE" as any,
               } as any);
+
+              if (aiBotScalpTargets.size > 200) {
+                const oldest = aiBotScalpTargets.keys().next().value;
+                if (oldest !== undefined) aiBotScalpTargets.delete(oldest);
+              }
+              aiBotScalpTargets.set(order.id, { side: signal, tpScalp: tpScalpTarget, strike: price, symbol: sym });
+              lastAiBotTradeState.set(cdKey, { ts: Date.now(), side: signal });
 
               // Log Investment Transaction
               await storage.createWalletTransaction({
