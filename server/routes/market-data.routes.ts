@@ -482,12 +482,37 @@ router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
   const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
   const pyUrl = configuredPyUrl || "http://127.0.0.1:8008";
 
+  const symNorm = String(req.body?.symbol || "XAUUSD").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const isGoldBot = symNorm.includes("XAU") || symNorm.includes("GOLD") || symNorm.includes("PAXG");
+  const canonicalBot = isGoldBot ? "XAUUSD" : "BTCUSD";
+  const binSymBot = isGoldBot ? "PAXGUSDT" : "BTCUSDT";
+
+  let liveBotPrice: number | undefined =
+    req.body?.current_price && isFinite(Number(req.body.current_price)) && Number(req.body.current_price) > 0
+      ? Number(req.body.current_price)
+      : undefined;
+  if (!liveBotPrice) {
+    const cachedLive = livePriceCache.get(canonicalBot) || livePriceCache.get(symNorm);
+    if (cachedLive && Date.now() - cachedLive.timestamp < 3000 && cachedLive.price > 0) {
+      liveBotPrice = cachedLive.price;
+    } else {
+      try {
+        const bt = await fetchBinanceJson(`/api/v3/ticker/bookTicker?symbol=${binSymBot}`, {}, 1000);
+        const bid = parseFloat(bt?.data?.bidPrice);
+        const ask = parseFloat(bt?.data?.askPrice);
+        if (isFinite(bid) && isFinite(ask) && bid > 0 && ask > 0) {
+          liveBotPrice = (bid + ask) * 0.5;
+        }
+      } catch {}
+    }
+  }
+
   if (!skipLocalPyOnRender) {
     try {
       const pyRes = await fetch(`${pyUrl}/api/ai-bot/predict`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(req.body),
+        body: JSON.stringify({ ...req.body, ...(liveBotPrice ? { current_price: liveBotPrice } : {}) }),
         signal: AbortSignal.timeout(6000)
       });
       if (pyRes.ok) {
@@ -499,12 +524,11 @@ router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
 
   // Fallback to low-memory Node QuantEdge Engine (never fails 503 on 512MB Render containers)
   try {
-    const sym = String(req.body?.symbol || "XAUUSD").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const tf = String(req.body?.timeframe || "1m").toLowerCase();
     const minConf = Number(req.body?.min_confidence || 62.0);
-    const isGold = sym.includes("XAU") || sym.includes("GOLD") || sym.includes("PAXG");
-    const canonical = isGold ? "XAUUSD" : "BTCUSD";
-    const binSym = isGold ? "PAXGUSDT" : "BTCUSDT";
+    const isGold = isGoldBot;
+    const canonical = canonicalBot;
+    const binSym = binSymBot;
     const klines = await fetchBinanceKlinesFast(binSym, ["1m", "5m", "15m", "1h"].includes(tf) ? tf : "1m", 120);
     if (!klines || klines.length < 15) {
       return res.status(503).json({ status: "ERROR", message: "Market data unavailable for AI Bot" });
@@ -512,9 +536,13 @@ router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
     const { computeNodeQuantPrediction } = await import("./ai.routes");
     const q = await computeNodeQuantPrediction(canonical, tf, klines.map((k: any) => ({
       timestamp: k.time, open: k.open, high: k.high, low: k.low, close: k.close, volume: k.volume ?? 0, taker_buy_vol: k.taker_buy_vol
-    })));
+    })), liveBotPrice);
     const alignedCount = parseInt(String(q.mtf_alignment || "2").charAt(0), 10) || 2;
-    const tradeRec = q.confidence >= minConf && alignedCount >= 3;
+    const utcHour = new Date().getUTCHours();
+    const lastK = klines[klines.length - 1];
+    const avgVol20 = klines.slice(-20).reduce((s: number, k: any) => s + Number(k.volume || 0), 0) / Math.max(1, Math.min(20, klines.length));
+    const isGoldAsiaChop = isGold && utcHour < 6 && avgVol20 > 0 && Number(lastK.volume || 0) < avgVol20 * 0.85;
+    const tradeRec = !isGoldAsiaChop && q.confidence >= minConf && alignedCount >= 3;
     return res.json({
       status: "SUCCESS",
       pipeline: "NODE_QUANTEDGE_BOT_ENGINE",
@@ -529,11 +557,16 @@ router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
       mtf_confluence: q.mtf_alignment,
       mtf_alignment: q.mtf,
       entry_price: q.entry_price,
+      optimal_entry_price: q.optimal_entry_price,
       target_price: q.target_price,
+      tp1_price: q.tp1_price,
+      tp2_price: q.tp2_price,
+      breakeven_trigger: q.breakeven_trigger,
       stop_loss: q.stop_loss,
       risk_reward_ratio: q.risk_reward_ratio,
+      spread: q.spread,
       macro_context: q.macro_context,
-      reason: q.reason
+      reason: isGoldAsiaChop ? ["Gold Asia session low-volume chop skipped", ...(q.reason || [])] : q.reason
     });
   } catch (err: any) {
     return res.status(503).json({
@@ -662,8 +695,9 @@ router.get("/api/market-data/history/:symbol", async (req: Request, res: Respons
     else if (["XAUTUSDC", "XAUTUSDT", "PAXGUSD", "PAXGUSDT", "XAUUSD", "GOLD"].includes(symUpper)) canonicalSym = "PAXGUSDT";
 
     const cacheKey = `${canonicalSym}_${interval}`;
+    const tfCacheTtlMs = interval === "1m" ? 3000 : (["3m", "5m"].includes(interval) ? 6000 : (interval === "15m" ? 15000 : 30000));
     const cached = marketDataCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < 30000) {
+    if (cached && Date.now() - cached.timestamp < tfCacheTtlMs) {
       return res.json(cached.payload);
     }
 

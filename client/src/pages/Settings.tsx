@@ -63,7 +63,7 @@ export default function Settings() {
               type="button"
               variant="secondary"
               data-testid="settings-login"
-              onClick={() => (window.location.href = "/api/login")}
+              onClick={() => (window.location.href = "/auth")}
               className="rounded-2xl"
             >
               <KeyRound className="h-4 w-4 mr-2" />

@@ -827,7 +827,7 @@ async def get_prediction(req: PredictionRequest):
         mapped_market
     )
 
-    # ── 4. Prevent Duplicate Signals via Cache (Rule 19) with Live MTF Sync ──
+    # ── 4. Prevent Duplicate Signals via Cache (Rule 19) with Live MTF + Price Sync ──
     prediction_id = f"{mapped_market}_{tf_clean}_{candle_ts_str}"
     if prediction_id in PREDICTION_CACHE:
         cached_resp = dict(PREDICTION_CACHE[prediction_id])
@@ -841,6 +841,44 @@ async def get_prediction(req: PredictionRequest):
         )
         cached_resp["mtf"] = live_mtf
         cached_resp["mtf_details"] = live_details
+
+        # Re-anchor Entry / TP1 / TP2 / SL / BE dynamically to fresh live price & L2 orderbook
+        cached_sig = str(cached_resp.get("constant_direction") or cached_resp.get("signal") or "BUY")
+        cached_close = float(df["close"].iloc[-1])
+        cached_ob = fetch_orderbook_imbalance(mapped_market)
+        cached_atr_fallback = float(cached_resp.get("upcoming_candle", {}).get("expected_range_atr") or (cached_close * 0.0015))
+        cached_dec = 5 if (cached_close < 10.0 or norm["is_forex"]) else 2
+        fresh_live_px = req.currentPrice if (req.currentPrice is not None and req.currentPrice > 0) else cached_ob.get("mid_price")
+        fresh_levels = compute_structural_levels(
+            df,
+            signal=cached_sig,
+            atr_val=cached_atr_fallback,
+            regime=str(cached_resp.get("regime") or "RANGE"),
+            decimals=cached_dec,
+            live_price=fresh_live_px,
+            symbol=canonical_sym,
+            close_fallback=cached_close,
+            timeframe=tf_clean,
+            orderbook=cached_ob,
+        )
+        cached_resp["entry_price"] = fresh_levels["entry_price"]
+        cached_resp["optimal_entry_price"] = fresh_levels["optimal_entry_price"]
+        cached_resp["target_price"] = fresh_levels["target_price"]
+        cached_resp["tp1_price"] = fresh_levels["tp1_price"]
+        cached_resp["tp2_price"] = fresh_levels["tp2_price"]
+        cached_resp["breakeven_trigger"] = fresh_levels["breakeven_trigger"]
+        cached_resp["stop_loss"] = fresh_levels["stop_loss"]
+        cached_resp["risk_reward_ratio"] = fresh_levels["risk_reward_ratio"]
+        cached_resp["spread"] = fresh_levels["spread"]
+        if isinstance(cached_resp.get("upcoming_candle"), dict):
+            uc = dict(cached_resp["upcoming_candle"])
+            uc["target_price"] = fresh_levels["target_price"]
+            uc["tp1_price"] = fresh_levels["tp1_price"]
+            uc["tp2_price"] = fresh_levels["tp2_price"]
+            uc["invalidation_price"] = fresh_levels["stop_loss"]
+            uc["breakeven_trigger"] = fresh_levels["breakeven_trigger"]
+            uc["risk_reward_ratio"] = fresh_levels["risk_reward_ratio"]
+            cached_resp["upcoming_candle"] = uc
         return cached_resp
 
     # ── 5. Feature Engineering & Regime Detection (Rule 10, 11, 12) ──
@@ -1008,28 +1046,38 @@ async def get_prediction(req: PredictionRequest):
 
     # Ensure upcoming_candle predicted_color and structural liquidity-aware targets align with constant_dir
     decimals = 5 if (close_p < 10.0 or norm["is_forex"]) else 2
+    ob_book = fetch_orderbook_imbalance(mapped_market)
+    effective_live_px = req.currentPrice if (req.currentPrice is not None and req.currentPrice > 0) else ob_book.get("mid_price")
     struct_levels = compute_structural_levels(
         df,
         signal=constant_dir,
         atr_val=atr_val,
         regime=regime_str,
         decimals=decimals,
-        live_price=req.currentPrice,
+        live_price=effective_live_px,
         symbol=canonical_sym,
         close_fallback=close_p,
+        timeframe=tf_clean,
+        orderbook=ob_book,
     )
     upcoming = pred_res.get("upcoming_candle")
     if isinstance(upcoming, dict):
         if constant_dir == "BUY":
             upcoming["predicted_color"] = "GREEN"
             upcoming["target_price"] = struct_levels["target_price"]
+            upcoming["tp1_price"] = struct_levels["tp1_price"]
+            upcoming["tp2_price"] = struct_levels["tp2_price"]
             upcoming["invalidation_price"] = struct_levels["stop_loss"]
+            upcoming["breakeven_trigger"] = struct_levels["breakeven_trigger"]
             upcoming["risk_reward_ratio"] = struct_levels["risk_reward_ratio"]
             upcoming["candle_type"] = "BULLISH_EXPANSION" if not is_volatility_shock else "BULLISH_CONTINUATION"
         elif constant_dir == "SELL":
             upcoming["predicted_color"] = "RED"
             upcoming["target_price"] = struct_levels["target_price"]
+            upcoming["tp1_price"] = struct_levels["tp1_price"]
+            upcoming["tp2_price"] = struct_levels["tp2_price"]
             upcoming["invalidation_price"] = struct_levels["stop_loss"]
+            upcoming["breakeven_trigger"] = struct_levels["breakeven_trigger"]
             upcoming["risk_reward_ratio"] = struct_levels["risk_reward_ratio"]
             upcoming["candle_type"] = "BEARISH_EXPANSION" if not is_volatility_shock else "BEARISH_CONTINUATION"
         pred_res["upcoming_candle"] = upcoming
@@ -1079,7 +1127,6 @@ async def get_prediction(req: PredictionRequest):
     ob_high = round(high_p - range_c * 0.15, decimals)
     hold_level = f"${ob_low} - ${round(close_p, decimals)}" if (signal == "BUY" or close_p >= open_p) else f"${round(close_p, decimals)} - ${ob_high}"
 
-    ob_book = fetch_orderbook_imbalance(mapped_market)
     macro_ctx = fetch_cross_asset_macro(canonical_sym)
     candle_buy_pct = round(min(88, max(50, 50 + (body / range_c) * 38))) if close_p >= open_p else round(max(12, min(50, 50 - (body / range_c) * 38)))
     if ob_book.get("live"):
@@ -1192,9 +1239,14 @@ async def get_prediction(req: PredictionRequest):
         "predicted_candle_color": upcoming.get("predicted_color", "GREEN" if signal == "BUY" else "RED") if isinstance(upcoming, dict) else ("GREEN" if signal == "BUY" else "RED"),
         "isConfirmed": signal in ["BUY", "SELL"],
         "entry_price": struct_levels["entry_price"],
+        "optimal_entry_price": struct_levels["optimal_entry_price"],
         "target_price": upcoming.get("target_price", struct_levels["target_price"]) if isinstance(upcoming, dict) else struct_levels["target_price"],
+        "tp1_price": struct_levels["tp1_price"],
+        "tp2_price": struct_levels["tp2_price"],
+        "breakeven_trigger": struct_levels["breakeven_trigger"],
         "stop_loss": upcoming.get("invalidation_price", struct_levels["stop_loss"]) if isinstance(upcoming, dict) else struct_levels["stop_loss"],
         "risk_reward_ratio": upcoming.get("risk_reward_ratio", struct_levels["risk_reward_ratio"]) if isinstance(upcoming, dict) else struct_levels["risk_reward_ratio"],
+        "spread": struct_levels["spread"],
         "stability_score": _safe_float(pred_res.get("stability_score"), 65.0),
         "macro_context": macro_ctx
     }
@@ -1220,6 +1272,7 @@ class AiBotPredictRequest(BaseModel):
     timeframe: Optional[str] = "1m"
     min_confidence: Optional[float] = 60.0
     risk_mode: Optional[str] = "BALANCED"
+    current_price: Optional[float] = None
 
 AI_BOT_CANDLE_BUFFER: Dict[str, pd.DataFrame] = {}
 
@@ -1301,11 +1354,13 @@ async def ai_bot_predict(req: AiBotPredictRequest):
     profit_ratio = float(metadata.get("profit_ratio", confidence)) if metadata else confidence
     profit_factor = float(metadata.get("profit_factor", 1.15)) if metadata else 1.15
 
-    # Selective Sniper Gate: skip flat zero-range ticks, illiquid 1m Gold chop, opposing Order Book walls, & non-consensus candles
+    # Selective Sniper Gate: skip flat zero-range ticks, illiquid 1m/Asia Gold chop, opposing Order Book walls, & non-consensus candles
     latest_high = float(df['high'].iloc[-1])
     latest_low = float(df['low'].iloc[-1])
     latest_vol_surge = float(df_feat['Vol_Surge'].iloc[-1]) if 'Vol_Surge' in df_feat.columns else 1.0
-    has_liquidity = (latest_high - latest_low) > 1e-8 and float(df['volume'].iloc[-1]) > 0.0 and not (canonical == "XAUUSD" and tf_clean == "1m" and latest_vol_surge < 0.75)
+    utc_hour = pd.Timestamp.now("UTC").hour
+    is_gold_asia_chop = (canonical == "XAUUSD") and (utc_hour < 6) and (latest_vol_surge < 0.85)
+    has_liquidity = (latest_high - latest_low) > 1e-8 and float(df['volume'].iloc[-1]) > 0.0 and not (canonical == "XAUUSD" and tf_clean == "1m" and latest_vol_surge < 0.75) and not is_gold_asia_chop
 
     ob_book = fetch_orderbook_imbalance(bin_sym)
     macro_ctx = fetch_cross_asset_macro(canonical)
@@ -1353,14 +1408,18 @@ async def ai_bot_predict(req: AiBotPredictRequest):
     decimals = 2 if latest_close >= 10.0 else 5
     regime_bot = str(df_feat['market_regime'].iloc[-1]) if 'market_regime' in df_feat.columns else "RANGE"
 
+    bot_live_px = req.current_price if (req.current_price is not None and req.current_price > 0) else ob_book.get("mid_price")
     bot_levels = compute_structural_levels(
         df,
         signal=final_signal,
         atr_val=atr_val,
         regime=regime_bot,
         decimals=decimals,
+        live_price=bot_live_px,
         symbol=canonical,
         close_fallback=latest_close,
+        timeframe=tf_clean,
+        orderbook=ob_book,
     )
     target_price = bot_levels["target_price"]
     stop_loss = bot_levels["stop_loss"]
@@ -1384,9 +1443,14 @@ async def ai_bot_predict(req: AiBotPredictRequest):
         "risk_mode": risk_mode,
         "macro_context": macro_ctx,
         "entry_price": bot_levels["entry_price"],
+        "optimal_entry_price": bot_levels["optimal_entry_price"],
         "target_price": target_price,
+        "tp1_price": bot_levels["tp1_price"],
+        "tp2_price": bot_levels["tp2_price"],
+        "breakeven_trigger": bot_levels["breakeven_trigger"],
         "stop_loss": stop_loss,
         "risk_reward_ratio": bot_levels["risk_reward_ratio"],
+        "spread": bot_levels["spread"],
         "predicted_candle_color": "GREEN" if final_signal == "BUY" else ("RED" if final_signal == "SELL" else "GRAY"),
         "direction": "UP" if final_signal == "BUY" else ("DOWN" if final_signal == "SELL" else "NEUTRAL"),
         "reason": [

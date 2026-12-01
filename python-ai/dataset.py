@@ -1,7 +1,7 @@
 import os
 import time
 from datetime import timezone
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List, Tuple
 import numpy as np
 import pandas as pd
 import requests
@@ -570,15 +570,48 @@ def fetch_historical_data(
 
 ORDERBOOK_CACHE: Dict[str, Dict[str, Any]] = {}
 
+def _detect_clustered_wall(levels: List[Tuple[float, float]], mid_price: float, bucket_size: float) -> Optional[float]:
+    """
+    Aggregates L2 depth into volatility-scaled price buckets so sub-cent ticks (e.g. BTCUSDT $0.01)
+    still surface meaningful institutional Bid/Ask walls rather than top-of-book noise.
+    """
+    if len(levels) <= 2 or bucket_size <= 0:
+        return None
+    buckets: Dict[float, float] = {}
+    for px, qty in levels[1:]:
+        if abs(px - mid_price) < bucket_size * 0.35:
+            continue
+        b_key = round(round(px / bucket_size) * bucket_size, 6)
+        buckets[b_key] = buckets.get(b_key, 0.0) + qty
+    if not buckets:
+        return None
+    avg_q = sum(buckets.values()) / max(len(buckets), 1)
+    top_bucket, top_q = max(buckets.items(), key=lambda x: x[1])
+    return float(top_bucket) if top_q >= avg_q * 1.55 else None
+
+
 def fetch_orderbook_imbalance(symbol: str) -> Dict[str, Any]:
     """
-    Fetches live Binance L2 Order Book depth (top 20 bids vs asks) with a 3-second TTL cache.
-    Returns real-time bid/ask pressure imbalance in [-1.0, +1.0] and buy/sell pressure percentages.
+    Fetches live Binance L2 Order Book depth (top 500 levels, 3s TTL cache).
+    Returns real-time bid/ask pressure imbalance, spread, best bid/ask, mid_price, and clustered L2 liquidity walls.
     """
     norm = normalize_symbol(symbol)
     bin_sym = norm.get("binance")
     if not bin_sym or norm.get("is_forex"):
-        return {"imbalance": 0.0, "top5_imbalance": 0.0, "buy_pct": 50, "sell_pct": 50, "live": False}
+        return {
+            "imbalance": 0.0,
+            "top5_imbalance": 0.0,
+            "top20_imbalance": 0.0,
+            "buy_pct": 50,
+            "sell_pct": 50,
+            "best_bid": None,
+            "best_ask": None,
+            "mid_price": None,
+            "spread": 0.0,
+            "bid_wall_price": None,
+            "ask_wall_price": None,
+            "live": False,
+        }
 
     now = time.time()
     cached = ORDERBOOK_CACHE.get(bin_sym)
@@ -588,17 +621,35 @@ def fetch_orderbook_imbalance(symbol: str) -> Dict[str, Any]:
     headers = {"X-MBX-APIKEY": BINANCE_API_KEY} if BINANCE_API_KEY else {}
     for host in ["api3.binance.com", "data-api.binance.vision", "api1.binance.com"]:
         try:
-            url = f"https://{host}/api/v3/depth?symbol={bin_sym}&limit=20"
-            resp = SESSION.get(url, headers=headers, timeout=1.5)
+            url = f"https://{host}/api/v3/depth?symbol={bin_sym}&limit=500"
+            resp = SESSION.get(url, headers=headers, timeout=1.8)
             if resp.status_code == 200:
                 d = resp.json()
                 bids = d.get("bids", [])
                 asks = d.get("asks", [])
                 if bids and asks:
-                    bid20 = sum(float(b[1]) for b in bids[:20])
-                    ask20 = sum(float(a[1]) for a in asks[:20])
-                    bid5 = sum(float(b[1]) for b in bids[:5])
-                    ask5 = sum(float(a[1]) for a in asks[:5])
+                    bid_lvls = [(float(b[0]), float(b[1])) for b in bids[:500]]
+                    ask_lvls = [(float(a[0]), float(a[1])) for a in asks[:500]]
+                    bid20 = sum(q for _, q in bid_lvls[:20])
+                    ask20 = sum(q for _, q in ask_lvls[:20])
+                    bid5 = sum(q for _, q in bid_lvls[:5])
+                    ask5 = sum(q for _, q in ask_lvls[:5])
+
+                    best_bid = bid_lvls[0][0]
+                    best_ask = ask_lvls[0][0]
+                    mid_price = (best_bid + best_ask) * 0.5
+                    spread = max(0.0, best_ask - best_bid)
+
+                    # Volatility-scaled buckets: $0.50 for Gold (PAXGUSDT), $25.00 for BTC, 0.04% fallback
+                    if "PAXG" in bin_sym or "XAU" in bin_sym:
+                        bucket_sz = 0.50
+                    elif "BTC" in bin_sym:
+                        bucket_sz = 25.0
+                    else:
+                        bucket_sz = max(mid_price * 0.0004, 1e-5)
+
+                    bid_wall_price = _detect_clustered_wall(bid_lvls, mid_price, bucket_sz)
+                    ask_wall_price = _detect_clustered_wall(ask_lvls, mid_price, bucket_sz)
 
                     imb20 = (bid20 - ask20) / max(bid20 + ask20, 1e-9)
                     imb5 = (bid5 - ask5) / max(bid5 + ask5, 1e-9)
@@ -610,6 +661,12 @@ def fetch_orderbook_imbalance(symbol: str) -> Dict[str, Any]:
                         "top20_imbalance": round(float(imb20), 4),
                         "buy_pct": buy_pct,
                         "sell_pct": 100 - buy_pct,
+                        "best_bid": round(best_bid, 6),
+                        "best_ask": round(best_ask, 6),
+                        "mid_price": round(mid_price, 6),
+                        "spread": round(spread, 6),
+                        "bid_wall_price": round(bid_wall_price, 6) if bid_wall_price is not None else None,
+                        "ask_wall_price": round(ask_wall_price, 6) if ask_wall_price is not None else None,
                         "live": True,
                     }
                     if len(ORDERBOOK_CACHE) >= 100:

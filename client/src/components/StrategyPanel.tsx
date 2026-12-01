@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { runEngine, backtest, type Candle, type StrategySignal, type BacktestResult, type EngineConfig } from "@/lib/strategy-engine";
-import { cn } from "@/lib/utils";
+import { cn, formatPointsAndPips } from "@/lib/utils";
 import {
   TrendingUp, TrendingDown, Minus, RefreshCw, Target, ShieldCheck,
   Zap, BarChart2, Activity, AlertTriangle, Clock, ChevronDown, ChevronUp,
@@ -142,8 +142,6 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
 
     try {
       const symUpper = sym.toUpperCase();
-      const isCrypto = /USDT$|BTC$|ETH$|BNB$/.test(symUpper) && !["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD"].includes(symUpper);
-
       const cacheKey = `${symUpper}_${ivl}`;
       const cached   = cacheRef.current.get(cacheKey);
       let raw: Candle[];
@@ -152,24 +150,17 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
         raw = cached.data;
       } else {
         let res: Response;
-        
+
         try {
-          if (isCrypto) {
-            res = await fetch(
-              `https://api.binance.com/api/v3/klines?symbol=${symUpper}&interval=${ivl}&limit=500`,
-              { signal: ctrl.signal }
-            );
-          } else {
-            res = await fetch(
-              `/api/market-data/history/${symUpper}?interval=${ivl}`,
-              { signal: ctrl.signal }
-            );
-          }
+          res = await fetch(
+            `/api/market-data/history/${symUpper}?interval=${ivl}`,
+            { signal: ctrl.signal }
+          );
         } catch {
           if (!destroyRef.current) setLoading(false);
           return;
         }
-        
+
         if (!res.ok) {
           if (!destroyRef.current) {
             setError(`Network error or exchange unavailable`);
@@ -177,32 +168,19 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
           }
           return;
         }
-        
+
         const data = await res.json();
-        
-        if (isCrypto) {
-          if (!Array.isArray(data) || data.length === 0) throw new Error("No candle data returned");
-          raw = data.map((d: any) => ({
-            time:   d[0] / 1000,
-            open:   parseFloat(d[1]),
-            high:   parseFloat(d[2]),
-            low:    parseFloat(d[3]),
-            close:  parseFloat(d[4]),
-            volume: parseFloat(d[5]),
-          }));
-        } else {
-          const candleList = Array.isArray(data) ? data : (data.results || data.candles || data.data || data.values || []);
-          if (!Array.isArray(candleList) || candleList.length === 0) throw new Error("No premium data returned");
-          raw = candleList.map((d: any) => ({
-            time:   typeof d.time === "number" ? d.time : new Date(d.datetime || d.time).getTime() / 1000,
-            open:   parseFloat(d.open),
-            high:   parseFloat(d.high),
-            low:    parseFloat(d.low),
-            close:  parseFloat(d.close),
-            volume: parseFloat(d.volume || "0"),
-          })).sort((a: any, b: any) => a.time - b.time);
-        }
-        
+        const candleList = Array.isArray(data) ? data : (data.results || data.candles || data.data || data.values || []);
+        if (!Array.isArray(candleList) || candleList.length === 0) throw new Error("No candle data returned");
+        raw = candleList.map((d: any) => ({
+          time:   typeof d.time === "number" ? d.time : new Date(d.datetime || d.time).getTime() / 1000,
+          open:   parseFloat(d.open),
+          high:   parseFloat(d.high),
+          low:    parseFloat(d.low),
+          close:  parseFloat(d.close),
+          volume: parseFloat(d.volume || "0"),
+        })).sort((a: any, b: any) => a.time - b.time);
+
         cacheRef.current.set(cacheKey, { ts: Date.now(), data: raw });
       }
 
@@ -243,11 +221,7 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
             setSweepPopUpOpen(true);
 
             const slDiff = Math.abs(currentSignal.entryPrice - currentSignal.stopLoss);
-            const isForex = symUpper.includes("EUR") || symUpper.includes("GBP") || (symUpper.includes("USD") && !symUpper.includes("XAU") && !symUpper.includes("BTC") && !symUpper.includes("ETH") && symUpper.length === 6);
-            const isGold = symUpper.includes("XAU");
-
-            const ptsStr = isForex ? `${(slDiff * 100000).toFixed(0)} pts` : isGold ? `$${slDiff.toFixed(2)} pts` : `${slDiff > 100 ? slDiff.toFixed(0) : slDiff.toFixed(2)} pts`;
-            const pipsStr = isForex ? `${(slDiff * 10000).toFixed(1)} pips` : isGold ? `${(slDiff * 10).toFixed(1)} pips` : `${(slDiff * 10).toFixed(0)} pips`;
+            const { ptsStr, pipsStr } = formatPointsAndPips(symUpper, slDiff);
 
             toast({
               title: `⚡ BANK LIQUIDITY SWEEP DETECTED! (${ptsStr} / ${pipsStr})`,
@@ -583,41 +557,10 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
 
           {/* SL / TP Grid with Points & Pips + Bank Sweep Analytics */}
           {signal && (() => {
-            const isForex = symbol.includes("EUR") || symbol.includes("GBP") || symbol.includes("USD") && !symbol.includes("XAU") && !symbol.includes("BTC") && !symbol.includes("ETH") && symbol.length === 6;
-            const isGold = symbol.toUpperCase().includes("XAU");
-            
             const slDiff = Math.abs(signal.entryPrice - signal.stopLoss);
             const tpDiff = Math.abs(signal.takeProfit - signal.entryPrice);
-
-            let slPointsStr = "";
-            let slPipsStr = "";
-            let tpPointsStr = "";
-            let tpPipsStr = "";
-
-            if (isForex) {
-              const pipsSL = (slDiff * 10000).toFixed(1);
-              const pipsTP = (tpDiff * 10000).toFixed(1);
-              slPointsStr = `${pipsSL} pips`;
-              slPipsStr = `${(slDiff * 100000).toFixed(0)} pts`;
-              tpPointsStr = `${pipsTP} pips`;
-              tpPipsStr = `${(tpDiff * 100000).toFixed(0)} pts`;
-            } else if (isGold) {
-              const ptsSL = slDiff.toFixed(2);
-              const pipsSL = (slDiff * 10).toFixed(1);
-              const ptsTP = tpDiff.toFixed(2);
-              const pipsTP = (tpDiff * 10).toFixed(1);
-              slPointsStr = `$${ptsSL} pts`;
-              slPipsStr = `${pipsSL} pips`;
-              tpPointsStr = `$${ptsTP} pts`;
-              tpPipsStr = `${pipsTP} pips`;
-            } else {
-              const ptsSL = slDiff > 100 ? slDiff.toFixed(0) : slDiff.toFixed(2);
-              const ptsTP = tpDiff > 100 ? tpDiff.toFixed(0) : tpDiff.toFixed(2);
-              slPointsStr = `${ptsSL} pts`;
-              slPipsStr = `${(slDiff * 10).toFixed(0)} pips`;
-              tpPointsStr = `${ptsTP} pts`;
-              tpPipsStr = `${(tpDiff * 10).toFixed(0)} pips`;
-            }
+            const { ptsStr: slPointsStr, pipsStr: slPipsStr } = formatPointsAndPips(symbol, slDiff);
+            const { ptsStr: tpPointsStr, pipsStr: tpPipsStr } = formatPointsAndPips(symbol, tpDiff);
 
             const bankSweepActive = (isBuy && signal.sweptLo) || (isSell && signal.sweptHi);
             const sweepType = isBuy ? "Sell-Stop Liquidity Sweep (Low)" : "Buy-Stop Liquidity Sweep (High)";

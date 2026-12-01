@@ -22,7 +22,7 @@ import {
   DropdownMenuItem, DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
-import { cn } from "@/lib/utils";
+import { cn, formatPointsAndPips } from "@/lib/utils";
 import OrderTicketDialog from "@/components/OrderTicketDialog";
 import { useInstruments } from "@/hooks/use-instruments";
 import { useTimeTrades } from "@/hooks/use-time-trades";
@@ -778,28 +778,8 @@ export default function MarketDetail() {
 
     const slDiff = Math.abs(epVal - slVal);
     const tpDiff = Math.abs(tpVal - epVal);
-
-    let slPtsStr = "";
-    let slPipsStr = "";
-    let tpPtsStr = "";
-    let tpPipsStr = "";
-
-    if (isForex) {
-      slPtsStr = `${(slDiff * 100000).toFixed(0)} pts`;
-      slPipsStr = `${(slDiff * 10000).toFixed(1)} pips`;
-      tpPtsStr = `${(tpDiff * 100000).toFixed(0)} pts`;
-      tpPipsStr = `${(tpDiff * 10000).toFixed(1)} pips`;
-    } else if (isGold) {
-      slPtsStr = `$${slDiff.toFixed(2)} pts`;
-      slPipsStr = `${(slDiff * 10).toFixed(1)} pips`;
-      tpPtsStr = `$${tpDiff.toFixed(2)} pts`;
-      tpPipsStr = `${(tpDiff * 10).toFixed(1)} pips`;
-    } else {
-      slPtsStr = `${slDiff > 100 ? slDiff.toFixed(0) : slDiff.toFixed(2)} pts`;
-      slPipsStr = `${(slDiff * 10).toFixed(0)} pips`;
-      tpPtsStr = `${tpDiff > 100 ? tpDiff.toFixed(0) : tpDiff.toFixed(2)} pts`;
-      tpPipsStr = `${(tpDiff * 10).toFixed(0)} pips`;
-    }
+    const { ptsStr: slPtsStr, pipsStr: slPipsStr } = formatPointsAndPips(symUpper, slDiff);
+    const { ptsStr: tpPtsStr, pipsStr: tpPipsStr } = formatPointsAndPips(symUpper, tpDiff);
 
     return { is3to1, symUpper, isGold, isBtc, isForex, epVal, tpVal, slVal, slPtsStr, slPipsStr, tpPtsStr, tpPipsStr };
   }, [
@@ -1228,8 +1208,12 @@ export default function MarketDetail() {
             position_hold_zone: aiData.position_hold_zone ?? prev?.position_hold_zone ?? fallbackPred?.position_hold_zone,
             next_support: aiData.upcoming_candle?.invalidation_price ?? aiData.next_support ?? prev?.next_support ?? fallbackPred?.next_support,
             next_resistance: aiData.upcoming_candle?.target_price ?? aiData.next_resistance ?? prev?.next_resistance ?? fallbackPred?.next_resistance,
-            targetPrice: aiData.upcoming_candle?.target_price ?? fallbackPred?.targetPrice,
-            stopLossPrice: aiData.upcoming_candle?.invalidation_price ?? fallbackPred?.stopLossPrice,
+            entryPrice: aiData.entry_price ?? aiData.optimal_entry_price ?? fallbackPred?.entryPrice,
+            optimalEntryPrice: aiData.optimal_entry_price,
+            targetPrice: aiData.upcoming_candle?.target_price ?? aiData.target_price ?? fallbackPred?.targetPrice,
+            tp1Price: aiData.tp1_price,
+            breakevenTrigger: aiData.breakeven_trigger,
+            stopLossPrice: aiData.upcoming_candle?.invalidation_price ?? aiData.stop_loss ?? fallbackPred?.stopLossPrice,
             upcoming_candle: aiData.upcoming_candle,
             generatedAt: Date.now()
           } as any));

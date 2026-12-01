@@ -71,7 +71,13 @@ export default function AuthPage() {
           console.warn("[Auth] Firebase Cloud Login failed, attempting Institutional Local Fallback...", firebaseErr.code);
           
           // Institutional Fallback: If cloud fails for any common reason (Invalid, Not Found, OR Network), try local.
-          const isFallbackError = ["auth/user-not-found", "auth/invalid-credential", "auth/invalid-email", "auth/network-request-failed"].includes(firebaseErr.code);
+          const isFallbackError = [
+            "auth/user-not-found",
+            "auth/wrong-password",
+            "auth/invalid-credential",
+            "auth/invalid-email",
+            "auth/network-request-failed",
+          ].includes(firebaseErr.code);
           
           if (isFallbackError) {
              try {
@@ -106,11 +112,10 @@ export default function AuthPage() {
       }
       setLocation("/app");
     } catch (err: any) {
-      console.error("[Auth] Fatal Authentication Failure:", err);
       toast({
         variant: "destructive",
         title: "Authentication Error",
-        description: err.message || "Could not verify your identity. Please try again.",
+        description: err?.message || "Could not verify your identity. Please try again.",
       });
     } finally {
       setIsFirebaseLoading(false);

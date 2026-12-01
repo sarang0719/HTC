@@ -158,8 +158,21 @@ export async function setupAuth(app: Express) {
     });
   };
 
-  app.post("/api/login", validateLogin, passport.authenticate("local"), handleLoginSuccess);
-  app.post("/api/auth/login", validateLogin, passport.authenticate("local"), handleLoginSuccess);
+  const authenticateLocal = (req: Request, res: Response, next: NextFunction) => {
+    passport.authenticate("local", (err: any, user: SelectUser | false, info?: { message?: string }) => {
+      if (err) return next(err);
+      if (!user) {
+        return res.status(401).json({ message: info?.message || "Invalid email or password" });
+      }
+      req.login(user, (loginErr) => {
+        if (loginErr) return next(loginErr);
+        return next();
+      });
+    })(req, res, next);
+  };
+
+  app.post("/api/login", validateLogin, authenticateLocal, handleLoginSuccess);
+  app.post("/api/auth/login", validateLogin, authenticateLocal, handleLoginSuccess);
 
   app.post("/api/logout", (req, res, next) => {
     req.logout((err) => {

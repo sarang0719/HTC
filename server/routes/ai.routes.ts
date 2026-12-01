@@ -1,4 +1,6 @@
 import { Router, type Request, type Response } from "express";
+import fs from "fs";
+import path from "path";
 import { storage } from "../storage";
 import { isAuthenticated } from "../auth";
 import { api } from "@shared/routes";
@@ -78,7 +80,22 @@ router.get("/api/ai/credits", isAuthenticated, async (req: any, res: Response) =
   }
 });
 
-import { fetchBinanceKlinesFast, fetchBinanceJson } from "./market-data.routes";
+import { fetchBinanceKlinesFast, fetchBinanceJson, livePriceCache } from "./market-data.routes";
+
+async function resolveLiveExecutionPrice(market: string, binSym: string, explicitPrice?: number): Promise<number | undefined> {
+  if (explicitPrice && isFinite(explicitPrice) && explicitPrice > 0) return explicitPrice;
+  const cached = livePriceCache.get(market) || livePriceCache.get(binSym);
+  if (cached && Date.now() - cached.timestamp < 3000 && cached.price > 0) return cached.price;
+  try {
+    const bt = await fetchBinanceJson(`/api/v3/ticker/bookTicker?symbol=${binSym}`, {}, 1000);
+    const bid = parseFloat(bt?.data?.bidPrice);
+    const ask = parseFloat(bt?.data?.askPrice);
+    if (isFinite(bid) && isFinite(ask) && bid > 0 && ask > 0) {
+      return (bid + ask) * 0.5;
+    }
+  } catch {}
+  return undefined;
+}
 
 // ── PROXY AI NEXT CANDLE PREDICTION ─────────────────────────
 export const handleAiPrediction = async (req: Request, res: Response) => {
@@ -201,9 +218,12 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       }
     }
 
+    const explicitPx = req.body?.currentPrice && isFinite(Number(req.body.currentPrice)) ? Number(req.body.currentPrice) : undefined;
+    const livePx = await resolveLiveExecutionPrice(market, binSym, explicitPx);
     const lastCandle = candles[candles.length - 1];
     const lastTs = lastCandle ? (lastCandle.time || lastCandle.timestamp || 0) : 0;
-    const cacheKey = `${String(market).toUpperCase()}_${tf}_${lastTs}`;
+    const pxBucket = livePx && livePx > 0 ? Math.round(livePx * (livePx >= 100 ? 10 : 1000)) : 0;
+    const cacheKey = `${String(market).toUpperCase()}_${tf}_${lastTs}_${pxBucket}`;
     const now = Date.now();
 
     // 1. Check in-memory cache
@@ -235,7 +255,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             body: JSON.stringify({
               market,
               timeframe: tf,
-              ...(req.body?.currentPrice ? { currentPrice: Number(req.body.currentPrice) } : {}),
+              ...(livePx ? { currentPrice: livePx } : {}),
               candles
             }),
             signal: controller.signal,
@@ -273,7 +293,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       }
     }
 
-    const nodePred = await computeNodeQuantPrediction(market, tf, candles, req.body?.currentPrice ? Number(req.body.currentPrice) : undefined);
+    const nodePred = await computeNodeQuantPrediction(market, tf, candles, livePx);
     prunePredictionCache();
     predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 3000 });
     return res.status(200).json(nodePred);
@@ -282,8 +302,67 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
   }
 };
 
-const nodeOrderBookCache = new Map<string, { ts: number; buyPct: number; imb: number; live: boolean }>();
+const nodeOrderBookCache = new Map<string, {
+  ts: number;
+  buyPct: number;
+  imb: number;
+  bestBid: number | null;
+  bestAsk: number | null;
+  midPrice: number | null;
+  spread: number;
+  bidWallPrice: number | null;
+  askWallPrice: number | null;
+  live: boolean;
+}>();
+
+function detectNodeClusteredWall(levels: [number, number][], midPrice: number, bucketSz: number): number | null {
+  if (levels.length <= 2 || bucketSz <= 0) return null;
+  const buckets = new Map<number, number>();
+  for (let i = 1; i < levels.length; i++) {
+    const [px, qty] = levels[i];
+    if (Math.abs(px - midPrice) < bucketSz * 0.35) continue;
+    const key = Number((Math.round(px / bucketSz) * bucketSz).toFixed(6));
+    buckets.set(key, (buckets.get(key) || 0) + qty);
+  }
+  if (buckets.size === 0) return null;
+  let total = 0;
+  let bestPx: number | null = null;
+  let bestQty = -1;
+  buckets.forEach((q, k) => {
+    total += q;
+    if (q > bestQty) {
+      bestQty = q;
+      bestPx = k;
+    }
+  });
+  const avgQ = total / Math.max(1, buckets.size);
+  return bestQty >= avgQ * 1.55 ? bestPx : null;
+}
 const nodeMacroCache = new Map<string, { ts: number; eurRetPct: number; live: boolean }>();
+let nodeTpslCalCache: Record<string, any> | null = null;
+
+function getNodeTpslCal(isGold: boolean, tfNorm: string, isTrend: boolean): { slMult: number; tpRr: number } {
+  if (nodeTpslCalCache === null) {
+    try {
+      const calPath = path.resolve(process.cwd(), "python-ai", "saved_models", "tpsl_calibration.json");
+      if (fs.existsSync(calPath)) {
+        nodeTpslCalCache = JSON.parse(fs.readFileSync(calPath, "utf8"));
+      } else {
+        nodeTpslCalCache = {};
+      }
+    } catch {
+      nodeTpslCalCache = {};
+    }
+  }
+  const assetKey = isGold ? "XAUUSD" : "BTCUSD";
+  const tfKey = ["1m", "5m", "15m", "1h"].includes(tfNorm) ? tfNorm : (tfNorm === "3m" ? "1m" : (tfNorm === "30m" ? "15m" : "1h"));
+  const regKey = isTrend ? "TREND" : "RANGE";
+  const entry = nodeTpslCalCache?.[assetKey]?.[tfKey]?.[regKey];
+  if (entry && typeof entry.sl_mult === "number" && typeof entry.tp_rr === "number") {
+    return { slMult: entry.sl_mult, tpRr: entry.tp_rr };
+  }
+  return { slMult: isTrend ? 1.15 : 1.2, tpRr: isTrend ? 2.05 : 1.35 };
+}
 
 function evalCandleWindowDir(bars: any[]): { signal: "BUY" | "SELL"; conf: number; regime: string; reasons: string[] } {
   if (!bars || bars.length < 3) {
@@ -390,18 +469,53 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const isBtc = symUpper.includes("BTC");
   const binSym = isGold ? "PAXGUSDT" : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
 
-  // Live L2 Order Book (3s TTL cache)
+  // Live L2 Order Book (depth=500 bucketed walls, 3s TTL cache)
   let ob = nodeOrderBookCache.get(binSym);
   if (!ob || Date.now() - ob.ts > 3000) {
-    let nextOb = { ts: Date.now(), buyPct: 50, imb: 0, live: false };
+    let nextOb = {
+      ts: Date.now(),
+      buyPct: 50,
+      imb: 0,
+      bestBid: null as number | null,
+      bestAsk: null as number | null,
+      midPrice: null as number | null,
+      spread: 0,
+      bidWallPrice: null as number | null,
+      askWallPrice: null as number | null,
+      live: false,
+    };
     try {
-      const hit = await fetchBinanceJson(`/api/v3/depth?symbol=${binSym}&limit=20`, {}, 1500);
-      if (hit?.data?.bids && hit?.data?.asks) {
-        const bids = hit.data.bids.slice(0, 20).reduce((s: number, b: any) => s + parseFloat(b[1]), 0);
-        const asks = hit.data.asks.slice(0, 20).reduce((s: number, a: any) => s + parseFloat(a[1]), 0);
-        const imb = (bids - asks) / Math.max(bids + asks, 1e-9);
+      const hit = await fetchBinanceJson(`/api/v3/depth?symbol=${binSym}&limit=500`, {}, 1800);
+      if (hit?.data?.bids?.length && hit?.data?.asks?.length) {
+        const bidLvls: [number, number][] = hit.data.bids.slice(0, 500).map((b: any) => [parseFloat(b[0]), parseFloat(b[1])]);
+        const askLvls: [number, number][] = hit.data.asks.slice(0, 500).map((a: any) => [parseFloat(a[0]), parseFloat(a[1])]);
+        const bid20 = bidLvls.slice(0, 20).reduce((s, [, q]) => s + q, 0);
+        const ask20 = askLvls.slice(0, 20).reduce((s, [, q]) => s + q, 0);
+        const bid5 = bidLvls.slice(0, 5).reduce((s, [, q]) => s + q, 0);
+        const ask5 = askLvls.slice(0, 5).reduce((s, [, q]) => s + q, 0);
+        const imb20 = (bid20 - ask20) / Math.max(bid20 + ask20, 1e-9);
+        const imb5 = (bid5 - ask5) / Math.max(bid5 + ask5, 1e-9);
+        const imb = 0.6 * imb5 + 0.4 * imb20;
         const buyPct = Math.round(Math.min(90, Math.max(10, (0.5 + 0.5 * imb) * 100)));
-        nextOb = { ts: Date.now(), buyPct, imb, live: true };
+
+        const bestBid = bidLvls[0][0];
+        const bestAsk = askLvls[0][0];
+        const midPrice = (bestBid + bestAsk) * 0.5;
+        const spread = Math.max(0, bestAsk - bestBid);
+        const bucketSz = isGold ? 0.5 : (isBtc ? 25.0 : Math.max(midPrice * 0.0004, 1e-5));
+
+        nextOb = {
+          ts: Date.now(),
+          buyPct,
+          imb,
+          bestBid,
+          bestAsk,
+          midPrice,
+          spread,
+          bidWallPrice: detectNodeClusteredWall(bidLvls, midPrice, bucketSz),
+          askWallPrice: detectNodeClusteredWall(askLvls, midPrice, bucketSz),
+          live: true,
+        };
       }
     } catch {}
     nodeOrderBookCache.set(binSym, nextOb);
@@ -464,29 +578,152 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   else if (aligned <= 1) conf = Math.max(51, conf - 4.0);
   conf = Number(conf.toFixed(1));
 
-  // Structural Liquidity-Behind Stop Loss & Regime-Adaptive Target Price
+  // Structural Dual-ATR, Basis-Rebased Structure, MFE/MAE Calibration, L2 Walls, Round Handles & Dual Targets
   const lastBar = candles && candles.length > 0 ? candles[candles.length - 1] : { close: 100, open: 100, high: 101, low: 99 };
   const closePx = Number(lastBar.close || 0);
-  const entryPx = (livePrice && isFinite(livePrice) && livePrice > 0 && closePx > 0 && Math.abs(livePrice - closePx) / closePx <= 0.015) ? livePrice : closePx;
-  const recent14 = (candles && candles.length > 0 ? candles : [lastBar]).slice(-14);
-  const avgRange = recent14.reduce((a: number, b: any) => a + Math.max(0, Number(b.high) - Number(b.low)), 0) / Math.max(1, recent14.length);
-  const safeAtr = avgRange > 0 ? avgRange : entryPx * 0.0015;
-  const minSl = isGold ? Math.max(1.5, safeAtr * 0.95) : (isBtc ? Math.max(entryPx * 0.0008, safeAtr * 0.95) : Math.max(entryPx * 0.0005, safeAtr * 0.95));
-  const maxSl = Math.max(safeAtr * 1.85, minSl * 1.15);
-
-  const swing8 = recent14.slice(-8);
-  const swingLow8 = Math.min(...swing8.map((b: any) => Number(b.low)));
-  const swingHigh8 = Math.max(...swing8.map((b: any) => Number(b.high)));
-  const isTrend = baseEval.regime !== "RANGE";
-  const rrTarget = isTrend ? 2.1 : 1.5;
+  const rawAnchorPx = (livePrice && isFinite(livePrice) && livePrice > 0) ? livePrice : (ob.live && ob.midPrice ? ob.midPrice : closePx);
+  let entryPx = (rawAnchorPx > 0 && closePx > 0 && Math.abs(rawAnchorPx - closePx) / closePx <= 0.025) ? rawAnchorPx : closePx;
+  const basisOffset = (closePx > 0 && Math.abs(entryPx - closePx) / closePx <= 0.025) ? (entryPx - closePx) : 0;
 
   const isBuy = sig === "BUY";
-  const rawSlDist = isBuy ? Math.max(0, entryPx - (swingLow8 - 0.35 * safeAtr)) : Math.max(0, (swingHigh8 + 0.35 * safeAtr) - entryPx);
-  const slDist = Math.min(maxSl, Math.max(minSl, rawSlDist || minSl));
-  const tpDist = slDist * rrTarget;
+  let obSpread = 0;
+  let bidWallPx: number | null = null;
+  let askWallPx: number | null = null;
+  if (ob.live && entryPx > 0) {
+    const snapTol = (livePrice && isFinite(livePrice) && livePrice > 0) ? 0.00025 : 0.0015;
+    if (ob.spread > 0 && ob.spread / entryPx < 0.005) obSpread = ob.spread;
+    if (isBuy && ob.bestAsk && Math.abs(ob.bestAsk - entryPx) / entryPx <= snapTol) entryPx = ob.bestAsk;
+    else if (!isBuy && ob.bestBid && Math.abs(ob.bestBid - entryPx) / entryPx <= snapTol) entryPx = ob.bestBid;
+    const obBasis = (ob.midPrice && Math.abs(entryPx - ob.midPrice) / entryPx <= 0.025) ? (entryPx - ob.midPrice) : 0;
+    if (ob.bidWallPrice) {
+      const rebasedBw = ob.bidWallPrice + obBasis;
+      if (Math.abs(rebasedBw - entryPx) / entryPx <= 0.02) bidWallPx = rebasedBw;
+    }
+    if (ob.askWallPrice) {
+      const rebasedAw = ob.askWallPrice + obBasis;
+      if (Math.abs(rebasedAw - entryPx) / entryPx <= 0.02) askWallPx = rebasedAw;
+    }
+  }
+
+  const allBars = candles && candles.length > 0 ? candles : [lastBar];
+  const trValues: number[] = [];
+  for (let i = Math.max(0, allBars.length - 21); i < allBars.length; i++) {
+    const h = Number(allBars[i].high);
+    const l = Number(allBars[i].low);
+    const pc = i > 0 ? Number(allBars[i - 1].close) : Number(allBars[i].open);
+    trValues.push(Math.max(0, h - l, Math.abs(h - pc), Math.abs(l - pc)));
+  }
+  const atr7Slice = trValues.slice(-7);
+  const atr7 = atr7Slice.reduce((a, b) => a + b, 0) / Math.max(1, atr7Slice.length);
+  const atr21 = trValues.reduce((a, b) => a + b, 0) / Math.max(1, trValues.length);
+  const volExpansion = (atr21 > 0 && atr7 > 0) ? Math.min(1.35, Math.max(0.75, atr7 / atr21)) : 1.0;
+  const blendedAtr = 0.65 * atr7 + 0.35 * atr21;
+  const safeAtr = blendedAtr > 0 ? blendedAtr : entryPx * 0.0015;
+
+  const tfScale = tfNorm === "1m" ? 0.85 : (["3m", "5m"].includes(tfNorm) ? 1.0 : (["15m", "30m"].includes(tfNorm) ? 1.2 : 1.45));
+  const minSl = isGold
+    ? Math.max(1.25 * tfScale, safeAtr * 0.9 + obSpread)
+    : (isBtc ? Math.max(entryPx * 0.00065 * tfScale, safeAtr * 0.9 + obSpread) : Math.max(entryPx * 0.00045 * tfScale, safeAtr * 0.9 + obSpread));
+
+  const isTrend = baseEval.regime !== "RANGE";
+  const { slMult: calSlMult, tpRr: rrTarget } = getNodeTpslCal(isGold, tfNorm, isTrend);
+  const maxSl = Math.max(Math.max(1.85, calSlMult * 1.35) * safeAtr, minSl * 1.25);
+
+  const swing8 = allBars.slice(-8);
+  const pool20 = allBars.slice(-20);
+  const swingLow8 = Math.min(...swing8.map((b: any) => Number(b.low))) + basisOffset;
+  const swingHigh8 = Math.max(...swing8.map((b: any) => Number(b.high))) + basisOffset;
+  const poolHigh20 = Math.max(...pool20.map((b: any) => Number(b.high))) + basisOffset;
+  const poolLow20 = Math.min(...pool20.map((b: any) => Number(b.low))) + basisOffset;
+  const atrBufMult = volExpansion > 1.15 ? 0.42 : (volExpansion < 0.85 ? 0.28 : 0.35);
+  const bufferAtr = atrBufMult * safeAtr + obSpread;
+
+  // FVG or extended-bar 0.382 pullback optimal_entry_price
+  let optimalEntryPx = entryPx;
+  const recent6 = allBars.slice(-6);
+  let fvgEntry: number | null = null;
+  for (let i = recent6.length - 1; i >= 2; i--) {
+    if (isBuy && Number(recent6[i].low) > Number(recent6[i - 2].high)) {
+      const midFvg = 0.5 * (Number(recent6[i].low) + Number(recent6[i - 2].high)) + basisOffset;
+      if ((entryPx - midFvg) >= 0.05 * safeAtr && (entryPx - midFvg) <= 1.25 * safeAtr) { fvgEntry = midFvg; break; }
+    } else if (!isBuy && Number(recent6[i].high) < Number(recent6[i - 2].low)) {
+      const midFvg = 0.5 * (Number(recent6[i].high) + Number(recent6[i - 2].low)) + basisOffset;
+      if ((midFvg - entryPx) >= 0.05 * safeAtr && (midFvg - entryPx) <= 1.25 * safeAtr) { fvgEntry = midFvg; break; }
+    }
+  }
+  const lastBodyExt = Math.abs(Number(lastBar.close || entryPx) - Number(lastBar.open || entryPx));
+  if (fvgEntry !== null) {
+    optimalEntryPx = fvgEntry;
+  } else if (lastBodyExt >= 0.85 * safeAtr) {
+    if (isBuy && Number(lastBar.close) > Number(lastBar.open)) {
+      optimalEntryPx = Math.max(swingLow8 + 0.15 * safeAtr, entryPx - 0.382 * lastBodyExt);
+    } else if (!isBuy && Number(lastBar.close) < Number(lastBar.open)) {
+      optimalEntryPx = Math.min(swingHigh8 - 0.15 * safeAtr, entryPx + 0.382 * lastBodyExt);
+    }
+  }
+
+  const roundStep = isGold
+    ? (["15m", "30m", "1h", "4h", "1d"].includes(tfNorm) ? 10.0 : 5.0)
+    : (isBtc ? (["15m", "30m", "1h", "4h", "1d"].includes(tfNorm) ? 500.0 : 100.0) : 0.0);
+
+  let rawSlAnchor = isBuy ? swingLow8 - bufferAtr : swingHigh8 + bufferAtr;
+  if (isBuy && bidWallPx !== null && (entryPx - maxSl) <= bidWallPx && bidWallPx < entryPx) {
+    rawSlAnchor = Math.min(rawSlAnchor, bidWallPx - 0.18 * safeAtr);
+  } else if (!isBuy && askWallPx !== null && entryPx < askWallPx && askWallPx <= (entryPx + maxSl)) {
+    rawSlAnchor = Math.max(rawSlAnchor, askWallPx + 0.18 * safeAtr);
+  }
+  if (roundStep > 0) {
+    if (isBuy) {
+      const h = Math.floor(rawSlAnchor / roundStep) * roundStep;
+      if (rawSlAnchor - h >= 0 && rawSlAnchor - h <= Math.max(0.35 * safeAtr, roundStep * 0.08)) {
+        rawSlAnchor = h - Math.max(0.20 * safeAtr, isGold ? 0.35 : 15.0);
+      }
+    } else {
+      const h = Math.ceil(rawSlAnchor / roundStep) * roundStep;
+      if (h - rawSlAnchor >= 0 && h - rawSlAnchor <= Math.max(0.35 * safeAtr, roundStep * 0.08)) {
+        rawSlAnchor = h + Math.max(0.20 * safeAtr, isGold ? 0.35 : 15.0);
+      }
+    }
+  }
+  const slDistRaw = isBuy ? Math.max(entryPx - rawSlAnchor, safeAtr * calSlMult) : Math.max(rawSlAnchor - entryPx, safeAtr * calSlMult);
+  const slDist = Math.min(maxSl, Math.max(minSl, slDistRaw || minSl));
+
+  const poolDist = isBuy ? (poolHigh20 - entryPx) : (entryPx - poolLow20);
+  const idealTpDist = slDist * rrTarget;
+  let tpDist = poolDist >= slDist * 1.15
+    ? Math.min(slDist * Math.min(2.05, rrTarget + 0.2), Math.max(slDist * 1.15, 0.35 * poolDist + 0.65 * idealTpDist))
+    : idealTpDist;
+  if (isBuy && askWallPx !== null && (entryPx + slDist * 1.08) <= askWallPx && askWallPx < (entryPx + tpDist)) {
+    tpDist = Math.max(slDist * 1.08, (askWallPx - 0.1 * safeAtr) - entryPx);
+  } else if (!isBuy && bidWallPx !== null && (entryPx - tpDist) < bidWallPx && bidWallPx <= (entryPx - slDist * 1.08)) {
+    tpDist = Math.max(slDist * 1.08, entryPx - (bidWallPx + 0.1 * safeAtr));
+  }
+  if (roundStep > 0) {
+    if (isBuy) {
+      const tpPx = entryPx + tpDist;
+      const h = Math.floor(tpPx / roundStep) * roundStep;
+      if (h > entryPx && tpPx - h >= 0 && tpPx - h <= Math.max(0.42 * safeAtr, roundStep * 0.08)) {
+        const frontTp = h - Math.max(0.15 * safeAtr, isGold ? 0.25 : 12.0);
+        if (frontTp >= entryPx + slDist * 1.15) tpDist = frontTp - entryPx;
+      }
+    } else {
+      const tpPx = entryPx - tpDist;
+      const h = Math.ceil(tpPx / roundStep) * roundStep;
+      if (h < entryPx && h - tpPx >= 0 && h - tpPx <= Math.max(0.42 * safeAtr, roundStep * 0.08)) {
+        const frontTp = h + Math.max(0.15 * safeAtr, isGold ? 0.25 : 12.0);
+        if (frontTp <= entryPx - slDist * 1.15) tpDist = entryPx - frontTp;
+      }
+    }
+  }
+  let tp1Dist = Math.max(slDist * 1.0, Math.min(tpDist * 0.62, slDist * 1.15));
+  if (tp1Dist >= tpDist) tp1Dist = tpDist * 0.6;
+
   const dec = entryPx >= 10 ? 2 : 5;
   const epOut = Number(entryPx.toFixed(dec));
+  const optEpOut = Number(optimalEntryPx.toFixed(dec));
   const tpOut = Number((isBuy ? entryPx + tpDist : entryPx - tpDist).toFixed(dec));
+  const tp1Out = Number((isBuy ? entryPx + tp1Dist : entryPx - tp1Dist).toFixed(dec));
+  const beTriggerOut = Number((isBuy ? entryPx + slDist * 0.85 : entryPx - slDist * 0.85).toFixed(dec));
   const slOut = Number((isBuy ? entryPx - slDist : entryPx + slDist).toFixed(dec));
   const col = isBuy ? "GREEN" : "RED";
 
@@ -525,7 +762,10 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
       predicted_color: col,
       candle_type: isBuy ? "BULLISH_EXPANSION" : "BEARISH_EXPANSION",
       target_price: tpOut,
+      tp1_price: tp1Out,
+      tp2_price: tpOut,
       invalidation_price: slOut,
+      breakeven_trigger: beTriggerOut,
       expected_range_atr: Number(safeAtr.toFixed(dec)),
       stability_score: Number(Math.min(95, Math.max(52, conf + 4)).toFixed(1)),
       risk_reward_ratio: Number((tpDist / Math.max(slDist, 1e-8)).toFixed(2)),
@@ -535,9 +775,14 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     predicted_candle_color: col,
     isConfirmed: true,
     entry_price: epOut,
+    optimal_entry_price: optEpOut,
     target_price: tpOut,
+    tp1_price: tp1Out,
+    tp2_price: tpOut,
+    breakeven_trigger: beTriggerOut,
     stop_loss: slOut,
     risk_reward_ratio: Number((tpDist / Math.max(slDist, 1e-8)).toFixed(2)),
+    spread: Number(obSpread.toFixed(Math.max(2, dec))),
     stability_score: Number(Math.min(95, Math.max(52, conf + 4)).toFixed(1)),
     macro_context: macro ? { live: macro.live, eur_ret_15m_pct: macro.eurRetPct } : { live: false }
   };

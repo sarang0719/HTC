@@ -17,6 +17,20 @@ async function fetchUser(): Promise<User | null> {
   return response.json();
 }
 
+async function extractAuthError(res: Response, fallback: string): Promise<string> {
+  const raw = await res.text().catch(() => "");
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.message === "string" && parsed.message.trim()) {
+      return parsed.message;
+    }
+  } catch {
+    // Plain text fallback
+  }
+  return raw;
+}
+
 export function useAuth() {
   const queryClient = useQueryClient();
   const { data: user, isLoading } = useQuery<User | null>({
@@ -33,7 +47,7 @@ export function useAuth() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(credentials)
       });
-      if (!res.ok) throw new Error(await res.text() || "Login failed");
+      if (!res.ok) throw new Error(await extractAuthError(res, "Invalid email or password"));
       return res.json();
     },
     onSuccess: (user) => {
@@ -48,7 +62,7 @@ export function useAuth() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(credentials)
       });
-      if (!res.ok) throw new Error(await res.text() || "Registration failed");
+      if (!res.ok) throw new Error(await extractAuthError(res, "Registration failed"));
       return res.json();
     },
     onSuccess: (user) => {

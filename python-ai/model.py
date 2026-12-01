@@ -203,6 +203,35 @@ def load_model(model_name: str) -> Tuple[Optional[Any], Optional[List[str]], Opt
         print(f"[-] Error loading model {model_name}: {e}")
         return None, None, None
 
+_TPSL_CALIBRATION_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _get_tpsl_calibration(symbol: str, timeframe: str, is_trend: bool) -> Tuple[float, float]:
+    """Loads empirically optimized (sl_mult, tp_rr) from tpsl_calibration.json if available."""
+    global _TPSL_CALIBRATION_CACHE
+    if _TPSL_CALIBRATION_CACHE is None:
+        cal_path = os.path.join(os.path.dirname(__file__), "saved_models", "tpsl_calibration.json")
+        if os.path.exists(cal_path):
+            try:
+                with open(cal_path, "r") as f:
+                    _TPSL_CALIBRATION_CACHE = json.load(f)
+            except Exception:
+                _TPSL_CALIBRATION_CACHE = {}
+        else:
+            _TPSL_CALIBRATION_CACHE = {}
+
+    sym_u = (symbol or "").upper()
+    asset_key = "XAUUSD" if (("XAU" in sym_u) or ("GOLD" in sym_u) or ("PAXG" in sym_u)) else "BTCUSD"
+    tf_raw = (timeframe or "5m").lower()
+    tf_key = tf_raw if tf_raw in ["1m", "5m", "15m", "1h"] else ("1m" if tf_raw == "3m" else ("15m" if tf_raw == "30m" else "1h"))
+    regime_key = "TREND" if is_trend else "RANGE"
+
+    entry = (_TPSL_CALIBRATION_CACHE or {}).get(asset_key, {}).get(tf_key, {}).get(regime_key)
+    if isinstance(entry, dict) and "sl_mult" in entry and "tp_rr" in entry:
+        return float(entry["sl_mult"]), float(entry["tp_rr"])
+    return (1.15, 2.05) if is_trend else (1.20, 1.35)
+
+
 def compute_structural_levels(
     df: Optional[pd.DataFrame],
     signal: str,
@@ -211,16 +240,18 @@ def compute_structural_levels(
     decimals: int = 2,
     live_price: Optional[float] = None,
     symbol: str = "BTCUSDT",
-    close_fallback: float = 0.0
+    close_fallback: float = 0.0,
+    timeframe: str = "5m",
+    orderbook: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Single Authoritative Structural Entry / Stop-Loss / Target Engine (XAUUSD & BTCUSD):
-    - Anchors Entry strictly to live executable price (within 1.5% of closed bar) or bar close.
-    - Places Stop Loss behind recent 8-bar structural swing extreme + 0.35x ATR liquidity sweep buffer,
-      bounded so spread/wick jitter never stops out prematurely.
-    - Adapts Target Price to Market Regime (1.45x-1.65x SL in RANGE for higher fill rate;
-      1.85x-2.25x SL in TREND/BREAKOUT, capped cleanly near 20-bar opposing swing pool).
-    - Strictly enforces BUY: TP > Entry > SL and SELL: TP < Entry < SL.
+    - Blends Fast ATR(7) + Slow ATR(21) via True Range for responsive regime-aware sizing.
+    - Reads empirical MFE/MAE calibration (tpsl_calibration.json) per asset/timeframe/regime.
+    - Adjusts Entry for executable spread when aligned with L2 order book and flags pullback optimal_entry_price
+      when the signal candle is over-extended (>= 0.85x ATR).
+    - Front-runs opposing L2 liquidity walls for higher TP fill rate and shields SL behind supporting walls.
+    - Returns Dual Targets (tp1_price, tp2_price, breakeven_trigger) + backwards-compatible entry/target/SL/RR.
     """
     curr_close = close_fallback
     if df is not None and len(df) > 0 and 'close' in df.columns:
@@ -234,73 +265,236 @@ def compute_structural_levels(
     if entry_px <= 0:
         return {
             "entry_price": 0.0,
+            "optimal_entry_price": 0.0,
             "target_price": 0.0,
+            "tp1_price": 0.0,
+            "tp2_price": 0.0,
+            "breakeven_trigger": 0.0,
             "stop_loss": 0.0,
             "risk_reward_ratio": 1.6,
+            "spread": 0.0,
         }
 
+    # Fast ATR(7) + Slow ATR(21) True Range blend + volatility expansion ratio
     safe_atr = float(atr_val) if (atr_val is not None and np.isfinite(atr_val) and atr_val > 0) else (entry_px * 0.0015)
+    vol_expansion = 1.0
+    if df is not None and len(df) >= 7 and {'high', 'low', 'close'}.issubset(df.columns):
+        high_s = df['high'].astype(float)
+        low_s = df['low'].astype(float)
+        close_s = df['close'].astype(float)
+        prev_c = close_s.shift(1).fillna(close_s.iloc[0])
+        tr = np.maximum(high_s - low_s, np.maximum(np.abs(high_s - prev_c), np.abs(low_s - prev_c)))
+        atr7 = float(tr.tail(7).mean())
+        atr21 = float(tr.tail(21).mean()) if len(tr) >= 21 else safe_atr
+        if atr21 > 0 and atr7 > 0:
+            vol_expansion = float(np.clip(atr7 / atr21, 0.75, 1.35))
+        blended_atr = 0.65 * atr7 + 0.35 * (atr21 if atr21 > 0 else atr7)
+        if np.isfinite(blended_atr) and blended_atr > 0:
+            safe_atr = max(blended_atr, safe_atr * 0.6)
+
+    # Basis offset reconciles proxy futures/token OHLC (e.g. PAXGUSDT) with live Spot price (e.g. XAUUSD)
+    basis_offset = (entry_px - curr_close) if (curr_close > 0 and abs(entry_px - curr_close) / curr_close <= 0.025) else 0.0
+
+    # Spread-aware executable entry adjustment & basis-rebased L2 walls
+    ob_spread = 0.0
+    bid_wall_px: Optional[float] = None
+    ask_wall_px: Optional[float] = None
+    if isinstance(orderbook, dict) and orderbook.get("live"):
+        raw_spread = orderbook.get("spread")
+        if raw_spread is not None and np.isfinite(float(raw_spread)) and 0.0 < float(raw_spread) < entry_px * 0.005:
+            ob_spread = float(raw_spread)
+        ob_mid_raw = orderbook.get("mid_price") or (
+            0.5 * (float(orderbook["best_bid"]) + float(orderbook["best_ask"]))
+            if (orderbook.get("best_bid") is not None and orderbook.get("best_ask") is not None)
+            else None
+        )
+        # Only snap entry_px to L2 bid/ask when quote matches entry scale (don't overwrite distinct Spot live_price)
+        snap_tol = 0.00025 if (live_price is not None and np.isfinite(live_price) and live_price > 0) else 0.0015
+        best_bid = orderbook.get("best_bid")
+        best_ask = orderbook.get("best_ask")
+        if signal == "BUY" and best_ask is not None:
+            ba = float(best_ask)
+            if abs(ba - entry_px) / entry_px <= snap_tol:
+                entry_px = ba
+        elif signal == "SELL" and best_bid is not None:
+            bb = float(best_bid)
+            if abs(bb - entry_px) / entry_px <= snap_tol:
+                entry_px = bb
+        # Rebase L2 liquidity walls into Spot coordinate frame when PAXG vs XAUUSD basis differs slightly
+        ob_basis = (entry_px - float(ob_mid_raw)) if (ob_mid_raw is not None and abs(entry_px - float(ob_mid_raw)) / entry_px <= 0.025) else 0.0
+        bw = orderbook.get("bid_wall_price")
+        aw = orderbook.get("ask_wall_price")
+        if bw is not None:
+            rebased_bw = float(bw) + ob_basis
+            if abs(rebased_bw - entry_px) / entry_px <= 0.02:
+                bid_wall_px = rebased_bw
+        if aw is not None:
+            rebased_aw = float(aw) + ob_basis
+            if abs(rebased_aw - entry_px) / entry_px <= 0.02:
+                ask_wall_px = rebased_aw
+
     sym_u = (symbol or "").upper()
     is_gold = ("XAU" in sym_u) or ("GOLD" in sym_u) or ("PAXG" in sym_u)
     is_btc = "BTC" in sym_u
+    tf_raw = (timeframe or "5m").lower()
+    tf_scale = 0.85 if tf_raw == "1m" else (1.0 if tf_raw in ["3m", "5m"] else (1.20 if tf_raw in ["15m", "30m"] else 1.45))
 
-    # Realistic asset floors so 1m/5m noise & spread do not auto-stop trades
+    # Realistic timeframe-dynamic asset floors so 1m/5m noise & spread do not auto-stop trades
     if is_gold:
-        min_sl = max(0.95 * safe_atr, 1.50)
+        min_sl = max(0.90 * safe_atr + ob_spread, 1.25 * tf_scale)
     elif is_btc:
-        min_sl = max(0.95 * safe_atr, entry_px * 0.0008)
+        min_sl = max(0.90 * safe_atr + ob_spread, entry_px * 0.00065 * tf_scale)
     else:
-        min_sl = max(0.95 * safe_atr, entry_px * 0.0005)
-    max_sl = max(1.85 * safe_atr, min_sl * 1.15)
+        min_sl = max(0.90 * safe_atr + ob_spread, entry_px * 0.00045 * tf_scale)
+
+    is_trend_regime = regime in ["TREND_UP", "TREND_DOWN", "BREAKOUT", "HIGH_VOLATILITY"]
+    cal_sl_mult, cal_tp_rr = _get_tpsl_calibration(symbol, timeframe, is_trend_regime)
+    max_sl = max(max(1.85, cal_sl_mult * 1.35) * safe_atr, min_sl * 1.25)
 
     swing_window = min(8, len(df)) if df is not None else 0
     pool_window = min(20, len(df)) if df is not None else 0
-    swing_low_8 = float(df['low'].tail(swing_window).min()) if (df is not None and swing_window > 0 and 'low' in df.columns) else (entry_px - min_sl)
-    swing_high_8 = float(df['high'].tail(swing_window).max()) if (df is not None and swing_window > 0 and 'high' in df.columns) else (entry_px + min_sl)
-    pool_high_20 = float(df['high'].tail(pool_window).max()) if (df is not None and pool_window > 0 and 'high' in df.columns) else (entry_px + min_sl * 2.0)
-    pool_low_20 = float(df['low'].tail(pool_window).min()) if (df is not None and pool_window > 0 and 'low' in df.columns) else (entry_px - min_sl * 2.0)
+    swing_low_8 = (float(df['low'].tail(swing_window).min()) + basis_offset) if (df is not None and swing_window > 0 and 'low' in df.columns) else (entry_px - min_sl)
+    swing_high_8 = (float(df['high'].tail(swing_window).max()) + basis_offset) if (df is not None and swing_window > 0 and 'high' in df.columns) else (entry_px + min_sl)
+    pool_high_20 = (float(df['high'].tail(pool_window).max()) + basis_offset) if (df is not None and pool_window > 0 and 'high' in df.columns) else (entry_px + min_sl * 2.0)
+    pool_low_20 = (float(df['low'].tail(pool_window).min()) + basis_offset) if (df is not None and pool_window > 0 and 'low' in df.columns) else (entry_px - min_sl * 2.0)
 
-    is_trend_regime = regime in ["TREND_UP", "TREND_DOWN", "BREAKOUT", "HIGH_VOLATILITY"]
-    rr_target = 2.1 if is_trend_regime else 1.5
+    rr_target = cal_tp_rr
+    # Dynamic volatility-weighted sweep buffer
+    atr_buf_mult = 0.42 if vol_expansion > 1.15 else (0.28 if vol_expansion < 0.85 else 0.35)
+    buffer_atr = atr_buf_mult * safe_atr + ob_spread
+
+    # Compute institutional Fair Value Gap (FVG) + candle-extension equilibrium optimal_entry_price
+    optimal_entry_px = entry_px
+    fvg_entry: Optional[float] = None
+    if df is not None and len(df) >= 4 and {'high', 'low'}.issubset(df.columns):
+        hi_tail = df['high'].tail(6).to_numpy(dtype=float) + basis_offset
+        lo_tail = df['low'].tail(6).to_numpy(dtype=float) + basis_offset
+        for idx in range(len(hi_tail) - 1, 1, -1):
+            if signal == "BUY" and lo_tail[idx] > hi_tail[idx - 2]:
+                mid_fvg = 0.5 * (lo_tail[idx] + hi_tail[idx - 2])
+                if 0.05 * safe_atr <= (entry_px - mid_fvg) <= 1.25 * safe_atr:
+                    fvg_entry = mid_fvg
+                    break
+            elif signal == "SELL" and hi_tail[idx] < lo_tail[idx - 2]:
+                mid_fvg = 0.5 * (hi_tail[idx] + lo_tail[idx - 2])
+                if 0.05 * safe_atr <= (mid_fvg - entry_px) <= 1.25 * safe_atr:
+                    fvg_entry = mid_fvg
+                    break
+
+    if fvg_entry is not None:
+        optimal_entry_px = fvg_entry
+    elif df is not None and len(df) > 0 and {'open', 'close'}.issubset(df.columns):
+        last_open = float(df['open'].iloc[-1]) + basis_offset
+        last_close = float(df['close'].iloc[-1]) + basis_offset
+        body_ext = abs(last_close - last_open)
+        if body_ext >= 0.85 * safe_atr:
+            if signal == "BUY" and last_close > last_open:
+                optimal_entry_px = max(swing_low_8 + 0.15 * safe_atr, entry_px - 0.382 * body_ext)
+            elif signal == "SELL" and last_close < last_open:
+                optimal_entry_px = min(swing_high_8 - 0.15 * safe_atr, entry_px + 0.382 * body_ext)
+
+    # Psychological institutional round handles: Gold $5/$10 handles, BTC $100/$500 handles
+    round_step = (10.0 if tf_raw in ["15m", "30m", "1h", "4h", "1d"] else 5.0) if is_gold else ((500.0 if tf_raw in ["15m", "30m", "1h", "4h", "1d"] else 100.0) if is_btc else 0.0)
 
     if signal == "BUY":
-        raw_sl_anchor = swing_low_8 - (0.35 * safe_atr)
-        sl_dist = float(np.clip(entry_px - raw_sl_anchor, min_sl, max_sl))
+        raw_sl_anchor = swing_low_8 - buffer_atr
+        if bid_wall_px is not None and (entry_px - max_sl) <= bid_wall_px < entry_px:
+            # Place stop loss cleanly behind L2 bid liquidity wall
+            raw_sl_anchor = min(raw_sl_anchor, bid_wall_px - 0.18 * safe_atr)
+        # Shield Gold/BTC stop loss just below round-number sweep trap if sitting right above one
+        if round_step > 0:
+            near_handle = np.floor(raw_sl_anchor / round_step) * round_step
+            if 0.0 <= (raw_sl_anchor - near_handle) <= max(0.35 * safe_atr, round_step * 0.08):
+                raw_sl_anchor = near_handle - max(0.20 * safe_atr, 0.35 if is_gold else 15.0)
+        sl_dist = float(np.clip(max(entry_px - raw_sl_anchor, safe_atr * cal_sl_mult), min_sl, max_sl))
         ideal_tp_dist = sl_dist * rr_target
         pool_dist = pool_high_20 - entry_px
-        if pool_dist >= sl_dist * 1.25:
-            tp_dist = float(np.clip(pool_dist, sl_dist * 1.25, sl_dist * 2.4))
+        if pool_dist >= sl_dist * 1.15:
+            blended_tp = 0.35 * pool_dist + 0.65 * ideal_tp_dist
+            tp_dist = float(np.clip(blended_tp, sl_dist * 1.15, sl_dist * min(2.05, rr_target + 0.20)))
         else:
             tp_dist = ideal_tp_dist
+        # Front-run major L2 ask wall if inside TP path
+        if ask_wall_px is not None and (entry_px + sl_dist * 1.08) <= ask_wall_px < (entry_px + tp_dist):
+            tp_dist = max(sl_dist * 1.08, (ask_wall_px - 0.10 * safe_atr) - entry_px)
+        # Front-run institutional round handle resistance just before TP
+        if round_step > 0:
+            tp_px_raw = entry_px + tp_dist
+            tp_handle = np.floor(tp_px_raw / round_step) * round_step
+            if entry_px < tp_handle and 0.0 <= (tp_px_raw - tp_handle) <= max(0.42 * safe_atr, round_step * 0.08):
+                front_tp = tp_handle - max(0.15 * safe_atr, 0.25 if is_gold else 12.0)
+                if front_tp >= entry_px + sl_dist * 1.15:
+                    tp_dist = front_tp - entry_px
+        tp1_dist = max(sl_dist * 1.0, min(tp_dist * 0.62, sl_dist * 1.15))
+        if tp1_dist >= tp_dist:
+            tp1_dist = tp_dist * 0.60
         target_price = round(entry_px + tp_dist, decimals)
+        tp1_price = round(entry_px + tp1_dist, decimals)
+        breakeven_trigger = round(entry_px + sl_dist * 0.85, decimals)
         stop_loss = round(entry_px - sl_dist, decimals)
     elif signal == "SELL":
-        raw_sl_anchor = swing_high_8 + (0.35 * safe_atr)
-        sl_dist = float(np.clip(raw_sl_anchor - entry_px, min_sl, max_sl))
+        raw_sl_anchor = swing_high_8 + buffer_atr
+        if ask_wall_px is not None and entry_px < ask_wall_px <= (entry_px + max_sl):
+            # Place stop loss cleanly above L2 ask liquidity wall
+            raw_sl_anchor = max(raw_sl_anchor, ask_wall_px + 0.18 * safe_atr)
+        # Shield Gold/BTC stop loss just above round-number sweep trap if sitting right below one
+        if round_step > 0:
+            near_handle = np.ceil(raw_sl_anchor / round_step) * round_step
+            if 0.0 <= (near_handle - raw_sl_anchor) <= max(0.35 * safe_atr, round_step * 0.08):
+                raw_sl_anchor = near_handle + max(0.20 * safe_atr, 0.35 if is_gold else 15.0)
+        sl_dist = float(np.clip(max(raw_sl_anchor - entry_px, safe_atr * cal_sl_mult), min_sl, max_sl))
         ideal_tp_dist = sl_dist * rr_target
         pool_dist = entry_px - pool_low_20
-        if pool_dist >= sl_dist * 1.25:
-            tp_dist = float(np.clip(pool_dist, sl_dist * 1.25, sl_dist * 2.4))
+        if pool_dist >= sl_dist * 1.15:
+            blended_tp = 0.35 * pool_dist + 0.65 * ideal_tp_dist
+            tp_dist = float(np.clip(blended_tp, sl_dist * 1.15, sl_dist * min(2.05, rr_target + 0.20)))
         else:
             tp_dist = ideal_tp_dist
+        # Front-run major L2 bid wall if inside SELL TP path
+        if bid_wall_px is not None and (entry_px - tp_dist) < bid_wall_px <= (entry_px - sl_dist * 1.08):
+            tp_dist = max(sl_dist * 1.08, entry_px - (bid_wall_px + 0.10 * safe_atr))
+        # Front-run institutional round handle support just above TP
+        if round_step > 0:
+            tp_px_raw = entry_px - tp_dist
+            tp_handle = np.ceil(tp_px_raw / round_step) * round_step
+            if tp_handle < entry_px and 0.0 <= (tp_handle - tp_px_raw) <= max(0.42 * safe_atr, round_step * 0.08):
+                front_tp = tp_handle + max(0.15 * safe_atr, 0.25 if is_gold else 12.0)
+                if front_tp <= entry_px - sl_dist * 1.15:
+                    tp_dist = entry_px - front_tp
+        tp1_dist = max(sl_dist * 1.0, min(tp_dist * 0.62, sl_dist * 1.15))
+        if tp1_dist >= tp_dist:
+            tp1_dist = tp_dist * 0.60
         target_price = round(entry_px - tp_dist, decimals)
+        tp1_price = round(entry_px - tp1_dist, decimals)
+        breakeven_trigger = round(entry_px - sl_dist * 0.85, decimals)
         stop_loss = round(entry_px + sl_dist, decimals)
     else:
         sl_dist = min_sl
         tp_dist = min_sl * 1.5
         target_price = round(entry_px, decimals)
+        tp1_price = round(entry_px, decimals)
+        breakeven_trigger = round(entry_px, decimals)
         stop_loss = round(entry_px, decimals)
 
     entry_rounded = round(entry_px, decimals)
+    opt_entry_rounded = round(optimal_entry_px, decimals)
     # Final mathematical sign invariant check
     if signal == "BUY":
         if target_price <= entry_rounded:
-            target_price = round(entry_px + max(sl_dist * 1.5, min_sl * 1.5), decimals)
+            target_price = round(entry_px + max(sl_dist * 1.35, min_sl * 1.35), decimals)
+        if tp1_price <= entry_rounded or tp1_price >= target_price:
+            tp1_price = round(entry_px + (target_price - entry_px) * 0.55, decimals)
+        if breakeven_trigger <= entry_rounded:
+            breakeven_trigger = round(entry_px + max(sl_dist * 0.75, min_sl * 0.5), decimals)
         if stop_loss >= entry_rounded:
             stop_loss = round(entry_px - min_sl, decimals)
     elif signal == "SELL":
         if target_price >= entry_rounded:
-            target_price = round(entry_px - max(sl_dist * 1.5, min_sl * 1.5), decimals)
+            target_price = round(entry_px - max(sl_dist * 1.35, min_sl * 1.35), decimals)
+        if tp1_price >= entry_rounded or tp1_price <= target_price:
+            tp1_price = round(entry_px - (entry_px - target_price) * 0.55, decimals)
+        if breakeven_trigger >= entry_rounded:
+            breakeven_trigger = round(entry_px - max(sl_dist * 0.75, min_sl * 0.5), decimals)
         if stop_loss <= entry_rounded:
             stop_loss = round(entry_px + min_sl, decimals)
 
@@ -310,9 +504,14 @@ def compute_structural_levels(
 
     return {
         "entry_price": entry_rounded,
+        "optimal_entry_price": opt_entry_rounded,
         "target_price": target_price,
+        "tp1_price": tp1_price,
+        "tp2_price": target_price,
+        "breakeven_trigger": breakeven_trigger,
         "stop_loss": stop_loss,
         "risk_reward_ratio": rr_actual,
+        "spread": round(ob_spread, max(2, decimals)),
     }
 
 def predict(

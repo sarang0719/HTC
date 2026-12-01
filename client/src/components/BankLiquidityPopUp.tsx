@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/dialog";
 import { ShieldAlert, TrendingUp, TrendingDown, Landmark, Zap, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { cn, formatPointsAndPips } from "@/lib/utils";
 
 export interface BankLiquiditySweepData {
   symbol: string;
@@ -110,34 +110,12 @@ export function BankLiquidityPopUp({ open, onOpenChange, data, livePrice, onExec
   const entryPrice = (liveEntryPrice && !isNaN(liveEntryPrice)) ? liveEntryPrice : (initialEntryPrice || 0);
   const isBuy = direction === "BUY";
   const symUpper = (symbol || "BTCUSD").toUpperCase();
-  const isForex = symUpper.includes("EUR") || symUpper.includes("GBP") || (symUpper.includes("USD") && !symUpper.includes("XAU") && !symUpper.includes("BTC") && !symUpper.includes("ETH") && symUpper.length === 6);
-  const isGold = symUpper.includes("XAU");
 
   // Dynamic calculation based on live updated entry price
   const slDiff = Math.abs(entryPrice - (initialStopLoss || entryPrice));
   const tpDiff = Math.abs((initialTakeProfit || entryPrice) - entryPrice);
-
-  let ptsStr = "";
-  let pipsStr = "";
-  let tpPtsStr = "";
-  let tpPipsStr = "";
-
-  if (isForex) {
-    ptsStr = `${(slDiff * 100000).toFixed(0)} pts`;
-    pipsStr = `${(slDiff * 10000).toFixed(1)} pips`;
-    tpPtsStr = `${(tpDiff * 100000).toFixed(0)} pts`;
-    tpPipsStr = `${(tpDiff * 10000).toFixed(1)} pips`;
-  } else if (isGold) {
-    ptsStr = `$${slDiff.toFixed(2)} pts`;
-    pipsStr = `${(slDiff * 10).toFixed(1)} pips`;
-    tpPtsStr = `$${tpDiff.toFixed(2)} pts`;
-    tpPipsStr = `${(tpDiff * 10).toFixed(1)} pips`;
-  } else {
-    ptsStr = `${slDiff > 100 ? slDiff.toFixed(0) : slDiff.toFixed(2)} pts`;
-    pipsStr = `${(slDiff * 10).toFixed(0)} pips`;
-    tpPtsStr = `${tpDiff > 100 ? tpDiff.toFixed(0) : tpDiff.toFixed(2)} pts`;
-    tpPipsStr = `${(tpDiff * 10).toFixed(0)} pips`;
-  }
+  const { ptsStr, pipsStr } = formatPointsAndPips(symUpper, slDiff);
+  const { ptsStr: tpPtsStr, pipsStr: tpPipsStr } = formatPointsAndPips(symUpper, tpDiff);
 
   const sweepType = sweptLo
     ? "Sell-Stop Liquidity Sweep (Low)"
