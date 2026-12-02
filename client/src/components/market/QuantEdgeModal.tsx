@@ -282,7 +282,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
         <div
           className={cn(
             "p-2.5 rounded-xl border flex flex-col gap-1.5 font-mono transition-all shadow-md",
-            isVolShock
+            isVolShock || isNoTrade
               ? "bg-amber-500/20 border-amber-500/50 text-amber-300"
               : isBuy
               ? "bg-emerald-500/25 border-emerald-500/50 text-emerald-300 shadow-[0_0_15px_rgba(52,211,153,0.2)]"
@@ -294,7 +294,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               <span
                 className={cn(
                   "w-2.5 h-2.5 rounded-full",
-                  isVolShock
+                  isVolShock || isNoTrade
                     ? "bg-amber-400 animate-ping"
                     : isBuy
                     ? "bg-emerald-400 animate-ping"
@@ -308,16 +308,14 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
             <span className="text-[11px] font-black uppercase tracking-tight">
               {isVolShock
                 ? `🔴 DO NOT TRADE (VOLATILITY SPIKE ACTIVE)`
-                : isBuy
-                ? isNoTrade
-                  ? `🟢 CALL / BUY LEAN (${prediction?.marketRegime || "TREND"} · ACCUMULATION)`
-                  : aiConfluenceState.mtfConfluence?.alignedCount >= 3 && aiConfluenceState.mtfConfluence?.direction === "BUY"
-                  ? "🟢 CALL / BUY NOW (DUAL-ENGINE 100% PERFECT CONFLUENCE)"
-                  : "🟢 CALL / BUY SIGNAL (ACTIVE MOMENTUM)"
                 : isNoTrade
-                ? `🔻 PUT / SELL LEAN (${prediction?.marketRegime || "TREND"} · DISTRIBUTION)`
-                : aiConfluenceState.mtfConfluence?.alignedCount >= 3 && aiConfluenceState.mtfConfluence?.direction === "SELL"
-                ? "🔻 PUT / SELL NOW (DUAL-ENGINE 100% PERFECT CONFLUENCE)"
+                ? `⏸ WAIT / LOW-EDGE CHOP (${currentTfDir} LEAN)`
+                : isBuy
+                ? has3PointConfirmation
+                  ? "🟢 CALL / BUY NOW (DUAL-ENGINE HIGH CONFLUENCE)"
+                  : "🟢 CALL / BUY SIGNAL (ACTIVE MOMENTUM)"
+                : has3PointConfirmation
+                ? "🔻 PUT / SELL NOW (DUAL-ENGINE HIGH CONFLUENCE)"
                 : "🔻 PUT / SELL SIGNAL (ACTIVE MOMENTUM)"}
             </span>
           </div>
@@ -344,8 +342,8 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
 
         {/* Institutional Sniper Confluence & Profit Sizing Gate */}
         {(() => {
-          const isSniper = conf >= 75 && mtfForeCastCount >= 3 && !isVolShock;
-          const isModerate = conf >= 68 && mtfForeCastCount >= 2 && !isVolShock;
+          const isSniper = !isNoTrade && conf >= 68 && mtfForeCastCount >= 3 && !isVolShock;
+          const isModerate = !isNoTrade && conf >= 60 && mtfForeCastCount >= 2 && !isVolShock;
           return (
             <div
               className={cn(

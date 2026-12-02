@@ -2,50 +2,50 @@
   "XAUUSD": {
     "1m": {
       "RANGE": {
-        "sl_mult": 1.55,
-        "tp_rr": 1.2,
-        "win_rate": 51.5,
-        "expectancy_r": 0.114,
-        "trades": 237
-      },
-      "TREND": {
-        "sl_mult": 1.15,
-        "tp_rr": 1.4,
-        "win_rate": 44.8,
-        "expectancy_r": 0.056,
-        "trades": 422
-      }
-    },
-    "5m": {
-      "RANGE": {
-        "sl_mult": 1.15,
-        "tp_rr": 1.2,
-        "win_rate": 52.2,
-        "expectancy_r": 0.133,
-        "trades": 224
+        "sl_mult": 0.95,
+        "tp_rr": 1.6,
+        "win_rate": 41.0,
+        "expectancy_r": 0.045,
+        "trades": 273
       },
       "TREND": {
         "sl_mult": 1.35,
         "tp_rr": 1.4,
-        "win_rate": 41.9,
-        "expectancy_r": -0.005,
-        "trades": 291
+        "win_rate": 42.2,
+        "expectancy_r": -0.004,
+        "trades": 535
+      }
+    },
+    "5m": {
+      "RANGE": {
+        "sl_mult": 1.55,
+        "tp_rr": 1.4,
+        "win_rate": 44.3,
+        "expectancy_r": 0.053,
+        "trades": 282
+      },
+      "TREND": {
+        "sl_mult": 1.35,
+        "tp_rr": 1.4,
+        "win_rate": 39.6,
+        "expectancy_r": -0.059,
+        "trades": 535
       }
     },
     "15m": {
       "RANGE": {
-        "sl_mult": 1.15,
+        "sl_mult": 1.35,
         "tp_rr": 2.1,
-        "win_rate": 42.9,
-        "expectancy_r": 0.317,
-        "trades": 105
+        "win_rate": 38.7,
+        "expectancy_r": 0.191,
+        "trades": 150
       },
       "TREND": {
-        "sl_mult": 1.15,
+        "sl_mult": 0.95,
         "tp_rr": 1.4,
-        "win_rate": 38.6,
-        "expectancy_r": -0.081,
-        "trades": 220
+        "win_rate": 41.2,
+        "expectancy_r": -0.02,
+        "trades": 393
       }
     },
     "1h": {
@@ -59,59 +59,59 @@
       "TREND": {
         "sl_mult": 1.15,
         "tp_rr": 1.4,
-        "win_rate": 35.9,
-        "expectancy_r": -0.142,
-        "trades": 217
+        "win_rate": 36.2,
+        "expectancy_r": -0.137,
+        "trades": 213
       }
     }
   },
   "BTCUSD": {
     "1m": {
       "RANGE": {
-        "sl_mult": 0.95,
+        "sl_mult": 1.35,
         "tp_rr": 1.2,
-        "win_rate": 53.9,
-        "expectancy_r": 0.173,
-        "trades": 154
+        "win_rate": 50.4,
+        "expectancy_r": 0.097,
+        "trades": 353
       },
       "TREND": {
         "sl_mult": 0.95,
         "tp_rr": 1.4,
-        "win_rate": 39.0,
-        "expectancy_r": -0.071,
-        "trades": 356
+        "win_rate": 40.5,
+        "expectancy_r": -0.039,
+        "trades": 618
       }
     },
     "5m": {
       "RANGE": {
-        "sl_mult": 1.35,
+        "sl_mult": 0.95,
         "tp_rr": 1.2,
-        "win_rate": 50.9,
-        "expectancy_r": 0.114,
-        "trades": 173
+        "win_rate": 47.4,
+        "expectancy_r": 0.037,
+        "trades": 420
       },
       "TREND": {
         "sl_mult": 1.15,
         "tp_rr": 1.4,
-        "win_rate": 44.5,
-        "expectancy_r": 0.063,
-        "trades": 371
+        "win_rate": 41.6,
+        "expectancy_r": -0.006,
+        "trades": 613
       }
     },
     "15m": {
       "RANGE": {
-        "sl_mult": 0.95,
-        "tp_rr": 1.85,
-        "win_rate": 38.8,
-        "expectancy_r": 0.103,
-        "trades": 103
+        "sl_mult": 1.55,
+        "tp_rr": 1.2,
+        "win_rate": 45.3,
+        "expectancy_r": -0.006,
+        "trades": 225
       },
       "TREND": {
-        "sl_mult": 0.95,
-        "tp_rr": 2.0,
-        "win_rate": 43.2,
-        "expectancy_r": 0.294,
-        "trades": 74
+        "sl_mult": 1.15,
+        "tp_rr": 1.4,
+        "win_rate": 40.8,
+        "expectancy_r": -0.023,
+        "trades": 174
       }
     },
     "1h": {
@@ -125,8 +125,8 @@
       "TREND": {
         "sl_mult": 1.55,
         "tp_rr": 1.4,
-        "win_rate": 47.4,
-        "expectancy_r": 0.137,
+        "win_rate": 48.7,
+        "expectancy_r": 0.168,
         "trades": 156
       }
     }

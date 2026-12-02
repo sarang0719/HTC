@@ -479,22 +479,29 @@ export default function MarketDetail() {
     // Current timeframe direction: derived strictly from the active timeframe's dedicated AI model
     const currentTfDir: "BUY" | "SELL" = displayedTfSigs[tfKey] || (prediction?.direction as "BUY" | "SELL") || "SELL";
 
-    const mtfDir = mtfConfluence.direction || currentTfDir;
+    const mtfBuyCount = mtfTfs.filter(tf => displayedTfSigs[tf] === "BUY").length;
+    const mtfSellCount = 4 - mtfBuyCount;
+    const mtfForeCastDir: "BUY" | "SELL" = mtfBuyCount > mtfSellCount ? "BUY" : (mtfSellCount > mtfBuyCount ? "SELL" : currentTfDir);
+    const mtfForeCastCount = Math.max(mtfBuyCount, mtfSellCount);
+    const mtfBadgeColor = mtfForeCastCount === 4 ? (mtfForeCastDir === "BUY" ? "emerald" : "rose") : "amber";
+    const mtfDir = mtfConfluence.direction || mtfForeCastDir;
 
-    const isTargetTfOpposed = false;
-    const has3PointConfirmation = true;
-    const dualEngineAgreed = true;
-    const isMtfConflict = false;
-    const isUltraAplus = true;
     const isPredTfMatch = Boolean(prediction);
+    const isVolShock = Boolean(prediction?.isHighVolatility || hasHighImpactNews);
+    const isNoTrade = isPredTfMatch && ((prediction as any)?.canonicalSignal === "NO TRADE" || prediction?.action === "MONITORING");
+
+    const isMtfConflict = mtfForeCastCount <= 2;
+    const isTargetTfOpposed = mtfForeCastCount >= 3 && mtfForeCastDir !== currentTfDir;
+    const has3PointConfirmation = !isVolShock && !isNoTrade && mtfForeCastCount >= 3 && mtfForeCastDir === currentTfDir;
+    const dualEngineAgreed = !isNoTrade && !isTargetTfOpposed;
+    const isUltraAplus = has3PointConfirmation && mtfForeCastCount === 4;
 
     // Unified Signal & Direction Determination for the active timeframe
-    const isVolShock = Boolean(prediction?.isHighVolatility || hasHighImpactNews);
-    const unifiedSignal: "BUY" | "SELL" | "MONITORING" = isVolShock ? "MONITORING" : currentTfDir;
+    const unifiedSignal: "BUY" | "SELL" | "MONITORING" = (isVolShock || isNoTrade) ? "MONITORING" : currentTfDir;
 
-    const isBuy  = !isVolShock && currentTfDir === "BUY";
-    const isSell = !isVolShock && currentTfDir === "SELL";
-    const isMonitoring = isVolShock;
+    const isBuy  = !isVolShock && !isNoTrade && currentTfDir === "BUY";
+    const isSell = !isVolShock && !isNoTrade && currentTfDir === "SELL";
+    const isMonitoring = isVolShock || isNoTrade;
 
     const conf = (isPredTfMatch && prediction?.probability && prediction.probability > 0) 
       ? Number(prediction.probability.toFixed(1)) 
@@ -503,14 +510,6 @@ export default function MarketDetail() {
       ? (prediction as any).confluenceScore 
       : Math.round(conf / 100 * 23);
     const msg    = (isPredTfMatch && prediction?.message ? prediction.message : `QUANTEDGE · High conviction ${unifiedSignal} setup on ${timeframe.toUpperCase()} timeframe.`);
-
-    const mtfBuyCount = mtfTfs.filter(tf => displayedTfSigs[tf] === "BUY").length;
-    const mtfSellCount = 4 - mtfBuyCount;
-    const mtfForeCastDir: "BUY" | "SELL" = mtfBuyCount > mtfSellCount ? "BUY" : (mtfSellCount > mtfBuyCount ? "SELL" : currentTfDir);
-    const mtfForeCastCount = Math.max(mtfBuyCount, mtfSellCount);
-    const mtfBadgeColor = mtfForeCastCount === 4 ? (mtfForeCastDir === "BUY" ? "emerald" : "rose") : "amber";
-
-    const isNoTrade = isPredTfMatch && ((prediction as any)?.canonicalSignal === "NO TRADE" || prediction?.action === "MONITORING");
 
     return {
       currentTfDir,
@@ -540,6 +539,8 @@ export default function MarketDetail() {
     timeframe,
     mtfConfluence,
     prediction?.timeframe,
+    (prediction as any)?.canonicalSignal,
+    prediction?.action,
     (prediction as any)?.constant_direction,
     prediction?.direction,
     prediction?.isHighVolatility,
@@ -677,7 +678,7 @@ export default function MarketDetail() {
     if (displayPrice > 0 && epVal > 0 && Math.abs(epVal - displayPrice) / displayPrice > 0.02) {
       epVal = displayPrice;
     }
-    const isBuy = aiConfluenceState.isBuy;
+    const isBuy = aiConfluenceState.currentTfDir === "BUY";
     let tpVal = prediction?.targetPrice ?? (isBuy ? epVal + tpDistVal : epVal - tpDistVal);
     let slVal = prediction?.stopLossPrice ?? (isBuy ? epVal - slDistVal : epVal + slDistVal);
     const tpInvalid =

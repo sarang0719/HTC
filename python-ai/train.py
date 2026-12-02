@@ -131,8 +131,8 @@ def run_training(
     print(f"[*] Fetched {len(df)} real market candles. Generating ATR-normalized features & regimes...")
     df_feat = generate_features(df, drop_warmup=True)
     noise_floor = 0.10 if (is_gold and timeframe in ["1m", "3m", "5m"]) else 0.0
-    use_barrier_1m = (timeframe == "1m") and (symbol.upper() in ["PAXGUSDT", "XAUUSD", "BTCUSDT", "BTCUSD"])
-    df_prepared = prepare_target(df_feat, k_factor=k_factor, noise_floor_atr=noise_floor, triple_barrier_1m=use_barrier_1m)
+    use_barrier_scalp = (timeframe in ["1m", "3m", "5m", "15m"]) and (symbol.upper() in ["PAXGUSDT", "XAUUSD", "BTCUSDT", "BTCUSD"])
+    df_prepared = prepare_target(df_feat, k_factor=k_factor, noise_floor_atr=noise_floor, triple_barrier_1m=use_barrier_scalp)
 
     class_dist = df_prepared['target'].value_counts().to_dict()
     print(f"[*] Target distribution (1=BUY/GREEN, 2=SELL/RED): {class_dist}")

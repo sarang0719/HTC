@@ -405,10 +405,10 @@ def get_dedicated_timeframe_prediction(
     ttl_map = {"1m": 10.0, "5m": 25.0, "15m": 50.0, "1h": 100.0}
     ttl = ttl_map.get(clean_tf, 25.0)
 
-    # Use direct candles if provided for THIS exact timeframe
-    df = direct_candles if (direct_candles is not None and len(direct_candles) >= 10) else None
+    # Require at least 60 candles for direct inference (so short 15m/1h synthetic aggregations never truncate EMA200/ATR warmup)
+    df = direct_candles if (direct_candles is not None and len(direct_candles) >= 60) else None
 
-    # If no direct candles, check in-memory cache
+    # If no full-history direct candles, check cache or fetch 220 real bars for this timeframe
     if df is None:
         cached = ISOLATED_TF_PRED_CACHE.get(cache_key)
         if cached is not None and (now - cached["ts"]) < ttl:
@@ -417,26 +417,25 @@ def get_dedicated_timeframe_prediction(
         # Live exchange data fetch first (within TTL cache) to never predict on stale disk CSVs
         try:
             from dataset import load_cached_data, fetch_historical_data
-            fetched_df = fetch_historical_data(raw_sym, clean_tf, limit=120, use_cache=False)
-            if fetched_df is not None and len(fetched_df) >= 15:
-                df = fetched_df.tail(120).reset_index(drop=True)
+            fetched_df = fetch_historical_data(raw_sym, clean_tf, limit=220, use_cache=False)
+            if fetched_df is not None and len(fetched_df) >= 30:
+                df = fetched_df.tail(220).reset_index(drop=True)
             else:
                 disk_df = load_cached_data(raw_sym, clean_tf)
-                if disk_df is not None and len(disk_df) >= 15:
-                    df = disk_df.tail(120).reset_index(drop=True)
+                if disk_df is not None and len(disk_df) >= 30:
+                    df = disk_df.tail(220).reset_index(drop=True)
         except Exception:
             pass
 
-    if df is None or len(df) < 10:
+    if df is None or len(df) < 15:
         cached = ISOLATED_TF_PRED_CACHE.get(cache_key)
         if cached is not None:
             return cached
-        # Independent per timeframe: never corrupt this timeframe with signal from another timeframe!
         fallback_dir = "BUY"
         if df is not None and len(df) > 0:
             fallback_dir = "BUY" if df['close'].iloc[-1] >= df['open'].iloc[-1] else "SELL"
         fallback_color = "GREEN" if fallback_dir == "BUY" else "RED"
-        return {"signal": fallback_dir, "predicted_color": fallback_color, "confidence": 75.0, "regime": "RANGE"}
+        return {"signal": fallback_dir, "predicted_color": fallback_color, "confidence": 50.0, "regime": "RANGE", "engine": "OfflineNeutral"}
 
     try:
         if norm_sym == "XAUUSD" or raw_sym == "PAXGUSDT":
@@ -469,59 +468,68 @@ def get_dedicated_timeframe_prediction(
         buy_votes = 0.0
         sell_votes = 0.0
 
+        # Asset-Adaptive Strategy Weights:
+        # Gold (XAUUSD/PAXG): favor mean-reversion/sweep + DXY inverse; BTC: favor OBI + CVD momentum
+        is_gold_sym = (norm_sym == "XAUUSD" or raw_sym == "PAXGUSDT")
+        pure_w = 1.15 if is_gold_sym else 0.90
+        tree_w = 2.35
+        deep_w = 0.70
+
         # Engine 1: Regime-Adaptive Pure Candle Price Action (Mean-Reversion / Momentum switching)
         pure_prob = pure_conf / 100.0
         if pure_dir == "BUY":
-            buy_votes += 1.0 * pure_prob
-            sell_votes += 1.0 * (1.0 - pure_prob)
+            buy_votes += pure_w * pure_prob
+            sell_votes += pure_w * (1.0 - pure_prob)
         else:
-            sell_votes += 1.0 * pure_prob
-            buy_votes += 1.0 * (1.0 - pure_prob)
+            sell_votes += pure_w * pure_prob
+            buy_votes += pure_w * (1.0 - pure_prob)
 
-        # Engine 2: Next-Candle Trained Calibrated Tree Ensemble (Highest Weight)
+        # Engine 2: Next-Candle / Triple-Barrier Calibrated Tree Ensemble (Highest Weight)
         if tree_pred is not None:
             dir_conv = tree_pred.get("directional_conviction", {})
             t_buy_pct = float(dir_conv.get("buy", 50.0)) / 100.0
             t_sell_pct = float(dir_conv.get("sell", 50.0)) / 100.0
-            buy_votes += 2.2 * t_buy_pct
-            sell_votes += 2.2 * t_sell_pct
+            buy_votes += tree_w * t_buy_pct
+            sell_votes += tree_w * t_sell_pct
 
         # Engine 3: Deep Sequential BiLSTM (only counted if conviction is real, delta >= 0.04)
         if deep_pred is not None:
             p_b = float(deep_pred.get("probabilities", {}).get("buy", 0.5))
             p_s = float(deep_pred.get("probabilities", {}).get("sell", 0.5))
             if abs(p_b - p_s) >= 0.04:
-                buy_votes += 0.6 * p_b
-                sell_votes += 0.6 * p_s
+                buy_votes += deep_w * p_b
+                sell_votes += deep_w * p_s
 
-        # Engine 4: Real-Time L2 Order Book Depth Imbalance + Taker CVD (Microstructure Edge)
+        # Engine 4: Real-Time L2 Order Book Depth Imbalance + Taker CVD (weighted higher for BTC momentum)
         ob_dir: Optional[str] = None
         taker_dir: Optional[str] = None
+        ob_w = 0.30 if is_gold_sym else 0.55
+        taker_w = 0.20 if is_gold_sym else 0.40
         if clean_tf in ["1m", "3m", "5m"]:
             ob = fetch_orderbook_imbalance(raw_sym)
             if ob.get("live"):
                 imb = float(ob.get("imbalance", 0.0))
                 if abs(imb) >= 0.08:
                     ob_dir = "BUY" if imb > 0 else "SELL"
-                    buy_votes += 0.45 * max(0.0, 0.5 + 0.5 * imb)
-                    sell_votes += 0.45 * max(0.0, 0.5 - 0.5 * imb)
+                    buy_votes += ob_w * max(0.0, 0.5 + 0.5 * imb)
+                    sell_votes += ob_w * max(0.0, 0.5 - 0.5 * imb)
 
             if 'Taker_Net_Delta' in df_feat.columns and len(df_feat) > 0:
                 t_delta = float(df_feat['Taker_Net_Delta'].iloc[-1])
                 if abs(t_delta) >= 0.15:
                     taker_dir = "BUY" if t_delta > 0 else "SELL"
-                    buy_votes += 0.30 * max(0.0, 0.5 + 0.5 * t_delta)
-                    sell_votes += 0.30 * max(0.0, 0.5 - 0.5 * t_delta)
+                    buy_votes += taker_w * max(0.0, 0.5 + 0.5 * t_delta)
+                    sell_votes += taker_w * max(0.0, 0.5 - 0.5 * t_delta)
 
-        # Engine 5: Gold Intermarket DXY-Inverse Flow (EURUSDT lead-lag)
+        # Engine 5: Gold Intermarket DXY-Inverse Flow (EURUSDT lead-lag, boosted for Gold)
         macro_dir: Optional[str] = None
-        if (norm_sym == "XAUUSD" or raw_sym == "PAXGUSDT") and 'EUR_Ret_3' in df_feat.columns and len(df_feat) > 0:
+        if is_gold_sym and 'EUR_Ret_3' in df_feat.columns and len(df_feat) > 0:
             eur_r3 = float(df_feat['EUR_Ret_3'].iloc[-1])
             if abs(eur_r3) >= 0.0003:
                 macro_dir = "BUY" if eur_r3 > 0 else "SELL"
                 eur_bull = min(1.0, max(0.0, 0.5 + eur_r3 * 250.0))
-                buy_votes += 0.35 * eur_bull
-                sell_votes += 0.35 * (1.0 - eur_bull)
+                buy_votes += 0.50 * eur_bull
+                sell_votes += 0.50 * (1.0 - eur_bull)
 
         sig = "BUY" if buy_votes >= sell_votes else "SELL"
         color = "GREEN" if sig == "BUY" else "RED"
@@ -1021,29 +1029,40 @@ async def get_prediction(req: PredictionRequest):
         active_conf=conf_val
     )
 
-    # Authoritative active signal alignment: synchronize root signal with this timeframe's MTF verdict
+    # Authoritative active signal alignment: synchronize directional lean with this timeframe's MTF consensus
     active_tf_norm = tf_clean if tf_clean in ["1m", "5m", "15m", "1h"] else ("1h" if tf_clean in ["60m", "4h"] else "15m")
+    raw_model_sig = str(pred_res.get("signal", "NO TRADE"))
     if active_tf_norm in mtf_dict:
-        signal = mtf_dict[active_tf_norm]
-        constant_dir = signal
-        trend_bias = "BULLISH" if signal == "BUY" else "BEARISH"
+        constant_dir = mtf_dict[active_tf_norm]
+        trend_bias = "BULLISH" if constant_dir == "BUY" else "BEARISH"
         conf_val = float(mtf_details.get(active_tf_norm, {}).get("confidence", conf_val))
+    else:
+        constant_dir = constant_dir if constant_dir in ("BUY", "SELL") else ("BUY" if trend_bias == "BULLISH" else "SELL")
+
+    aligned_count = sum(1 for tf_s in ["1m", "5m", "15m", "1h"] if mtf_dict.get(tf_s) == constant_dir)
+    mtf_alignment_str = f"{aligned_count}/4"
+
+    eff_ratio_val = float(latest_row['Efficiency_Ratio_10'].values[0]) if 'Efficiency_Ratio_10' in latest_row.columns else 0.35
+    vol_surge_val = float(latest_row['Vol_Surge'].values[0]) if 'Vol_Surge' in latest_row.columns else 1.0
+    is_low_eff_chop = (eff_ratio_val < 0.22) and (vol_surge_val < 0.70)
+    is_weak_edge = conf_val < 58.0
+
+    # Honest Stage-2 Scalp Meta-Gate: block noisy chop/split signals instead of inflating confidence
+    if is_volatility_shock or is_low_eff_chop or is_weak_edge or (aligned_count <= 2 and conf_val < 64.0) or (raw_model_sig == "NO TRADE" and aligned_count < 4):
+        signal = "NO TRADE"
+        conf_val = round(float(min(62.0, max(50.0, conf_val - (3.0 if is_low_eff_chop else 0.0)))), 1)
+    else:
+        signal = constant_dir
+        if aligned_count >= 4:
+            conf_val = round(float(min(89.5, conf_val + 5.5)), 1)
+        elif aligned_count == 3:
+            conf_val = round(float(min(85.0, conf_val + 3.0)), 1)
 
     state_key = f"{canonical_sym}_{tf_clean}"
     DIRECTIONAL_STATE_REGISTRY[state_key] = {
         "last_signal": signal,
         "constant_direction": constant_dir
     }
-
-    aligned_count = sum(1 for tf_s in ["1m", "5m", "15m", "1h"] if mtf_dict.get(tf_s) == signal)
-    mtf_alignment_str = f"{aligned_count}/4"
-    # Adjust conviction honestly when higher timeframes confirm or conflict
-    if aligned_count >= 4:
-        conf_val = round(float(min(91.5, conf_val + 8.5)), 1)
-    elif aligned_count == 3:
-        conf_val = round(float(min(88.0, conf_val + 5.0)), 1)
-    elif aligned_count <= 1:
-        conf_val = round(float(max(51.0, conf_val - 4.0)), 1)
     current_tenure = 1
 
     # Ensure upcoming_candle predicted_color and structural liquidity-aware targets align with constant_dir
@@ -1089,7 +1108,7 @@ async def get_prediction(req: PredictionRequest):
     pred_res["signal"] = signal
     pred_res["constant_direction"] = constant_dir
     pred_res["confidence"] = conf_val
-    signal_quality_val: str = "HIGH" if conf_val >= 62.0 else ("MODERATE" if conf_val >= 56.5 else "NEUTRAL")
+    signal_quality_val: str = "LOW_EDGE_WAIT" if signal == "NO TRADE" else ("HIGH" if conf_val >= 65.0 else ("MODERATE" if conf_val >= 58.0 else "NEUTRAL"))
     
     # Recalculate confidence bucket from final aligned confidence
     if conf_val >= 85.0:
