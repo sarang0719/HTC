@@ -36,9 +36,10 @@ def train_model(
     """
     Train an institutional 3-class calibrated ensemble model (Rule 5, 6, 13, 15):
     - Target Classes: 0 (NO_TRADE), 1 (BUY), 2 (SELL)
-    - Walk-forward temporal train/test split (75/25)
-    - Soft-voting ensemble of HistGradientBoosting, ExtraTrees, and RandomForest
-    - Calibrated probabilities via Platt scaling
+    - Walk-forward temporal split: train 60% / validation 15% / untouched test 25%
+      (conviction threshold is chosen on VALIDATION only, then reported on TEST —
+      previously it was chosen on the test set itself, which inflated profit_accuracy)
+    - Soft-voting ensemble of HistGradientBoosting and ExtraTrees
     - Saves model checkpoint with compression and metadata JSON
     """
     excluded = [
@@ -56,11 +57,12 @@ def train_model(
     y = df[target_col].astype(int)
     sample_weight = df['sample_weight'].to_numpy(dtype=float) if 'sample_weight' in df.columns else None
 
-    # Temporal walk-forward split (75% train, 25% unseen out-of-sample)
+    # Temporal walk-forward split: train | validation (threshold tuning) | untouched test
     split_idx = int(len(X) * 0.75)
-    X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
-    y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
-    w_train = sample_weight[:split_idx] if sample_weight is not None else None
+    val_idx = int(len(X) * 0.60)
+    X_train, X_val, X_test = X.iloc[:val_idx], X.iloc[val_idx:split_idx], X.iloc[split_idx:]
+    y_train, y_val, y_test = y.iloc[:val_idx], y.iloc[val_idx:split_idx], y.iloc[split_idx:]
+    w_train = sample_weight[:val_idx] if sample_weight is not None else None
 
     # 1. Shallow Regularized Gradient Boosting (prevents noisy tick overfitting)
     m1 = HistGradientBoostingClassifier(
@@ -107,17 +109,22 @@ def train_model(
     buy_prec = float(np.mean(y_test.values[buy_mask] == CLASS_BUY)) if np.sum(buy_mask) > 0 else 0.0
     sell_prec = float(np.mean(y_test.values[sell_mask] == CLASS_SELL)) if np.sum(sell_mask) > 0 else 0.0
 
-    # Calculate true empirical win rate across selective conviction tiers
+    # Pick the conviction threshold on VALIDATION data only (no peeking at the test set)
     max_test_probs = np.max(test_probs, axis=1)
-    confident_acc = accuracy
+    val_preds = ensemble.predict(X_val) if len(X_val) > 0 else np.array([])
+    val_max_probs = np.max(ensemble.predict_proba(X_val), axis=1) if len(X_val) > 0 else np.array([])
+    best_val_acc = float(accuracy_score(y_val, val_preds)) if len(X_val) > 0 else 0.0
     opt_threshold = 0.56
     for t_val in [0.55, 0.57, 0.58, 0.60, 0.62, 0.65, 0.68]:
-        c_mask = max_test_probs >= t_val
-        if np.sum(c_mask) >= max(25, int(len(y_test) * 0.03)):
-            c_acc = float(accuracy_score(y_test.values[c_mask], test_preds[c_mask]))
-            if c_acc > confident_acc:
-                confident_acc = c_acc
+        v_mask = val_max_probs >= t_val
+        if len(X_val) > 0 and np.sum(v_mask) >= max(25, int(len(y_val) * 0.03)):
+            v_acc = float(accuracy_score(y_val.values[v_mask], val_preds[v_mask]))
+            if v_acc > best_val_acc:
+                best_val_acc = v_acc
                 opt_threshold = t_val
+    # Honest out-of-sample accuracy at that pre-chosen threshold
+    c_mask = max_test_probs >= opt_threshold
+    confident_acc = float(accuracy_score(y_test.values[c_mask], test_preds[c_mask])) if np.sum(c_mask) > 0 else accuracy
 
     # Calculate true empirical profit factor and profit ratio on unseen forward bars
     profit_factor = 1.0
@@ -145,6 +152,7 @@ def train_model(
         "target": "ATR_NORMALIZED_3_CLASS",
         "training_timestamp": datetime.now(timezone.utc).isoformat(),
         "train_samples": len(X_train),
+        "validation_samples": len(X_val),
         "test_samples": len(X_test),
         "out_of_sample_accuracy": round(accuracy * 100.0, 2),
         "profit_accuracy": round(confident_acc * 100.0, 2),

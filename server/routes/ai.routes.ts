@@ -1,9 +1,12 @@
 import { Router, type Request, type Response } from "express";
 import fs from "fs";
+import rateLimit from "express-rate-limit";
 import path from "path";
 import { storage } from "../storage";
 import { isAuthenticated } from "../auth";
 import { api } from "@shared/routes";
+import { checkAdmin } from "./admin.routes";
+import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 
 const router = Router();
 
@@ -18,6 +21,7 @@ const isAdmin = (email?: string | null) => !!email && ADMIN_EMAILS.has(email.toL
 // In-flight request deduplication map & response cache for AI predictions
 interface CachedPrediction {
   data: any;
+  createdAt: number;
   expiresAt: number;
 }
 const predictionCache = new Map<string, CachedPrediction>();
@@ -155,84 +159,33 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       } catch { }
     }
 
-    // Secondary fallback: generate authentic continuous bars anchored strictly to current asset price
-    if (!market || !Array.isArray(candles) || candles.length < 15) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      let basePx = 0;
-
-      // 1. Check if caller provided current price or if existing candles array has at least one bar
-      if (req.body?.currentPrice && !isNaN(parseFloat(req.body.currentPrice)) && parseFloat(req.body.currentPrice) > 0) {
-        basePx = parseFloat(req.body.currentPrice);
-      } else if (Array.isArray(candles) && candles.length > 0) {
-        const lastC = candles[candles.length - 1];
-        const px = Number(lastC.close || lastC.c);
-        if (!isNaN(px) && px > 0) basePx = px;
-      }
-
-      // 2. Check storage for current recorded price
-      if (basePx <= 0) {
-        try {
-          const inst = await storage.getInstrumentBySymbol(market);
-          if (inst && inst.price && parseFloat(inst.price as string) > 0) {
-            basePx = parseFloat(inst.price as string);
-          }
-        } catch { }
-      }
-
-      // 3. Fast live quote check from Binance or TwelveData
-      if (basePx <= 0) {
-        try {
-          const isGold = market.includes("XAU") || market.includes("GOLD") || market.includes("PAXG");
-          const binSym = isGold ? "PAXGUSDT" : (market.includes("BTC") ? "BTCUSDT" : (market.endsWith("USDT") ? market : `${market}USDT`));
-          const bHit = await fetchBinanceJson(`/api/v3/ticker/price?symbol=${binSym}`, {}, 1800);
-          if (bHit?.data?.price) {
-            const px = parseFloat(bHit.data.price);
-            if (!isNaN(px) && px > 0) basePx = px;
-          }
-        } catch { }
-      }
-
-      // 4. Default anchor fallback if offline
-      if (basePx <= 0) {
-        if (market.includes("BTC")) basePx = 66800.0;
-        else if (market.includes("XAU") || market.includes("GOLD") || market.includes("PAXG")) basePx = 3860.0;
-        else if (market.includes("ETH")) basePx = 3400.0;
-        else if (market.includes("SOL")) basePx = 180.0;
-        else if (market.includes("EUR")) basePx = 1.0850;
-        else if (market.includes("GBP")) basePx = 1.2850;
-        else basePx = 100.0;
-      }
-
-      candles = [];
-      let runningPx = basePx;
-      for (let i = 45; i >= 0; i--) {
-        const t = nowSec - (i * 60);
-        const o = runningPx;
-        const drift = (Math.random() - 0.49) * (basePx * 0.0004);
-        // Anchor the latest candle close EXACTLY to basePx to eliminate artificial jumps
-        const c = i === 0 ? basePx : o + drift;
-        const h = Math.max(o, c) + Math.random() * (basePx * 0.0001);
-        const l = Math.min(o, c) - Math.random() * (basePx * 0.0001);
-        candles.push({ timestamp: t, open: o, high: h, low: l, close: c, volume: 100 });
-        runningPx = c;
-      }
+    // No real candles → do NOT fabricate random bars (that produced fake signals). Pause instead.
+    if (!Array.isArray(candles) || candles.length < 15) {
+      return res.status(503).json({
+        message: "Live market data unavailable — prediction paused",
+        signal: "NO TRADE",
+        market,
+        timeframe: tf,
+      });
     }
 
     const explicitPx = req.body?.currentPrice && isFinite(Number(req.body.currentPrice)) ? Number(req.body.currentPrice) : undefined;
-    const livePx = await resolveLiveExecutionPrice(market, binSym, explicitPx);
     const lastCandle = candles[candles.length - 1];
     const lastTs = lastCandle ? (lastCandle.time || lastCandle.timestamp || 0) : 0;
-    const pxBucket = livePx && livePx > 0 ? Math.round(livePx * (livePx >= 100 ? 10 : 1000)) : 0;
+
+    // Score earlier predictions against candles that have now closed (no extra network calls)
+    scorePendingFromCandles(market, tf, candles);
+
     const forceRefresh = Boolean(req.body?.force || req.query?.force === "true");
-    const cacheKey = `${String(market).toUpperCase()}_${tf}_${lastTs}_${pxBucket}`;
+    // Shared key per market/timeframe/bar: every viewer of the same chart reuses ONE computation
+    const cacheKey = `${market}_${tf}_${lastTs}`;
     const now = Date.now();
 
-    // 1. Check in-memory cache unless caller explicitly requested uncached pre-close/open refresh
-    if (!forceRefresh) {
-      const cached = predictionCache.get(cacheKey);
-      if (cached && cached.expiresAt > now) {
-        return res.json(cached.data);
-      }
+    // 1. Short-lived shared cache (force = pre-close/open refresh → accept only very fresh results)
+    const cached = predictionCache.get(cacheKey);
+    const maxAgeMs = forceRefresh ? 400 : 1500;
+    if (cached && now - cached.createdAt < maxAgeMs) {
+      return res.json(cached.data);
     }
 
     // Check if local Python AI should be queried (skip 127.0.0.1 probe on single-container Render free tier unless PYTHON_AI_URL is configured)
@@ -240,68 +193,60 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
     const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
 
-    // 2. In-flight promise deduplication
-    let predictionPromise = (skipLocalPyOnRender || forceRefresh) ? (forceRefresh ? undefined : Promise.resolve(null)) : inFlightPredictions.get(cacheKey);
-    if (!predictionPromise && !skipLocalPyOnRender) {
+    // 2. In-flight deduplication covers the WHOLE pipeline (Python → Node fallback), forced or not
+    let predictionPromise = inFlightPredictions.get(cacheKey);
+    if (!predictionPromise) {
       predictionPromise = (async () => {
-        const pyPort = process.env.PYTHON_PORT || "8008";
-        const pythonAiUrl = configuredPyUrl || `http://127.0.0.1:${pyPort}`;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 16000);
+        const livePx = await resolveLiveExecutionPrice(market, binSym, explicitPx);
+        let data: any = null;
 
-        try {
-          const response = await fetch(`${pythonAiUrl}/api/predict`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-              market,
-              timeframe: tf,
-              ...(livePx ? { currentPrice: livePx } : {}),
-              candles,
-              force: forceRefresh
-            }),
-            signal: controller.signal,
-          }).finally(() => clearTimeout(timeout));
-
-          if (response.ok) {
-            const data = await response.json();
-            if (data && data.signal) {
-              prunePredictionCache();
-              predictionCache.set(cacheKey, { data, expiresAt: Date.now() + 1500 });
-              return data;
+        if (!skipLocalPyOnRender) {
+          const pyPort = process.env.PYTHON_PORT || "8008";
+          const pythonAiUrl = configuredPyUrl || `http://127.0.0.1:${pyPort}`;
+          try {
+            const response = await fetch(`${pythonAiUrl}/api/predict`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                market,
+                timeframe: tf,
+                ...(livePx ? { currentPrice: livePx } : {}),
+                candles,
+                force: forceRefresh
+              }),
+              signal: AbortSignal.timeout(8000),
+            });
+            if (response.ok) {
+              const pyData = await response.json();
+              if (pyData && pyData.signal) data = pyData;
             }
+          } catch {
+            // Fall through to fast live Node orderflow engine
           }
-        } catch (pyFetchErr) {
-          // Fall through to fast live Node orderflow engine
         }
-        return null;
+
+        if (!data) {
+          data = await computeNodeQuantPrediction(market, tf, candles, livePx, forceRefresh);
+        }
+
+        data = applyLiveTrackRecord(data, market, tf, lastTs);
+        prunePredictionCache();
+        predictionCache.set(cacheKey, { data, createdAt: Date.now(), expiresAt: Date.now() + 1500 });
+        return data;
       })().finally(() => {
         inFlightPredictions.delete(cacheKey);
       });
-
-      if (!forceRefresh) {
-        inFlightPredictions.set(cacheKey, predictionPromise);
-      }
-    }
-
-    const prediction = await (predictionPromise ?? Promise.resolve(null));
-
-    if (prediction && prediction.signal) {
-      return res.json(prediction);
+      inFlightPredictions.set(cacheKey, predictionPromise);
     }
 
     try {
-      const nodePred = await computeNodeQuantPrediction(market, tf, candles, livePx, forceRefresh);
-      prunePredictionCache();
-      predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 1500 });
-      return res.status(200).json(nodePred);
+      const prediction = await predictionPromise;
+      return res.status(200).json(prediction);
     } catch (nodeErr) {
       // Fallback: Check for a recent (<120s) cached prediction strictly matching BOTH market AND timeframe
-      const exactPrefix = `${String(market).toUpperCase()}_${tf}_`;
+      const exactPrefix = `${market}_${tf}_`;
       for (const [k, v] of Array.from(predictionCache.entries())) {
-        if (k.startsWith(exactPrefix) && v?.data?.signal && (now - v.expiresAt) < 120000) {
+        if (k.startsWith(exactPrefix) && v?.data?.signal && (now - v.createdAt) < 120000) {
           return res.json(v.data);
         }
       }
@@ -311,7 +256,6 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     return res.status(500).json({ message: "Prediction failed", error: err.message });
   }
 };
-
 const nodeOrderBookCache = new Map<string, {
   ts: number;
   buyPct: number;
@@ -402,7 +346,7 @@ function getNodeTpslCal(isGold: boolean, tfNorm: string, isTrend: boolean): { sl
   return { slMult: isTrend ? 1.15 : 1.2, tpRr: isTrend ? 2.05 : 1.35 };
 }
 
-function evalCandleWindowDir(
+export function evalCandleWindowDir(
   bars: any[],
   leadCtx?: { imb5?: number; eurRetPct?: number; isGold?: boolean },
   tf = "1m"
@@ -444,7 +388,14 @@ function evalCandleWindowDir(
 
   const tfClean = (tf || "1m").toLowerCase();
   const isFastScalp = tfClean === "1m" || tfClean === "2m" || tfClean === "3m";
-  const regime = Math.abs(c0 - ema20) / Math.max(rng, 1e-6) > 1.2 ? (c0 > ema20 ? "TREND_UP" : "TREND_DOWN") : "RANGE";
+  // Regime vs AVERAGE bar range (was the last bar's range alone → any small doji flagged "trend")
+  let rngSum = 0, rngCnt = 0;
+  for (let i = Math.max(0, n - 14); i < n; i++) {
+    const r = Number(bars[i].high) - Number(bars[i].low);
+    if (isFinite(r) && r > 0) { rngSum += r; rngCnt++; }
+  }
+  const avgRng = rngCnt > 0 ? rngSum / rngCnt : rng;
+  const regime = Math.abs(c0 - ema20) / Math.max(avgRng, 1e-6) > 1.2 ? (c0 > ema20 ? "TREND_UP" : "TREND_DOWN") : "RANGE";
 
   let bull = 0, bear = 0;
   let leadBull = 0, leadBear = 0;
@@ -575,7 +526,7 @@ function evalCandleWindowDir(
   return { signal, conf: Number(conf.toFixed(1)), regime, reasons: signal === "BUY" ? bullR : bearR, earlyLead };
 }
 
-function aggregateBars(bars: any[], groupN: number): any[] {
+export function aggregateBars(bars: any[], groupN: number): any[] {
   if (!bars || bars.length < groupN) return bars;
   const out: any[] = [];
   for (let i = 0; i + groupN <= bars.length; i += groupN) {
@@ -600,8 +551,8 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const isBtc = symUpper.includes("BTC");
   const binSym = isGold ? "PAXGUSDT" : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
 
-  // Fast Live L2 Order Book (1.2s normal / 400ms pre-close force refresh)
-  const obTtl = forceRefresh ? 400 : 1200;
+  // Live L2 Order Book (2.5s normal / 1s pre-close force refresh — depth@500 is weight 25 on Binance)
+  const obTtl = forceRefresh ? 1000 : 2500;
   let ob = nodeOrderBookCache.get(binSym);
   if (!ob || Date.now() - ob.ts > obTtl) {
     let nextOb = {
@@ -1003,10 +954,27 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   };
 }
 
-router.get("/api/ai/predict", handleAiPrediction);
-router.post("/api/ai/predict", handleAiPrediction);
-router.get("/api/predict", handleAiPrediction);
-router.post("/api/predict", handleAiPrediction);
+// ── LIVE TRACK RECORD (real hit rate of served predictions) ──
+router.get("/api/ai/accuracy", (req: Request, res: Response) => {
+  const symbol = String(req.query.symbol || req.query.market || "XAUUSD").toUpperCase();
+  const tf = String(req.query.timeframe || req.query.tf || "1m");
+  res.json(getTrackRecord(symbol, tf));
+});
+
+// Per-IP limit: the UI polls ~every 4s (+2 forced refreshes per candle), so 120/min leaves headroom
+// for several tabs while stopping scripted hammering of the shared Binance quota.
+const predictLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many prediction requests — slow down." },
+});
+
+router.get("/api/ai/predict", predictLimiter, handleAiPrediction);
+router.post("/api/ai/predict", predictLimiter, handleAiPrediction);
+router.get("/api/predict", predictLimiter, handleAiPrediction);
+router.post("/api/predict", predictLimiter, handleAiPrediction);
 
 // ── USE PREDICTION CREDIT ───────────────────────────────────
 router.post("/api/ai/use-prediction", isAuthenticated, async (req: any, res: Response) => {
@@ -1053,7 +1021,7 @@ router.post(api.settings.aiTrade.path, isAuthenticated, async (req: any, res: Re
 });
 
 // ── TRAIN 4-TIMEFRAMES AI SIMULTANEOUSLY ───────────────────
-router.post("/api/ai/train-4tf", async (req: Request, res: Response) => {
+router.post("/api/ai/train-4tf", checkAdmin, async (req: Request, res: Response) => {
   try {
     const pyPort = process.env.PYTHON_PORT || "8008";
     const pythonAiUrl = process.env.PYTHON_AI_URL || `http://127.0.0.1:${pyPort}`;
@@ -1069,7 +1037,7 @@ router.post("/api/ai/train-4tf", async (req: Request, res: Response) => {
   }
 });
 
-router.get("/api/ai/train-4tf-status", async (req: Request, res: Response) => {
+router.get("/api/ai/train-4tf-status", checkAdmin, async (req: Request, res: Response) => {
   try {
     const pyPort = process.env.PYTHON_PORT || "8008";
     const pythonAiUrl = process.env.PYTHON_AI_URL || `http://127.0.0.1:${pyPort}`;

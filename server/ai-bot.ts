@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { getLiveTickPrice } from "./live-ticks";
 import { users, latestPrices, timeBasedOrders, instruments } from "@shared/schema";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { storage } from "./storage";
@@ -40,7 +41,8 @@ export function startAiBotEngine() {
         const [priceData] = await db.select().from(latestPrices).where(eq(latestPrices.instrumentId, inst.id));
         if (!priceData || !priceData.price) continue;
         
-        const price = Number(priceData.price);
+        // Fresh in-memory tick first (DB snapshot lags up to ~3s)
+        const price = getLiveTickPrice(inst.id) ?? Number(priceData.price);
 
         // 3. ── Dedicated AI Bot Prediction API (Strictly 1m Signal for BTCUSD & XAUUSD) ──
         let signal: "BUY" | "SELL" | null = null;

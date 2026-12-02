@@ -106,7 +106,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
         <div className="flex items-center gap-2">
           <BrainCircuit className="w-4 h-4 animate-pulse text-primary" />
           <span className="text-[10px] font-black uppercase tracking-widest text-primary">
-            QUANTEDGE V12.5 · BI-LSTM ATTENTION
+            QUANTEDGE · {String(prediction?.modelVersion || "live engine").replace(/_/g, " ").toUpperCase()}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -205,6 +205,47 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
       </div>
 
       <div className="space-y-2.5">
+        {/* Live Track Record — measured hit rate of served predictions (scored on real closed candles) */}
+        {(() => {
+          const tr = prediction?.liveTrackRecord;
+          const n = Number(tr?.actionable_signals ?? 0);
+          const hit = tr?.actionable_hit_rate_pct;
+          const recent = tr?.recent_hit_rate_pct;
+          const breakeven = Number(tr?.breakeven_hit_rate_pct_at_85_payout ?? 54.05);
+          const hasData = n >= 10 && typeof hit === "number";
+          const edgeOk = hasData && hit >= breakeven;
+          return (
+            <div
+              className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-1.5"
+              data-testid="live-track-record"
+            >
+              <div className="flex flex-col">
+                <span className="text-[8px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Live track record · {prediction?.timeframe || "1m"}
+                </span>
+                <span className="text-[9px] text-muted-foreground/80">
+                  {hasData
+                    ? `${n} signals scored on closed candles${typeof recent === "number" ? ` · last ${tr.recent_window}: ${recent}%` : ""}`
+                    : `Collecting results… (${n}/10 signals scored)`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={cn(
+                    "text-[12px] font-black font-mono",
+                    !hasData ? "text-muted-foreground" : edgeOk ? "text-emerald-400" : "text-rose-400"
+                  )}
+                >
+                  {hasData ? `${hit}%` : "—"}
+                </span>
+                <span className="text-[8px] font-mono text-muted-foreground border border-white/10 rounded px-1 py-0.5" title="Hit rate needed to break even on an 85% payout contract">
+                  BE {breakeven}%
+                </span>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Live DST-Aware IST Forex Session & Candle Flow Analyzer */}
         <ForexSessionBox
           symbol={tpSlLevels?.symUpper || "XAUUSD"}

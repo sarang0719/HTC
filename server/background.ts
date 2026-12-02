@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { setLiveTickPrice, getLiveTickPrice } from "./live-ticks";
 import { storage } from "./storage";
 import { instruments, latestPrices, users } from "@shared/schema";
 import { eq, inArray } from "drizzle-orm";
@@ -12,8 +13,8 @@ import { aiBotScalpTargets, lastAiBotTradeState } from "./ai-bot";
 const ZERODHA_API_KEY = process.env.ZERODHA_API_KEY || "";
 const ZERODHA_ACCESS_TOKEN = process.env.ZERODHA_ACCESS_TOKEN || "";
 const ALPHA_VANTAGE_API_KEY = process.env.ALPHA_VANTAGE_API_KEY || ZERODHA_API_KEY || "";
-const TWELVEDATA_API_KEY = process.env.TWELVEDATA_API_KEY || "4a3bb708bb7247528d0efe958476bdaa";
-const FINNHUB_API_KEY = process.env.FINNHUB_API_KEY || "d9c7kppr01qs0pv947ogd9c7kppr01qs0pv947p0";
+const TWELVEDATA_API_KEY = (process.env.TWELVEDATA_API_KEY || "");
+const FINNHUB_API_KEY = (process.env.FINNHUB_API_KEY || "");
 
 
 function getFinalResult(trade: any, finalPrice: number) {
@@ -58,6 +59,7 @@ interface PendingPriceUpdate {
 const pendingPriceUpdates = new Map<number, PendingPriceUpdate>();
 
 function queuePriceUpdate(update: PendingPriceUpdate) {
+  if (update.price !== undefined) setLiveTickPrice(update.instrumentId, parseFloat(update.price));
   const existing = pendingPriceUpdates.get(update.instrumentId);
   pendingPriceUpdates.set(update.instrumentId, {
     ...existing,
@@ -161,6 +163,8 @@ export function startBackgroundTasks() {
 
   let cryptoMap: Map<string, any> | null = null;
   const sparklinesCache = new Map<number, string[]>();
+  const sparklineBucket = new Map<number, number>(); // 15m bucket of the last sparkline point
+  const sparklineFetchAt = new Map<number, number>(); // throttle REST refetches per instrument
 
   async function refreshCryptoMap() {
     const allInstruments = await db.select().from(instruments);
@@ -176,8 +180,8 @@ export function startBackgroundTasks() {
   async function fetchRealSparkline(instrument: any, currentPrice: number, changeAbs: number): Promise<string[]> {
     try {
       if (instrument.assetClass === "CRYPTO" || ["PAXGUSDT", "BTCUSD", "XAUTUSDC", "XAUTUSDT", "XAUUSD", "GOLD"].includes(instrument.symbol)) {
-        const BINANCE_API_KEY = process.env.BINANCE_API_KEY || "4ZxKHsnocjAIQAVfcdfy1yh5Yf5AlfryUWa7cYmAlwbsSmAHwgNHnjIJHhBJGATW";
-        const headers: Record<string, string> = { "X-MBX-APIKEY": BINANCE_API_KEY };
+        const BINANCE_API_KEY = (process.env.BINANCE_API_KEY || "");
+        const headers: Record<string, string> = BINANCE_API_KEY ? { "X-MBX-APIKEY": BINANCE_API_KEY } : {};
         let binSym = instrument.symbol;
         if (instrument.symbol === "BTCUSD") binSym = "BTCUSDT";
         else if (instrument.symbol === "ETHUSD") binSym = "ETHUSDT";
@@ -225,11 +229,23 @@ export function startBackgroundTasks() {
     const lastPrice = line.length > 0 ? parseFloat(line[line.length - 1]) : currentPrice;
     const isWildlyOutdated = currentPrice > 0 && Math.abs(lastPrice - currentPrice) / currentPrice > 0.5;
 
-    if (line.length < 60 || isWildlyOutdated) {
-      line = await fetchRealSparkline(instrument, currentPrice, changeAbs);
+    // Sparkline = 60 x 15m closes. Ticks update the CURRENT 15m point in place; a new point is
+    // appended only when a new 15m bucket starts (previously every tick appended → seconds of noise).
+    const bucket = Math.floor(Date.now() / 900_000);
+    const lastFetch = sparklineFetchAt.get(instrumentId) || 0;
+    if ((line.length < 60 || isWildlyOutdated) && Date.now() - lastFetch > 60_000) {
+      sparklineFetchAt.set(instrumentId, Date.now());
+      const fresh = await fetchRealSparkline(instrument, currentPrice, changeAbs);
+      if (fresh.length > 0) {
+        line = fresh;
+        sparklineBucket.set(instrumentId, bucket);
+      }
+    } else if (line.length > 0 && sparklineBucket.get(instrumentId) === bucket) {
+      line[line.length - 1] = currentPrice.toString();
     } else {
       line.push(currentPrice.toString());
       if (line.length > 60) line.shift();
+      sparklineBucket.set(instrumentId, bucket);
     }
     sparklinesCache.set(instrumentId, line);
     return line;
@@ -237,13 +253,31 @@ export function startBackgroundTasks() {
 
   let isBinanceGeoBlocked = false;
   let useBinanceVisionWs = Boolean(process.env.RENDER);
+  let useAllMarketBinanceStream = false;
+
+  function binanceStreamSymbols(): string[] {
+    const set = new Set<string>(["btcusdt"]);
+    cryptoMap?.forEach((_inst, rawSym) => {
+      const sym = String(rawSym).toUpperCase();
+      if (sym === "XAUUSD" || sym === "GOLD") return; // served by paxgusdt@bookTicker
+      const mapped = sym === "BTCUSD" ? "BTCUSDT" : sym === "ETHUSD" ? "ETHUSDT" : sym === "SOLUSD" ? "SOLUSDT" : sym;
+      if (/^[A-Z0-9]{2,}(USDT|USDC|FDUSD|BTC)$/.test(mapped)) set.add(mapped.toLowerCase());
+    });
+    return Array.from(set).slice(0, 200);
+  }
 
   function setupBinanceWebsocket() {
     if (isBinanceGeoBlocked) return;
 
+    // Subscribe only to listed symbols instead of !miniTicker@arr (~2000 symbols/sec of JSON to parse)
+    // Safety net: if a filtered connection ever dies before delivering data, fall back to the all-market stream
+    const streams = useAllMarketBinanceStream
+      ? "!miniTicker@arr/paxgusdt@bookTicker"
+      : [...binanceStreamSymbols().map(sym => `${sym}@miniTicker`), "paxgusdt@bookTicker"].join("/");
+    let receivedAnyMessage = false;
     const wsUrl = useBinanceVisionWs
-      ? "wss://data-stream.binance.vision/stream?streams=!miniTicker@arr/paxgusdt@bookTicker"
-      : "wss://stream.binance.com:9443/stream?streams=!miniTicker@arr/paxgusdt@bookTicker";
+      ? `wss://data-stream.binance.vision/stream?streams=${streams}`
+      : `wss://stream.binance.com:9443/stream?streams=${streams}`;
     const ws = new WebSocket(wsUrl);
 
     ws.on("open", async () => {
@@ -252,6 +286,7 @@ export function startBackgroundTasks() {
     });
 
     ws.on("message", async (data: string) => {
+      receivedAnyMessage = true;
       try {
         if (!cryptoMap) return;
 
@@ -289,8 +324,10 @@ export function startBackgroundTasks() {
           return;
         }
 
-        const events = payload.data || payload;
-        if (!Array.isArray(events)) return;
+        // Per-symbol streams deliver one object per message; the old !arr stream delivered arrays
+        const rawEvents = payload.data ?? payload;
+        const events = Array.isArray(rawEvents) ? rawEvents : (rawEvents && rawEvents.s ? [rawEvents] : []);
+        if (events.length === 0) return;
 
         for (const ev of events) {
           const symbol = ev.s;
@@ -333,6 +370,10 @@ export function startBackgroundTasks() {
     });
 
     ws.on("close", () => {
+      if (!receivedAnyMessage && !useAllMarketBinanceStream) {
+        console.warn("[Binance] Filtered stream closed before any data — falling back to !miniTicker@arr.");
+        useAllMarketBinanceStream = true;
+      }
       console.log("Binance WebSocket closed. Reconnecting in 5s...");
       setTimeout(setupBinanceWebsocket, 5000);
     });
@@ -356,7 +397,11 @@ export function startBackgroundTasks() {
 
   let isFinnhubRateLimited = false;
   function setupFinnhubWebsocket() {
-    const FINNHUB_API_KEY = process.env.FINNHUB_API_KEY || "d9c7kppr01qs0pv947ogd9c7kppr01qs0pv947p0";
+    const FINNHUB_API_KEY = (process.env.FINNHUB_API_KEY || "");
+    if (!FINNHUB_API_KEY) {
+      console.warn("[Finnhub] FINNHUB_API_KEY not set — live forex websocket disabled.");
+      return;
+    }
     const ws = new WebSocket(`wss://ws.finnhub.io?token=${FINNHUB_API_KEY}`);
 
     ws.on("open", async () => {
@@ -436,6 +481,10 @@ export function startBackgroundTasks() {
   }
 
   function setupTwelveDataWebsocket() {
+    if (!TWELVEDATA_API_KEY) {
+      console.warn("[TwelveData] TWELVEDATA_API_KEY not set — websocket disabled.");
+      return;
+    }
     try {
       const ws = new WebSocket(`wss://ws.twelvedata.com/v1/quotes/price?apikey=${TWELVEDATA_API_KEY}`);
 
@@ -697,7 +746,7 @@ export function startBackgroundTasks() {
         if (!priceData && ["US_STOCK", "BANKING", "INDIAN_STOCK", "ETF", "MUTUAL_FUND"].includes(instrument.assetClass)) {
           // Priority 0: Finnhub Quote API (Primary Institutional Feed for US/Global Stocks)
           try {
-            if (callCount < 1) {
+            if (FINNHUB_API_KEY && callCount < 1) {
               callCount++;
               const fhRes = await fetch(`https://finnhub.io/api/v1/quote?symbol=${instrument.symbol}&token=${FINNHUB_API_KEY}`, { signal: AbortSignal.timeout(2000) });
               if (fhRes.ok) {
@@ -842,7 +891,8 @@ export function startBackgroundTasks() {
           if (["US_STOCK", "ETF", "MUTUAL_FUND"].includes(instrument.assetClass)) {
             // Priority 0: Finnhub Quote API
             try {
-              const fhRes = await fetch(`https://finnhub.io/api/v1/quote?symbol=${instrument.symbol}&token=${FINNHUB_API_KEY}`);
+              if (!FINNHUB_API_KEY) throw new Error("FINNHUB_API_KEY not set");
+              const fhRes = await fetch(`https://finnhub.io/api/v1/quote?symbol=${instrument.symbol}&token=${FINNHUB_API_KEY}`, { signal: AbortSignal.timeout(2500) });
               const fhData = await fhRes.json() as any;
               if (fhData && fhData.c && fhData.c > 0 && !fhData.error) {
                 priceData = {
@@ -904,10 +954,12 @@ export function startBackgroundTasks() {
     if (trackedMeta && trade.placedBy === "AI_BOT") {
       lastAiBotTradeState.set(`${trade.userId}:${trackedMeta.symbol}`, { ts: Date.now(), side: trackedMeta.side });
     }
-    await storage.updateTimeBasedOrder(trade.id, {
+    // Atomic: only the first settler (expiry loop OR manual early-sell) may pay out
+    const claimed = await storage.settleTimeBasedOrderIfActive(trade.id, {
       status: result as any, // "WIN" | "LOSS" | "TIE"
       settlePrice: currentPrice.toString(),
     });
+    if (!claimed) return;
 
     const user = await storage.getUser(trade.userId).catch(() => undefined);
 
@@ -1014,10 +1066,12 @@ export function startBackgroundTasks() {
       }
 
       for (const trade of tradesToCheck) {
+        // Prefer the in-memory live tick (DB price can lag up to ~3s behind the feed)
+        const tickPx = getLiveTickPrice(trade.instrumentId);
         const latestPxStr = priceMap.get(trade.instrumentId);
-        if (!latestPxStr) continue;
+        if (tickPx === undefined && !latestPxStr) continue;
 
-        const currentPrice = parseFloat(latestPxStr);
+        const currentPrice = tickPx ?? parseFloat(latestPxStr as string);
         const isExpired = now >= new Date(trade.expiresAt).getTime();
 
         // Option A: Check early 0.35-ATR TP_SCALP profit lock on active AI_BOT trades before expiry

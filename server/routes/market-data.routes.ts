@@ -16,20 +16,40 @@ const BINANCE_HOSTS = process.env.RENDER
   ? ["https://data-api.binance.vision", "https://api3.binance.com", "https://api1.binance.com", "https://api.binance.com"]
   : ["https://api3.binance.com", "https://data-api.binance.vision", "https://api1.binance.com", "https://api.binance.com"];
 
+// Host health memory: try the last host that worked first, skip hosts that failed in the last 30s.
+// Without this every call could walk 4 hosts x timeout (~7s) whenever one mirror is degraded.
+let preferredBinanceHost = BINANCE_HOSTS[0];
+const binanceHostFailedAt = new Map<string, number>();
+const BINANCE_HOST_COOLDOWN_MS = 30_000;
+
 export async function fetchBinanceJson(
   pathWithQuery: string,
   headers: Record<string, string> = {},
   timeoutMs = 2000
 ): Promise<{ data: any; endpoint: string } | null> {
-  for (const host of BINANCE_HOSTS) {
+  const now = Date.now();
+  const ordered = [preferredBinanceHost, ...BINANCE_HOSTS.filter(h => h !== preferredBinanceHost)];
+  const healthy = ordered.filter(h => now - (binanceHostFailedAt.get(h) || 0) > BINANCE_HOST_COOLDOWN_MS);
+  const candidates = healthy.length > 0 ? healthy : ordered; // all cooling down → probe everything
+  for (const host of candidates) {
     const endpoint = `${host}${pathWithQuery}`;
     try {
       const res = await fetch(endpoint, { headers, signal: AbortSignal.timeout(timeoutMs) });
       if (res.ok) {
         const data = await res.json();
+        preferredBinanceHost = host;
+        binanceHostFailedAt.delete(host);
         return { data, endpoint };
       }
-    } catch {}
+      // 4xx for a bad symbol is not a host failure; 403/418/429/451/5xx are
+      if (res.status === 403 || res.status === 418 || res.status === 429 || res.status === 451 || res.status >= 500) {
+        binanceHostFailedAt.set(host, Date.now());
+      } else {
+        return null;
+      }
+    } catch {
+      binanceHostFailedAt.set(host, Date.now());
+    }
   }
   return null;
 }
@@ -155,14 +175,14 @@ router.get("/api/market-data/price/:symbol", async (req: Request, res: Response)
     });
   }
 
-  const BINANCE_API_KEY = process.env.BINANCE_API_KEY || "4ZxKHsnocjAIQAVfcdfy1yh5Yf5AlfryUWa7cYmAlwbsSmAHwgNHnjIJHhBJGATW";
+  const BINANCE_API_KEY = (process.env.BINANCE_API_KEY || "");
 
   // 2. Binance Live Quote check for Crypto & Spot Gold (BTCUSD / XAUUSD / PAXGUSDT / etc.)
   const symUpper = symbol.toUpperCase();
   const isGoldSymbol = ["XAUUSD", "GOLD", "PAXGUSDT", "PAXGUSD", "XAUTUSDC", "XAUTUSDT"].includes(symUpper);
   if (symUpper.endsWith("USDT") || symUpper.endsWith("USDC") || symUpper === "BTCUSD" || isGoldSymbol) {
     try {
-      const headers: Record<string, string> = { "X-MBX-APIKEY": BINANCE_API_KEY };
+      const headers: Record<string, string> = BINANCE_API_KEY ? { "X-MBX-APIKEY": BINANCE_API_KEY } : {};
       let binSym = symUpper;
       if (symUpper === "BTCUSD") binSym = "BTCUSDT";
       else if (isGoldSymbol) binSym = "PAXGUSDT";
@@ -256,7 +276,7 @@ router.get("/api/market-data/price/:symbol", async (req: Request, res: Response)
   }
 
   // 3. Live Finnhub Quote check for Forex, Stocks, and Commodities
-  const FINNHUB_API_KEY = process.env.FINNHUB_API_KEY || "d9c7kppr01qs0pv947ogd9c7kppr01qs0pv947p0";
+  const FINNHUB_API_KEY = (process.env.FINNHUB_API_KEY || "");
   if (FINNHUB_API_KEY) {
     try {
       let fhSym = symbol;
@@ -598,7 +618,7 @@ router.get("/api/health/api-keys", async (_req: Request, res: Response) => {
   }
 
   // 2. TwelveData
-  const tdKey = process.env.TWELVEDATA_API_KEY || "4a3bb708bb7247528d0efe958476bdaa";
+  const tdKey = (process.env.TWELVEDATA_API_KEY || "");
   try {
     const t0 = Date.now();
     const tdRes = await fetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${tdKey}`, { signal: AbortSignal.timeout(3000) });
@@ -613,7 +633,7 @@ router.get("/api/health/api-keys", async (_req: Request, res: Response) => {
   }
 
   // 3. Finnhub
-  const fhKey = process.env.FINNHUB_API_KEY || "d9c7kppr01qs0pv947ogd9c7kppr01qs0pv947p0";
+  const fhKey = (process.env.FINNHUB_API_KEY || "");
   try {
     const t0 = Date.now();
     const fhRes = await fetch(`https://finnhub.io/api/v1/quote?symbol=AAPL&token=${fhKey}`, { signal: AbortSignal.timeout(3000) });
@@ -713,8 +733,8 @@ router.get("/api/market-data/history/:symbol", async (req: Request, res: Respons
       let results: any[] = [];
       let source = "";
 
-      const TWELVEDATA_API_KEY = process.env.TWELVEDATA_API_KEY || "4a3bb708bb7247528d0efe958476bdaa";
-      const FINNHUB_API_KEY = process.env.FINNHUB_API_KEY || "d9c7kppr01qs0pv947ogd9c7kppr01qs0pv947p0";
+      const TWELVEDATA_API_KEY = (process.env.TWELVEDATA_API_KEY || "");
+      const FINNHUB_API_KEY = (process.env.FINNHUB_API_KEY || "");
 
       const isMetals = ["XAUUSD", "XAGUSD", "PAXGUSDT", "XAUTUSDT", "XAUTUSDC", "WTIUSD", "BRENTUSD"].includes(symUpper);
       const isForex = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCHF", "GBPJPY", "USDCAD", "USDPKR", "USDINR", "CADCHF"].includes(symUpper) || (symUpper.length === 6 && !symUpper.endsWith("USDT") && !symUpper.endsWith("USDC") && !isMetals && !["BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD", "XRPUSD", "ADAUSD", "DOGEUSD"].includes(symUpper));

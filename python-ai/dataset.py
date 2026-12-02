@@ -39,10 +39,10 @@ def _load_env():
 
 _load_env()
 
-TWELVEDATA_API_KEY = os.environ.get("TWELVEDATA_API_KEY", "4a3bb708bb7247528d0efe958476bdaa")
-BINANCE_API_KEY = os.environ.get("BINANCE_API_KEY", "4ZxKHsnocjAIQAVfcdfy1yh5Yf5AlfryUWa7cYmAlwbsSmAHwgNHnjIJHhBJGATW")
+TWELVEDATA_API_KEY = os.environ.get("TWELVEDATA_API_KEY", "")
+BINANCE_API_KEY = os.environ.get("BINANCE_API_KEY", "")
 ALPHA_VANTAGE_API_KEY = os.environ.get("ALPHA_VANTAGE_API_KEY", "X0VZ7P494AUCZCPM")
-FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "d9c7kppr01qs0pv947ogd9c7kppr01qs0pv947p0")
+FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "")
 
 # Cached CCXT exchange instance
 EXCHANGE_INSTANCE: Optional[Any] = None

@@ -3,8 +3,26 @@ import { storage } from "../storage";
 import { isAuthenticated } from "../auth";
 import { api } from "@shared/routes";
 import { z } from "zod";
+import { eq } from "drizzle-orm";
+import { db } from "../db";
+import { latestPrices } from "@shared/schema";
+import { getLiveTickPrice } from "../live-ticks";
 
 const router = Router();
+
+const MIN_TRADE_AMOUNT = 1;
+const MAX_TRADE_AMOUNT = 100000;
+const MIN_DURATION_S = 10;
+const MAX_DURATION_S = 86400;
+
+/** Live tick (fresh, in-memory) first, then the DB snapshot. */
+async function resolveServerPrice(instrumentId: number): Promise<number | undefined> {
+  const tick = getLiveTickPrice(instrumentId);
+  if (tick) return tick;
+  const [priceRow] = await db.select().from(latestPrices).where(eq(latestPrices.instrumentId, instrumentId));
+  const px = priceRow?.price ? parseFloat(priceRow.price as string) : NaN;
+  return isFinite(px) && px > 0 ? px : undefined;
+}
 
 // ── STANDARD SPOT ORDERS ────────────────────────────────────
 router.get(api.orders.list.path, isAuthenticated, async (req: any, res: Response) => {
@@ -50,36 +68,59 @@ router.post(api.timeTrades.create.path, isAuthenticated, async (req: any, res: R
     const userId = req.user.claims?.sub || req.user.id;
     const input = api.timeTrades.create.input.parse(req.body);
 
-    const user = await storage.getUser(userId);
-    const amountStr = input.amount as unknown as string;
-    const amount = parseFloat(amountStr);
-    const mode = user?.tradeMode ?? "DEMO";
-
-    if (mode === "REAL") {
-      // Real mode: deduct from realBalance
-      if (!user || parseFloat(user.walletBalance as string) < amount) {
-        return res.status(400).json({ message: "Insufficient Real Wallet Balance. Deposit funds to trade real markets!" });
-      }
-      await storage.updateWalletBalance(userId, -amount);
-      const order = await storage.createTimeBasedOrder(userId, input as any);
-      await storage.createWalletTransaction({
-        userId, type: "TRADE_DEDUCTION", amount: String(amount),
-        status: "SUCCESS", referenceId: String(order.id), mode: "REAL"
-      } as any);
-      res.status(201).json(order);
-    } else {
-      // Demo mode: deduct from demoBalance
-      if (!user || parseFloat(user.demoBalance as string) < amount) {
-        return res.status(400).json({ message: "Insufficient Demo Balance. Reset demo account to get $10,000 again!" });
-      }
-      await storage.updateDemoBalance(userId, -amount);
-      const order = await storage.createTimeBasedOrder(userId, input as any);
-      await storage.createWalletTransaction({
-        userId, type: "TRADE_DEDUCTION", amount: String(amount),
-        status: "SUCCESS", referenceId: String(order.id), mode: "DEMO"
-      } as any);
-      res.status(201).json(order);
+    // ── Server-side validation (never trust client money fields) ──
+    const amount = Number(parseFloat(String(input.amount)).toFixed(2));
+    if (!isFinite(amount) || amount < MIN_TRADE_AMOUNT || amount > MAX_TRADE_AMOUNT) {
+      return res.status(400).json({ message: `Trade amount must be between ${MIN_TRADE_AMOUNT} and ${MAX_TRADE_AMOUNT}.` });
     }
+    const durationSeconds = Number(input.durationSeconds);
+    if (!Number.isInteger(durationSeconds) || durationSeconds < MIN_DURATION_S || durationSeconds > MAX_DURATION_S) {
+      return res.status(400).json({ message: `Duration must be between ${MIN_DURATION_S}s and ${MAX_DURATION_S}s.` });
+    }
+    if (input.side !== "BUY" && input.side !== "SELL") {
+      return res.status(400).json({ message: "Side must be BUY or SELL." });
+    }
+
+    // Strike is the SERVER's live price at entry — a client-supplied strike could be set to guarantee a win
+    const strike = await resolveServerPrice(Number(input.instrumentId));
+    if (!strike) {
+      return res.status(503).json({ message: "Live price unavailable for this market. Try again in a moment." });
+    }
+
+    const user = await storage.getUser(userId);
+    if (!user) return res.status(404).json({ message: "User not found" });
+    const mode: "REAL" | "DEMO" = user.tradeMode === "REAL" ? "REAL" : "DEMO";
+
+    const debited = await storage.tryDebitBalance(userId, amount, mode);
+    if (!debited) {
+      return res.status(400).json({
+        message: mode === "REAL"
+          ? "Insufficient Real Wallet Balance. Deposit funds to trade real markets!"
+          : "Insufficient Demo Balance. Reset demo account to get $10,000 again!",
+      });
+    }
+
+    let order;
+    try {
+      order = await storage.createTimeBasedOrder(userId, {
+        ...input,
+        amount: String(amount),
+        durationSeconds,
+        strikePrice: String(strike),
+        placedBy: "USER",
+      } as any);
+    } catch (createErr) {
+      // Refund the debit if the order could not be created
+      if (mode === "REAL") await storage.updateWalletBalance(userId, amount);
+      else await storage.updateDemoBalance(userId, amount);
+      throw createErr;
+    }
+
+    await storage.createWalletTransaction({
+      userId, type: "TRADE_DEDUCTION", amount: String(amount),
+      status: "SUCCESS", referenceId: String(order.id), mode
+    } as any);
+    res.status(201).json(order);
   } catch (err: any) {
     if (err instanceof z.ZodError) {
       console.error("ZOD ERROR in /api/time-trades:", JSON.stringify(err.errors, null, 2));
@@ -106,14 +147,8 @@ router.post("/api/timeTrades/:id/sell", isAuthenticated, async (req: any, res: R
       return res.status(404).json({ message: "Active trade not found for immediate sale." });
     }
 
-    const { db } = await import("../db");
-    const { latestPrices } = await import("@shared/schema");
-    const { eq } = await import("drizzle-orm");
-
-    const [priceRow] = await db.select().from(latestPrices).where(eq(latestPrices.instrumentId, trade.instrumentId));
-    if (!priceRow || !priceRow.price) return res.status(400).json({ message: "No current price available." });
-
-    const currentPrice = parseFloat(priceRow.price as string);
+    const currentPrice = await resolveServerPrice(trade.instrumentId);
+    if (!currentPrice) return res.status(400).json({ message: "No current price available." });
     const strike = parseFloat(trade.strikePrice as string);
     let isWin = false;
 
@@ -133,10 +168,14 @@ router.post("/api/timeTrades/:id/sell", isAuthenticated, async (req: any, res: R
       status = "WIN";
     }
 
-    await storage.updateTimeBasedOrder(trade.id, {
+    // Atomic claim: prevents double payout if expiry settlement runs at the same moment
+    const claimed = await storage.settleTimeBasedOrderIfActive(trade.id, {
       status: status as any,
       settlePrice: currentPrice.toString(),
     });
+    if (!claimed) {
+      return res.status(409).json({ message: "Trade was already settled." });
+    }
 
     if ((status === "WIN" || status === "TIE") && returnAmount > 0) {
       const txs = await storage.getWalletTransactions(userId);

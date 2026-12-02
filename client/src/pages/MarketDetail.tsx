@@ -1011,6 +1011,8 @@ export default function MarketDetail() {
             marketRegime: aiData.regime || "TREND",
             mtfAlignment: aiData.mtf_alignment || "3/4",
             modelVersion: aiData.model_version || "v3",
+            liveTrackRecord: aiData.live_track_record,
+            rawConfidence: aiData.raw_confidence,
             confidenceBucket: aiData.confidence_bucket,
             probability: confidence,
             strength: aiData.strength || fallbackPred?.strength || "HIGH CONFLUENCE",

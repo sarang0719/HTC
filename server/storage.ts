@@ -77,6 +77,7 @@ export interface IStorage {
   // Wallet System
   updateWalletBalance(userId: string, amountOffset: number): Promise<User>;
   updateDemoBalance(userId: string, amountOffset: number): Promise<User>;
+  tryDebitBalance(userId: string, amount: number, mode: "REAL" | "DEMO"): Promise<boolean>;
   setTradeMode(userId: string, mode: "DEMO" | "REAL"): Promise<User>;
   resetDemoBalance(userId: string): Promise<User>;
   getWalletInfo(userId: string): Promise<{ realBalance: string; demoBalance: string; tradeMode: string } | null>;
@@ -114,6 +115,7 @@ export interface IStorage {
   listTimeBasedOrders(userId: string): Promise<TimeBasedOrder[]>;
   createTimeBasedOrder(userId: string, input: CreateTimeBasedOrderRequest): Promise<TimeBasedOrder>;
   updateTimeBasedOrder(orderId: number, update: Partial<TimeBasedOrder>): Promise<void>;
+  settleTimeBasedOrderIfActive(orderId: number, update: Partial<TimeBasedOrder>): Promise<boolean>;
   getActiveTimeBasedOrders(): Promise<TimeBasedOrder[]>;
   checkRiskManagement(userId: string): Promise<{ allowed: boolean, reason?: string }>;
 
@@ -277,20 +279,39 @@ export class DatabaseStorage implements IStorage {
   }
 
 
+  // Atomic SQL increments: concurrent settlements/deductions can no longer overwrite each other
   async updateWalletBalance(userId: string, amountOffset: number): Promise<User> {
-    const [user] = await db.select().from(users).where(eq(users.id, userId));
-    const newBalance = (parseFloat(user.walletBalance as string) || 0) + amountOffset;
-    const [updated] = await db.update(users).set({ walletBalance: newBalance.toFixed(2) }).where(eq(users.id, userId)).returning();
+    const [updated] = await db.update(users)
+      .set({ walletBalance: sql`ROUND(COALESCE(${users.walletBalance}, 0) + ${String(amountOffset)}::numeric, 2)` })
+      .where(eq(users.id, userId))
+      .returning();
     await syncUserToFirestore(updated);
     return updated;
   }
 
   async updateDemoBalance(userId: string, amountOffset: number): Promise<User> {
-    const [user] = await db.select().from(users).where(eq(users.id, userId));
-    const newBalance = Math.max(0, (parseFloat(user.demoBalance as string) || 0) + amountOffset);
-    const [updated] = await db.update(users).set({ demoBalance: newBalance.toFixed(2) }).where(eq(users.id, userId)).returning();
+    const [updated] = await db.update(users)
+      .set({ demoBalance: sql`GREATEST(0, ROUND(COALESCE(${users.demoBalance}, 0) + ${String(amountOffset)}::numeric, 2))` })
+      .where(eq(users.id, userId))
+      .returning();
     await syncUserToFirestore(updated);
     return updated;
+  }
+
+  /** Debit only if the balance covers it (single atomic statement → no double-spend). */
+  async tryDebitBalance(userId: string, amount: number, mode: "REAL" | "DEMO"): Promise<boolean> {
+    const amt = String(amount);
+    const rows = mode === "REAL"
+      ? await db.update(users)
+          .set({ walletBalance: sql`${users.walletBalance} - ${amt}::numeric` })
+          .where(and(eq(users.id, userId), sql`${users.walletBalance} >= ${amt}::numeric`))
+          .returning()
+      : await db.update(users)
+          .set({ demoBalance: sql`${users.demoBalance} - ${amt}::numeric` })
+          .where(and(eq(users.id, userId), sql`${users.demoBalance} >= ${amt}::numeric`))
+          .returning();
+    if (rows[0]) await syncUserToFirestore(rows[0]);
+    return Boolean(rows[0]);
   }
 
   async setTradeMode(userId: string, mode: "DEMO" | "REAL"): Promise<User> {
@@ -642,6 +663,15 @@ export class DatabaseStorage implements IStorage {
 
   async updateTimeBasedOrder(orderId: number, update: Partial<TimeBasedOrder>): Promise<void> {
     await db.update(timeBasedOrders).set(update as any).where(eq(timeBasedOrders.id, orderId));
+  }
+
+  /** Settle only if still ACTIVE. Returns false when another path already settled it. */
+  async settleTimeBasedOrderIfActive(orderId: number, update: Partial<TimeBasedOrder>): Promise<boolean> {
+    const rows = await db.update(timeBasedOrders)
+      .set(update as any)
+      .where(and(eq(timeBasedOrders.id, orderId), eq(timeBasedOrders.status, "ACTIVE" as any)))
+      .returning({ id: timeBasedOrders.id });
+    return rows.length > 0;
   }
 
   async getActiveTimeBasedOrders(): Promise<TimeBasedOrder[]> {
