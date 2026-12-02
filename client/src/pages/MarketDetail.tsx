@@ -1441,7 +1441,7 @@ export default function MarketDetail() {
       {/*
         ┌── ROOT: responsive 3-column desktop / stacked mobile ──────────────┐
       */}
-      <div className="flex flex-col lg:flex-row flex-1 min-h-0 overflow-y-auto lg:overflow-hidden bg-background">
+      <div className="flex flex-col lg:flex-row flex-1 min-h-0 overflow-y-auto lg:overflow-hidden bg-background pb-[196px] lg:pb-0">
 
         {/* ── LEFT VERTICAL TOOLBAR ── */}
         <div className="hidden lg:flex w-11 flex-col items-center pt-3 pb-3 gap-4 bg-card/40 border-r border-border/40 shrink-0">
@@ -1476,25 +1476,25 @@ export default function MarketDetail() {
         <div className="flex-1 flex flex-col min-w-0 min-h-[380px] lg:min-h-0 shrink-0 lg:shrink overflow-hidden">
 
           {/* Top toolbar */}
-          <div className="h-11 shrink-0 border-b border-border/40 flex items-center px-3 gap-3 bg-card/30 overflow-x-auto scrollbar-none whitespace-nowrap">
+          <div className="h-11 shrink-0 border-b border-border/40 flex items-center px-2 lg:px-3 gap-2 lg:gap-3 bg-card/30 overflow-x-auto scrollbar-none whitespace-nowrap">
 
             {/* Symbol */}
-            <div className="flex items-center gap-1.5 pr-3 border-r border-border/40 shrink-0">
+            <div className="flex items-center gap-1.5 pr-2 lg:pr-3 border-r border-border/40 shrink-0">
               <div className="h-5 w-5 bg-primary/20 text-primary flex items-center justify-center rounded-full text-[9px] font-bold shrink-0">
                 {instrument.symbol[0]}
               </div>
-              <span className="font-bold text-sm">{instrument.symbol}</span>
+              <span className="font-bold text-xs lg:text-sm">{instrument.symbol}</span>
               <ChevronDown className="w-3 h-3 text-muted-foreground" />
             </div>
 
             {/* Timeframe dropdown */}
-            <div className="pr-3 border-r border-border/40 shrink-0">
+            <div className="pr-2 lg:pr-3 border-r border-border/40 shrink-0">
               <DropdownMenu>
-                <DropdownMenuTrigger className="flex items-center gap-1 outline-none text-sm font-bold hover:text-primary transition-colors">
+                <DropdownMenuTrigger className="flex items-center gap-1 outline-none text-xs lg:text-sm font-bold hover:text-primary transition-colors">
                   {timeframe} <ChevronDown className="w-3 h-3 text-muted-foreground" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="w-24">
-                  {["1m","3m","5m","15m","30m","1H","4H","1D","1W","1M"].map(t => (
+                  {["1m","2m","3m","5m","15m","30m","1H","4H","1D","1W","1M"].map(t => (
                     <DropdownMenuItem key={t} onClick={() => setTimeframe(t)}
                       className={cn(timeframe === t && "text-primary font-bold")}>
                       {t}
@@ -1577,7 +1577,7 @@ export default function MarketDetail() {
 
             {/* Spacer + Live price */}
             <div className="flex-1" />
-            <div className="flex items-center gap-3 text-xs shrink-0 bg-background/40 px-3 py-1.5 rounded-xl border border-border/10">
+            <div className="flex items-center gap-2 lg:gap-3 text-xs shrink-0 bg-background/40 px-2 lg:px-3 py-1 lg:py-1.5 rounded-xl border border-border/10">
             {priceData && (
               <div className="flex items-center gap-2">
                 <div className={cn(
@@ -2038,8 +2038,8 @@ export default function MarketDetail() {
         onDeny={() => setShowCommissionModal(false)}
       />
 
-      {/* ── AI BOT POPUP (bottom-right floating) ── */}
-      <div className="fixed bottom-2 right-2 sm:bottom-4 sm:right-5 flex flex-col items-end gap-2 z-50">
+      {/* ── AI BOT POPUP (bottom-right floating, positioned above mobile order bar on small screens) ── */}
+      <div className="fixed bottom-[176px] right-2.5 lg:bottom-4 lg:right-5 flex flex-col items-end gap-2 z-50">
         <QuantEdgeModal
           showAiBotPopup={showAiBotPopup}
           setShowAiBotPopup={setShowAiBotPopup}
@@ -2088,7 +2088,7 @@ export default function MarketDetail() {
           <button
             onClick={handleOpenBotPopup}
             className={cn(
-              "relative w-14 h-14 text-white rounded-full flex items-center justify-center shadow-[0_0_20px_rgba(37,99,235,0.3)] hover:scale-105 hover:rotate-12 transition-all duration-300 cursor-pointer",
+              "relative w-11 h-11 lg:w-14 lg:h-14 text-white rounded-full flex items-center justify-center shadow-[0_0_20px_rgba(37,99,235,0.3)] hover:scale-105 hover:rotate-12 transition-all duration-300 cursor-pointer",
               isUnlimited || canUseAi
                 ? "bg-gradient-to-tr from-primary to-indigo-600 border border-white/20"
                 : "bg-gradient-to-tr from-rose-700 to-rose-600 border border-white/10",
@@ -2096,7 +2096,7 @@ export default function MarketDetail() {
             )}
             title="Click to Refresh AI Bot Analysis"
           >
-            <BrainCircuit className={cn("w-7 h-7", (showAiBotPopup || isAiRefreshing) && "animate-pulse")} />
+            <BrainCircuit className={cn("w-5 h-5 lg:w-7 lg:h-7", (showAiBotPopup || isAiRefreshing) && "animate-pulse")} />
             {isAiRefreshing ? (
               <div className="absolute -top-1 -right-1 w-4 h-4 bg-sky-500 text-white rounded-full flex items-center justify-center border-2 border-card shadow">
                 <RefreshCw className="w-2.5 h-2.5 animate-spin" />
@@ -2112,37 +2112,145 @@ export default function MarketDetail() {
 
 
 
-      {/* ── MOBILE TRADING BAR (v2.0 BEST EXPERIENCE) ── */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-card/90 backdrop-blur-xl border-t border-white/5 p-4 pb-8 flex flex-col gap-3 shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
-         <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-2">
-               <div className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">Investment</div>
-               <div className="flex items-center bg-white/5 rounded-full px-3 py-1 border border-white/5">
-                  <span className="text-xs font-black text-primary">${tradeAmount}</span>
-               </div>
+      {/* ── MOBILE TRADING BAR (v2.0 WITH LIVE AI PREDICTION PARITY) ── */}
+      {(() => {
+        const mobDir = aiConfluenceState.currentTfDir || stableBankDir;
+        const mobNoTrade = aiConfluenceState.isNoTrade;
+        const mobConf = Math.round(aiConfluenceState.conf || 0);
+        const mobLead = (prediction as any)?.earlyLead || null;
+        const mobMsgLower = String(prediction?.message || "").toLowerCase();
+        const mobWaitText = mobMsgLower.includes("shock")
+          ? "⏸ AI WAIT · VOLATILITY SHOCK"
+          : mobMsgLower.includes("chop")
+            ? "⏸ AI WAIT · CHOP FILTER"
+            : "⏸ AI WAIT · LOW EDGE";
+
+        return (
+          <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-card/95 backdrop-blur-xl border-t border-white/10 px-3 pt-2.5 pb-6 flex flex-col gap-2 shadow-[0_-10px_40px_rgba(0,0,0,0.6)]">
+            {/* Live AI Status Banner + MTF Summary */}
+            <div
+              onClick={handleOpenBotPopup}
+              className={cn(
+                "px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-bold flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all",
+                mobNoTrade
+                  ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                  : mobDir === "BUY"
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                    : "bg-rose-500/15 border-rose-500/35 text-rose-300"
+              )}
+            >
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+                <span className="truncate">
+                  {mobNoTrade
+                    ? mobWaitText
+                    : mobLead === "PRE_MOVE_BUY"
+                      ? `⚡ EARLY LEAD UP · ${mobConf}%`
+                      : mobLead === "PRE_MOVE_SELL"
+                        ? `⚡ EARLY LEAD DOWN · ${mobConf}%`
+                        : mobDir === "BUY"
+                          ? `🔥 AI CALL (UP) · ${mobConf}%`
+                          : `⚡ AI PUT (DOWN) · ${mobConf}%`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0 ml-2">
+                {mobNoTrade ? (
+                  <span>{mobDir === "BUY" ? "UP" : "DOWN"} LEAN {mobConf ? `(${mobConf}%)` : ""}</span>
+                ) : (
+                  <>
+                    {(["1m", "5m", "15m", "1H"] as const).map(mtfKey => {
+                      const s = aiConfluenceState.displayedTfSigs[mtfKey];
+                      return (
+                        <span
+                          key={mtfKey}
+                          className={cn(
+                            "px-1 py-0.5 rounded text-[8px] font-black",
+                            s === "BUY" ? "bg-emerald-500/25 text-emerald-300" : "bg-rose-500/25 text-rose-300"
+                          )}
+                        >
+                          {mtfKey}{s === "BUY" ? "↑" : "↓"}
+                        </span>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
             </div>
-            <div className="text-[10px] font-black uppercase text-emerald-400 tracking-widest">+85% PAYOUT</div>
-         </div>
-         
-         <div className="flex gap-3">
-            <button
-               id="mobile-btn-up"
-               disabled={placeTrade.isPending}
-               onClick={() => handlePlaceTrade("BUY")}
-               className="flex-1 h-14 bg-[#0eb977] hover:bg-[#12c481] text-white flex items-center justify-center gap-3 rounded-2xl font-black text-lg shadow-[0_4px_20px_rgba(14,185,119,0.3)] transition-all active:scale-95"
-            >
-               <TrendingUp className="w-6 h-6" /> UP
-            </button>
-            <button
-               id="mobile-btn-down"
-               disabled={placeTrade.isPending}
-               onClick={() => handlePlaceTrade("SELL")}
-               className="flex-1 h-14 bg-[#f43f5e] hover:bg-[#fb4b68] text-white flex items-center justify-center gap-3 rounded-2xl font-black text-lg shadow-[0_4px_20px_rgba(244,63,94,0.3)] transition-all active:scale-95"
-            >
-               <TrendingDown className="w-6 h-6" /> DOWN
-            </button>
-         </div>
-      </div>
+
+            {/* Amount Controls + Payout */}
+            <div className="flex items-center justify-between px-0.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-black uppercase text-muted-foreground tracking-wider">Amount</span>
+                <div className="flex items-center gap-1 bg-white/5 rounded-full px-1.5 py-0.5 border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setTradeAmount(Math.max(1, tradeAmount - 5))}
+                    className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-black text-muted-foreground hover:text-white hover:bg-white/10"
+                  >
+                    -
+                  </button>
+                  <span className="text-xs font-black text-primary px-1">${tradeAmount}</span>
+                  <button
+                    type="button"
+                    onClick={() => setTradeAmount(tradeAmount + 5)}
+                    className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-black text-muted-foreground hover:text-white hover:bg-white/10"
+                  >
+                    +
+                  </button>
+                </div>
+                <span className="text-[10px] font-bold text-muted-foreground uppercase">{timeframe}</span>
+              </div>
+              <div className="text-[10px] font-black uppercase text-emerald-400 tracking-wider">
+                +{fmtUsd(tradeAmount * 0.85)} (85%)
+              </div>
+            </div>
+
+            {/* UP / DOWN Trade Buttons with AI Highlights */}
+            <div className="flex gap-2.5">
+              <button
+                id="mobile-btn-up"
+                disabled={placeTrade.isPending}
+                onClick={() => handlePlaceTrade("BUY")}
+                className={cn(
+                  "flex-1 h-14 text-white flex flex-col items-center justify-center rounded-2xl font-black transition-all active:scale-95",
+                  !mobNoTrade && mobDir === "BUY"
+                    ? "bg-[#0eb977] hover:bg-[#12c481] shadow-[0_0_22px_rgba(14,185,119,0.45)] ring-2 ring-emerald-300 ring-offset-1 ring-offset-background"
+                    : "bg-[#0eb977]/65 hover:bg-[#0eb977] opacity-80"
+                )}
+              >
+                <div className="flex items-center gap-1.5 text-base leading-none">
+                  <TrendingUp className="w-5 h-5" /> UP
+                </div>
+                {!mobNoTrade && mobDir === "BUY" && (
+                  <span className="mt-1 text-[8px] bg-black/50 px-2 py-0.5 rounded-full text-emerald-200 font-black border border-emerald-400/50 animate-pulse">
+                    {mobLead === "PRE_MOVE_BUY" ? "⚡ EARLY LEAD" : "🔥 AI CALL"} {mobConf ? `· ${mobConf}%` : ""}
+                  </span>
+                )}
+              </button>
+              <button
+                id="mobile-btn-down"
+                disabled={placeTrade.isPending}
+                onClick={() => handlePlaceTrade("SELL")}
+                className={cn(
+                  "flex-1 h-14 text-white flex flex-col items-center justify-center rounded-2xl font-black transition-all active:scale-95",
+                  !mobNoTrade && mobDir === "SELL"
+                    ? "bg-[#f43f5e] hover:bg-[#fb4b68] shadow-[0_0_22px_rgba(244,63,94,0.45)] ring-2 ring-rose-300 ring-offset-1 ring-offset-background"
+                    : "bg-[#f43f5e]/65 hover:bg-[#f43f5e] opacity-80"
+                )}
+              >
+                <div className="flex items-center gap-1.5 text-base leading-none">
+                  <TrendingDown className="w-5 h-5" /> DOWN
+                </div>
+                {!mobNoTrade && mobDir === "SELL" && (
+                  <span className="mt-1 text-[8px] bg-black/50 px-2 py-0.5 rounded-full text-rose-200 font-black border border-rose-400/50 animate-pulse">
+                    {mobLead === "PRE_MOVE_SELL" ? "⚡ EARLY LEAD" : "⚡ AI PUT"} {mobConf ? `· ${mobConf}%` : ""}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Bank Liquidity Sweep Modal Dialog */}
       <BankLiquidityPopUp
