@@ -13,6 +13,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { BankLiquidityPopUp, type BankLiquiditySweepData } from "./BankLiquidityPopUp";
+import { ForexSessionBox } from "./market/ForexSessionBox";
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -554,6 +555,14 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
               <div className="sm:ml-auto text-sm text-muted-foreground">No signal on last candle</div>
             )}
           </div>
+
+          {/* Live DST-Aware IST Forex Session & Entry Analyzer */}
+          <ForexSessionBox
+            symbol={symbol}
+            candles={candles}
+            signalDir={signal?.direction}
+            confidence={signal?.confidence}
+          />
 
           {/* SL / TP Grid with Points & Pips + Bank Sweep Analytics */}
           {signal && (() => {

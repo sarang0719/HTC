@@ -2147,6 +2147,7 @@ export default function MarketDetail() {
           totalRemaining={totalRemaining}
           toast={toast}
           persistentMtfDetails={persistentMtfDetails}
+          candles={base1mCandles?.length >= 5 ? base1mCandles : chartCandles}
         />
 
         {/* Floating Bot Icon */}
