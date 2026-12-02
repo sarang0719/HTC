@@ -647,19 +647,20 @@ export default function MarketDetail() {
       "15m": isGold ? 10.00 : 5.00,
       "1H": isGold ? 18.00 : 10.00,
     };
-    const minTp = isBtc ? 300.00 : (tfMinTpMap[timeframe] || (isGold ? 3.00 : 1.50));
-    const tpMult = is3to1 ? 3.0 : 1.8;
-    const slMult = 1.5;
-
-    const tpDistVal = Math.max(minTp, atrNum * tpMult);
-    const slDistVal = Math.max(isGold ? (timeframe === "1H" ? 10.00 : timeframe === "15m" ? 5.00 : 2.50) : 1.50, atrNum * slMult);
+    // Fallback only (server normally supplies levels): same in-candle ATR multiples as the server
+    // (TP 1.0 ATR / SL 0.6 ATR). The old fixed floors ($300 BTC TP on 1m) were ~10x a 1m move.
+    void tfMinTpMap; void is3to1;
+    const tpDistVal = atrNum * 1.0;
+    const slDistVal = atrNum * 0.6;
 
     const liveAnchor = displayPrice > 0 ? displayPrice : (prediction?.entryPrice ?? 0);
     let epVal = prediction?.entryPrice ?? liveAnchor;
     if (displayPrice > 0 && epVal > 0 && Math.abs(epVal - displayPrice) / displayPrice > 0.02) {
       epVal = displayPrice;
     }
-    const isBuy = aiConfluenceState.currentTfDir === "BUY";
+    // Levels must follow the AI's actual call for this candle (not a separate MTF state)
+    const predDir = (prediction as any)?.constant_direction || prediction?.direction;
+    const isBuy = predDir === "BUY" || predDir === "SELL" ? predDir === "BUY" : aiConfluenceState.currentTfDir === "BUY";
     let tpVal = prediction?.targetPrice ?? (isBuy ? epVal + tpDistVal : epVal - tpDistVal);
     let slVal = prediction?.stopLossPrice ?? (isBuy ? epVal - slDistVal : epVal + slDistVal);
     const tpInvalid =
@@ -691,7 +692,9 @@ export default function MarketDetail() {
     prediction?.entryPrice,
     prediction?.targetPrice,
     prediction?.stopLossPrice,
-    aiConfluenceState.isBuy
+    prediction?.direction,
+    (prediction as any)?.constant_direction,
+    aiConfluenceState.currentTfDir
   ]);
 
   // --- Real-Time XAUUSD & BTCUSD TP-Hit Indication (Soft Cat = BUY, Soft Coin = SELL) ---
@@ -1012,6 +1015,9 @@ export default function MarketDetail() {
             mtfAlignment: aiData.mtf_alignment || "3/4",
             modelVersion: aiData.model_version || "v3",
             liveTrackRecord: aiData.live_track_record,
+            levels: aiData.levels,
+            predictedCandle: aiData.predicted_candle,
+            secondsRemaining: aiData.seconds_remaining,
             rawConfidence: aiData.raw_confidence,
             confidenceBucket: aiData.confidence_bucket,
             probability: confidence,

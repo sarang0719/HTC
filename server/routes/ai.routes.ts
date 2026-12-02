@@ -8,6 +8,7 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
+import { applyCandleLevels, applyConfirmationGate, candleWindow, closedBarsOnly, getLock, lockKey, setLock } from "../candle-signal";
 
 const router = Router();
 
@@ -110,9 +111,9 @@ function mlAppSymbol(market: string): { app: string; bin: string; other: string 
   return null;
 }
 
-async function fetchMlBars(binSym: string): Promise<MlBar[] | null> {
+async function fetchMlBars(binSym: string, maxAgeMs = 2000): Promise<MlBar[] | null> {
   // limit 400 = Binance weight 2; cached 2s and shared by every viewer
-  const k = await fetchBinanceKlinesFast(binSym, "1m", 400);
+  const k = await fetchBinanceKlinesFast(binSym, "1m", 400, maxAgeMs);
   if (!k || k.length < 270) return null;
   return k.map((x: any) => ({
     ts: Number(x.time) * 1000,
@@ -122,14 +123,22 @@ async function fetchMlBars(binSym: string): Promise<MlBar[] | null> {
   }));
 }
 
-async function getMlPrediction(market: string, tf: string): Promise<MlPrediction | null> {
+async function getMlPrediction(market: string, tf: string, candleOpenSec: number): Promise<MlPrediction | null> {
   const tfl = tf.toLowerCase();
   const sym = mlAppSymbol(market);
   if (!sym || tfl !== "1m") return null;
   try {
-    const [bars, other] = await Promise.all([fetchMlBars(sym.bin), fetchMlBars(sym.other)]);
+    // previewSecs=0: always predict the candle that is starting, from fully closed bars
+    let [bars, other] = await Promise.all([fetchMlBars(sym.bin), fetchMlBars(sym.other)]);
     if (!bars || !other) return null;
-    return runMlPrediction(sym.app, bars, other);
+    let ml = runMlPrediction(sym.app, bars, other, Date.now(), 0);
+    if (ml && ml.target_candle_open < candleOpenSec) {
+      // cached klines are from the previous candle → refetch once, uncached
+      [bars, other] = await Promise.all([fetchMlBars(sym.bin, 0), fetchMlBars(sym.other, 0)]);
+      if (!bars || !other) return null;
+      ml = runMlPrediction(sym.app, bars, other, Date.now(), 0);
+    }
+    return ml && ml.target_candle_open === candleOpenSec ? ml : null;
   } catch (e) {
     console.error("[ML] prediction failed", e);
     return null;
@@ -212,15 +221,27 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     scorePendingFromCandles(market, tf, candles);
 
     const forceRefresh = Boolean(req.body?.force || req.query?.force === "true");
-    // Shared key per market/timeframe/bar: every viewer of the same chart reuses ONE computation
-    const cacheKey = `${market}_${tf}_${lastTs}`;
     const now = Date.now();
 
-    // 1. Short-lived shared cache (force = pre-close/open refresh → accept only very fresh results)
-    const cached = predictionCache.get(cacheKey);
-    const maxAgeMs = forceRefresh ? 400 : 1500;
-    if (cached && now - cached.createdAt < maxAgeMs) {
-      return res.json(cached.data);
+    // ONE call per candle: made from closed bars when the candle starts, then held until it closes.
+    // Re-polls (every few seconds from every viewer) return the same locked call → no mid-candle flips.
+    const win = candleWindow(tf);
+    const key = lockKey(market, tf, win.openSec);
+    const respond = (data: any) => res.json({
+      ...data,
+      locked_for_candle: true,
+      candle_open: win.openSec,
+      candle_close: win.closeSec,
+      seconds_remaining: Math.max(0, win.closeSec - Math.floor(Date.now() / 1000)),
+      live_track_record: getTrackRecord(market, tf),
+    });
+
+    const locked = getLock(key);
+    if (locked) return respond(locked);
+
+    const closed = closedBarsOnly(candles, win.openSec);
+    if (!Array.isArray(closed) || closed.length < 15) {
+      return res.status(503).json({ message: "Not enough closed candles yet — prediction paused", signal: "NO TRADE", market, timeframe: tf });
     }
 
     // Check if local Python AI should be queried (skip 127.0.0.1 probe on single-container Render free tier unless PYTHON_AI_URL is configured)
@@ -228,19 +249,19 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
     const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
 
-    // 2. In-flight deduplication covers the WHOLE pipeline (Python → Node fallback), forced or not
-    let predictionPromise = inFlightPredictions.get(cacheKey);
+    // In-flight deduplication: concurrent first requests in a candle share ONE computation
+    let predictionPromise = inFlightPredictions.get(key);
     if (!predictionPromise) {
       predictionPromise = (async () => {
         const [livePx, ml] = await Promise.all([
           resolveLiveExecutionPrice(market, binSym, explicitPx),
-          getMlPrediction(market, tf),
+          getMlPrediction(market, tf, win.openSec),
         ]);
         let data: any = null;
 
         // Trained LightGBM model (1m BTC/XAU) is authoritative when available; Python is skipped
         if (ml) {
-          data = await computeNodeQuantPrediction(market, tf, candles, livePx, forceRefresh, ml);
+          data = await computeNodeQuantPrediction(market, tf, closed, livePx, forceRefresh, ml);
         }
 
         if (!data && !skipLocalPyOnRender) {
@@ -254,7 +275,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
                 market,
                 timeframe: tf,
                 ...(livePx ? { currentPrice: livePx } : {}),
-                candles,
+                candles: closed,
                 force: forceRefresh
               }),
               signal: AbortSignal.timeout(8000),
@@ -269,25 +290,42 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         }
 
         if (!data) {
-          data = await computeNodeQuantPrediction(market, tf, candles, livePx, forceRefresh);
+          data = await computeNodeQuantPrediction(market, tf, closed, livePx, forceRefresh);
         }
 
+        // The call is FOR the candle that is starting now
+        data.target_candle_open = win.openSec;
         data = applyLiveTrackRecord(data, market, tf, lastTs);
+        data = applyConfirmationGate(data);
+        data = applyCandleLevels(data, market, tf, closed);
+        // Keep the active timeframe's MTF entry consistent with the final call
+        const tfKey = tf.toLowerCase() === "60m" ? "1h" : tf.toLowerCase();
+        if (data.mtf_details?.[tfKey] && (data.constant_direction === "BUY" || data.constant_direction === "SELL")) {
+          data.mtf_details[tfKey] = {
+            ...data.mtf_details[tfKey],
+            signal: data.constant_direction,
+            predicted_color: data.constant_direction === "BUY" ? "GREEN" : "RED",
+            confidence: data.confidence,
+          };
+          if (data.mtf) data.mtf[tfKey] = data.constant_direction;
+        }
+
+        setLock(key, data, win.closeSec);
         prunePredictionCache();
-        predictionCache.set(cacheKey, { data, createdAt: Date.now(), expiresAt: Date.now() + 1500 });
+        predictionCache.set(key, { data, createdAt: Date.now(), expiresAt: win.closeSec * 1000 });
         return data;
       })().finally(() => {
-        inFlightPredictions.delete(cacheKey);
+        inFlightPredictions.delete(key);
       });
-      inFlightPredictions.set(cacheKey, predictionPromise);
+      inFlightPredictions.set(key, predictionPromise);
     }
 
     try {
       const prediction = await predictionPromise;
-      return res.status(200).json(prediction);
+      return respond(prediction);
     } catch (nodeErr) {
       // Fallback: Check for a recent (<120s) cached prediction strictly matching BOTH market AND timeframe
-      const exactPrefix = `${market}_${tf}_`;
+      const exactPrefix = `${market.toUpperCase()}|${tf.toLowerCase()}|`;
       for (const [k, v] of Array.from(predictionCache.entries())) {
         if (k.startsWith(exactPrefix) && v?.data?.signal && (now - v.createdAt) < 120000) {
           return res.json(v.data);

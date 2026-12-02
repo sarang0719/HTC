@@ -806,6 +806,31 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                   </span>
                 </div>
               </div>
+              {/* Measured in-candle probabilities for these levels + expected candle shape */}
+              {(() => {
+                const lv = prediction?.levels;
+                const pc = prediction?.predictedCandle;
+                if (!lv && !pc) return null;
+                const fmt = (v: number) => (v >= 10 ? v.toFixed(2) : v.toFixed(5));
+                return (
+                  <div className="rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-[9px] text-muted-foreground space-y-0.5" data-testid="level-probabilities">
+                    {typeof lv?.tp1_touch_pct === "number" && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+                        <span>TP1 reached <b className="text-emerald-300">{lv.tp1_touch_pct}%</b></span>
+                        <span>TP2 reached <b className="text-emerald-300">{lv.tp2_touch_pct}%</b></span>
+                        <span>SL hit <b className="text-rose-300">{lv.sl_touch_pct}%</b></span>
+                        <span>in-candle · n={lv.sample_signals}</span>
+                      </div>
+                    )}
+                    {pc && (
+                      <div className="font-mono">
+                        Expected candle: O {fmt(pc.open)} · H {fmt(pc.high)} · L {fmt(pc.low)} · C {fmt(pc.close)}
+                      </div>
+                    )}
+                    <div>Call locked for this candle{typeof prediction?.secondsRemaining === "number" ? ` · ${prediction.secondsRemaining}s left at last update` : ""}. Unfilled trades exit at candle close.</div>
+                  </div>
+                );
+              })()}
             </div>
           );
         })()}

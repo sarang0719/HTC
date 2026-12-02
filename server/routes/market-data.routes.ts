@@ -54,10 +54,10 @@ export async function fetchBinanceJson(
   return null;
 }
 
-export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, limit = 500) {
+export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, limit = 500, maxAgeMs = 2000) {
   const cKey = `${binSymbol}_${bInt}_${limit}`;
   const cached = klineFastCache.get(cKey);
-  if (cached && Date.now() - cached.ts < 2000) {
+  if (cached && Date.now() - cached.ts < maxAgeMs) {
     return cached.data;
   }
 

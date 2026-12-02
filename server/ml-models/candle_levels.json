@@ -1,0 +1,30 @@
+{
+ "_doc": "1m in-candle levels in ATR20 units from entry at candle open; touch rates measured out-of-sample on actionable ML signals (Jun-Dec 2026). Exit at TP2, SL, or candle close.",
+ "multipliers": {
+  "tp1_atr": 0.35,
+  "tp2_atr": 1.0,
+  "sl_atr": 0.6
+ },
+ "BTCUSD": {
+  "tp1_touch_pct": 53.3,
+  "tp2_touch_pct": 25.7,
+  "sl_touch_pct": 27.8,
+  "expectancy_atr": 0.159,
+  "median_favourable_atr": 0.412,
+  "median_adverse_atr": 0.066,
+  "median_close_atr": 0.114,
+  "win_pct": 58.2,
+  "n": 19485
+ },
+ "XAUUSD": {
+  "tp1_touch_pct": 46.4,
+  "tp2_touch_pct": 25.9,
+  "sl_touch_pct": 23.5,
+  "expectancy_atr": 0.175,
+  "median_favourable_atr": 0.252,
+  "median_adverse_atr": 0.007,
+  "median_close_atr": 0.087,
+  "win_pct": 59.1,
+  "n": 2576
+ }
+}
