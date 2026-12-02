@@ -562,9 +562,9 @@ def get_dedicated_timeframe_prediction(
         consensus_bonus = max(0, agree_count - 1) * 4.5
         raw_scaled = 50.0 + (win_ratio - 0.5) * 145.0 + consensus_bonus
         if agree_count <= 1:
-            raw_scaled = min(59.5, raw_scaled)
-        elif tree_pred is not None and not ml_agrees:
             raw_scaled = min(61.5, raw_scaled)
+        elif tree_pred is not None and not ml_agrees:
+            raw_scaled = min(63.0, raw_scaled)
         conf = round(float(np.clip(raw_scaled, 51.0, 88.0)), 1)
 
         regime = str(df_feat['market_regime'].iloc[-1]) if 'market_regime' in df_feat.columns else "RANGE"
@@ -917,7 +917,7 @@ async def get_prediction(req: PredictionRequest):
     low_p = float(latest_row['low'].values[0])
     vol_p = float(latest_row['volume'].values[0])
 
-    is_volatility_shock = (atr_exp >= 2.4)
+    is_volatility_shock = (atr_exp >= 2.5)
 
     # ── 7. Model Loading & Symbol-Specific Inference (Rule 9, 13, 15) ──
     model_name = f"{canonical_sym}_{tf_clean}"
@@ -1048,21 +1048,35 @@ async def get_prediction(req: PredictionRequest):
     aligned_count = sum(1 for tf_s in ["1m", "5m", "15m", "1h"] if mtf_dict.get(tf_s) == constant_dir)
     mtf_alignment_str = f"{aligned_count}/4"
 
+    # Fetch live L2 orderbook before Stage-2 gate so active institutional imbalance counts as a leading confirmation
+    decimals = 5 if (close_p < 10.0 or norm["is_forex"]) else 2
+    ob_book = fetch_orderbook_imbalance(mapped_market)
+    ob_imb_gate = float(ob_book.get("imbalance", 0.0)) if ob_book.get("live") else 0.0
+    has_ob_lead = (constant_dir == "BUY" and ob_imb_gate >= 0.14) or (constant_dir == "SELL" and ob_imb_gate <= -0.14)
+
+    # Apply MTF confluence & L2 boost BEFORE gating so 3/4 & 4/4 aligned setups aren't rejected as low edge
+    if aligned_count >= 4:
+        conf_val = min(89.5, conf_val + 6.0)
+    elif aligned_count == 3:
+        conf_val = min(85.0, conf_val + 3.5)
+    elif aligned_count == 2 and has_ob_lead:
+        conf_val = min(82.0, conf_val + 2.5)
+    conf_val = round(float(conf_val), 1)
+
     eff_ratio_val = float(latest_row['Efficiency_Ratio_10'].values[0]) if 'Efficiency_Ratio_10' in latest_row.columns else 0.35
     vol_surge_val = float(latest_row['Vol_Surge'].values[0]) if 'Vol_Surge' in latest_row.columns else 1.0
-    is_low_eff_chop = (eff_ratio_val < 0.22) and (vol_surge_val < 0.70)
-    is_weak_edge = conf_val < 58.0
+    is_low_eff_chop = (eff_ratio_val < 0.16) and (vol_surge_val < 0.55) and (aligned_count < 3) and (not has_ob_lead)
+    is_weak_edge = (
+        conf_val < 54.0 if aligned_count >= 3 else
+        (conf_val < 54.0 or (conf_val < 57.5 and not has_ob_lead) if aligned_count == 2 else conf_val < 60.5)
+    )
 
-    # Honest Stage-2 Scalp Meta-Gate: block noisy chop/split signals instead of inflating confidence
-    if is_volatility_shock or is_low_eff_chop or is_weak_edge or (aligned_count <= 2 and conf_val < 64.0) or (raw_model_sig == "NO TRADE" and aligned_count < 4):
+    # Honest Stage-2 Scalp Meta-Gate: block only true shock, dead chop, or genuine low edge without MTF/L2 lead
+    if is_volatility_shock or is_low_eff_chop or is_weak_edge or (raw_model_sig == "NO TRADE" and aligned_count < 3):
         signal = "NO TRADE"
-        conf_val = round(float(min(62.0, max(50.0, conf_val - (3.0 if is_low_eff_chop else 0.0)))), 1)
+        conf_val = round(float(min(60.0, max(50.0, conf_val - (3.0 if is_low_eff_chop else 0.0)))), 1)
     else:
         signal = constant_dir
-        if aligned_count >= 4:
-            conf_val = round(float(min(89.5, conf_val + 5.5)), 1)
-        elif aligned_count == 3:
-            conf_val = round(float(min(85.0, conf_val + 3.0)), 1)
 
     state_key = f"{canonical_sym}_{tf_clean}"
     DIRECTIONAL_STATE_REGISTRY[state_key] = {
@@ -1072,8 +1086,6 @@ async def get_prediction(req: PredictionRequest):
     current_tenure = 1
 
     # Ensure upcoming_candle predicted_color and structural liquidity-aware targets align with constant_dir
-    decimals = 5 if (close_p < 10.0 or norm["is_forex"]) else 2
-    ob_book = fetch_orderbook_imbalance(mapped_market)
     effective_live_px = req.currentPrice if (req.currentPrice is not None and req.currentPrice > 0) else ob_book.get("mid_price")
     struct_levels = compute_structural_levels(
         df,

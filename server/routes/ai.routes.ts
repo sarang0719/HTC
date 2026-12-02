@@ -727,24 +727,28 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     if (avgTr21 > 0) rawAtrShock = lastTr / avgTr21;
   }
 
-  const isLowEffChop = effRatio < 0.22 && volSurge < 0.70;
-  const isRawVolShock = rawAtrShock >= 2.35;
-  const isWeakEdge = conf < 58.0;
+  // Apply MTF & pre-move confluence calibration BEFORE gating so 3/4 & 4/4 aligned setups aren't rejected as low edge
+  if (aligned >= 4) conf = Math.min(89.5, conf + 6.0);
+  else if (aligned === 3) conf = Math.min(85.0, conf + 3.5);
+  else if (aligned === 2 && activeEval.earlyLead) conf = Math.min(82.0, conf + 2.5);
+
+  const isLowEffChop = effRatio < 0.16 && volSurge < 0.55 && aligned < 3 && !activeEval.earlyLead;
+  const isRawVolShock = rawAtrShock >= 2.5;
+  const isWeakEdge = aligned >= 3
+    ? conf < 54.0
+    : (aligned === 2 ? (conf < 54.0 || (conf < 57.0 && !activeEval.earlyLead)) : conf < 60.0);
   let sig: "BUY" | "SELL" | "NO TRADE" = leanDir;
 
-  if (isRawVolShock || isLowEffChop || isWeakEdge || (aligned <= 2 && conf < 64.0)) {
+  if (isRawVolShock || isLowEffChop || isWeakEdge) {
     sig = "NO TRADE";
-    conf = Math.min(62.0, Math.max(50.0, conf - (isLowEffChop || isRawVolShock ? 3.5 : 0.0)));
+    conf = Math.min(60.0, Math.max(50.0, conf - (isLowEffChop || isRawVolShock ? 3.5 : 0.0)));
     reasons.unshift(
       isRawVolShock
         ? `Stage-2 Volatility Shock Guard (${rawAtrShock.toFixed(1)}x ATR spike) — wait`
         : isLowEffChop
-          ? "Stage-2 Chop Filter: Low directional efficiency — wait"
-          : `Stage-2 Gate: Weak edge (${aligned}/4 MTF, ${conf.toFixed(1)}%) — wait for alignment`
+          ? "Stage-2 Chop Filter: Dead low-volume range — wait"
+          : `Stage-2 Gate: Low directional edge (${aligned}/4 MTF, ${conf.toFixed(1)}%) — wait`
     );
-  } else {
-    if (aligned >= 4) conf = Math.min(89.5, conf + 5.5);
-    else if (aligned === 3) conf = Math.min(85.0, conf + 3.0);
   }
   conf = Number(conf.toFixed(1));
 

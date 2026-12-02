@@ -142,7 +142,13 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
       {/* BIG UP / DOWN BUTTONS WITH AI RECOMMENDATIONS */}
       {isNoTrade && (
         <div className="mb-2 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300 flex items-center justify-between">
-          <span>⏸ AI WAIT · LOW-EDGE CHOP</span>
+          <span>
+            {String(prediction?.message || "").toLowerCase().includes("shock")
+              ? "⏸ AI WAIT · VOLATILITY SHOCK"
+              : String(prediction?.message || "").toLowerCase().includes("chop")
+                ? "⏸ AI WAIT · CHOP FILTER"
+                : "⏸ AI WAIT · LOW EDGE"}
+          </span>
           <span>
             {stableBankDir === "BUY" ? "UP" : "DOWN"} LEAN {confidence ? `(${Math.round(confidence)}%)` : ""}
           </span>

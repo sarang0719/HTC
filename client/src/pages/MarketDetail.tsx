@@ -983,6 +983,7 @@ export default function MarketDetail() {
       lastLivePredictMsRef.current = 0;
       lastPreCloseBucketRef.current = 0;
       lastOpenBucketRef.current = 0;
+      lastWsCandleMsRef.current = 0;
     }
 
     // Candle duration in seconds
@@ -999,6 +1000,23 @@ export default function MarketDetail() {
 
     const fetchPythonPrediction = async (liveCandles?: any[], fallbackPred?: any, forceFresh = false) => {
       try {
+        let effectiveCandles = liveCandles;
+        // In TradingView Pro mode LiveTradingChart isn't mounted, so pull fresh history when WS stream is idle
+        if (forceFresh && Date.now() - lastWsCandleMsRef.current >= 3500) {
+          try {
+            const hRes = await fetch(`/api/market-data/history/${symbol}?interval=${timeframe}`);
+            if (hRes.ok) {
+              const hd = await hRes.json();
+              const hc = hd.results || hd.candles || (Array.isArray(hd) ? hd : []);
+              if (hc && hc.length >= 5) {
+                effectiveCandles = hc;
+                candlesRef.current = hc;
+                setChartCandles(hc);
+              }
+            }
+          } catch {}
+        }
+
         const freshPx = livePriceLatestRef.current;
         const payload: any = {
           market: symbol || "BTCUSD",
@@ -1006,8 +1024,8 @@ export default function MarketDetail() {
           currentPrice: freshPx > 0 ? freshPx : undefined,
           force: forceFresh
         };
-        if (liveCandles && liveCandles.length >= 5) {
-          payload.candles = liveCandles.slice(-250).map((c: any) => ({
+        if (effectiveCandles && effectiveCandles.length >= 5) {
+          payload.candles = effectiveCandles.slice(-250).map((c: any) => ({
             timestamp: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0
           }));
         }
@@ -1145,7 +1163,6 @@ export default function MarketDetail() {
       if (!candles || candles.length < 5) return;
       if (isPredictingRef.current && !force) return;
 
-      lastWsCandleMsRef.current = Date.now();
       const latestBar = candles[candles.length - 1];
       if (!latestBar) return;
 
@@ -1618,6 +1635,7 @@ export default function MarketDetail() {
                     if (price > 0) setLivePrice(price);
                   }}
                   onCandleUpdate={(candles) => {
+                    lastWsCandleMsRef.current = Date.now();
                     candlesRef.current = candles;
                     if (candles && candles.length > 0) {
                       setChartCandles(candles);
