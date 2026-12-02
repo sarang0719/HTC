@@ -24,8 +24,9 @@ interface TradingOrderPanelProps {
 }
 
 /** Small AI indicator inside the UP / DOWN buttons: shown only on the side the AI points to. */
-const AiChip: React.FC<{ dir: "BUY" | "SELL"; lean: "BUY" | "SELL"; prob?: number | null; isNoTrade?: boolean }> = ({ dir, lean }) => {
+const AiChip: React.FC<{ dir: "BUY" | "SELL"; lean: "BUY" | "SELL"; prob?: number | null; isNoTrade?: boolean }> = ({ dir, lean, isNoTrade }) => {
   if (lean !== dir) return null;
+  const strong = !isNoTrade;
   return (
     <span
       className={
@@ -34,7 +35,7 @@ const AiChip: React.FC<{ dir: "BUY" | "SELL"; lean: "BUY" | "SELL"; prob?: numbe
       }
       data-testid={`ai-chip-${dir === "BUY" ? "up" : "down"}`}
     >
-      {dir === "BUY" ? "▲ AI UP" : "▼ AI DOWN"}
+      {dir === "BUY" ? "▲ AI UP" : "▼ AI DOWN"}{strong ? " ✓ STRONG" : " · WEAK"}
     </span>
   );
 };
@@ -145,7 +146,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
         <p className="text-[9px] text-muted-foreground mt-1.5 px-0.5">
           Chart shows{" "}
           <span className="text-foreground font-semibold">{timeframe}</span>{" "}
-          candles · trade closes at next candle
+          candles · trade settles at this candle's close (the candle the AI predicts)
         </p>
       </div>
 
@@ -171,7 +172,10 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
         data-testid="ai-direction-banner"
       >
         <span>AI DIRECTION · {timeframe}</span>
-        <span>{stableBankDir === "BUY" ? "▲ UP (BUY)" : "▼ DOWN (SELL)"}</span>
+        <span>
+          {stableBankDir === "BUY" ? "▲ UP (BUY)" : "▼ DOWN (SELL)"}
+          <span className={isNoTrade ? "opacity-70" : ""}>{isNoTrade ? " · WEAK" : " ✓ STRONG"}</span>
+        </span>
       </div>
       <div className="flex flex-col gap-2 relative">
         <button

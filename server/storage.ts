@@ -643,7 +643,18 @@ export class DatabaseStorage implements IStorage {
     const risk = await this.checkRiskManagement(userId);
     if (!risk.allowed) throw new Error(risk.reason);
 
-    const expiresAt = new Date(Date.now() + input.durationSeconds * 1000);
+    // User trades on a candle timeframe settle at that candle's CLOSE — the same candle the AI
+    // predicts. (Previously click + duration, so a late click was judged on the next candle.)
+    // If too little of the current candle is left, roll to the next candle's close.
+    const dur = Number(input.durationSeconds);
+    const placedBy = (input as any).placedBy || "USER";
+    let expiresAt = new Date(Date.now() + dur * 1000);
+    if (placedBy === "USER" && [60, 180, 300, 900, 1800, 3600].includes(dur)) {
+      const nowSec = Date.now() / 1000;
+      let close = Math.ceil(nowSec / dur) * dur;
+      if (close - nowSec < Math.max(5, dur * 0.15)) close += dur;
+      expiresAt = new Date(close * 1000);
+    }
     const [order] = await db
       .insert(timeBasedOrders)
       .values({

@@ -343,7 +343,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               </span>
             </div>
             <span className="text-[11px] font-black uppercase tracking-tight">
-              {currentTfDir === "BUY" ? "▲ BUY (UP)" : "▼ SELL (DOWN)"}
+              {currentTfDir === "BUY" ? "▲ BUY (UP)" : "▼ SELL (DOWN)"}{isNoTrade ? " · WEAK" : " ✓ STRONG"}
             </span>
           </div>
 
@@ -423,7 +423,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                 >
                   <span className="text-[8px] font-black uppercase text-muted-foreground">{tf}</span>
                   <span className="text-[9.5px] font-black font-mono">
-                    {sig === "BUY" ? "▲ BUY" : "▼ SELL"}
+                    {sig === "BUY" ? "▲ BUY" : "▼ SELL"}{isActionable ? " ✓" : ""}
                   </span>
 
                 </div>
