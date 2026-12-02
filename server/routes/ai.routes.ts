@@ -7,6 +7,7 @@ import { isAuthenticated } from "../auth";
 import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
+import { runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 
 const router = Router();
 
@@ -99,6 +100,40 @@ async function resolveLiveExecutionPrice(market: string, binSym: string, explici
     }
   } catch { }
   return undefined;
+}
+
+/** App symbol that has a trained 1m LightGBM model, or null. */
+function mlAppSymbol(market: string): { app: string; bin: string; other: string } | null {
+  const m = market.toUpperCase();
+  if (["XAUUSD", "GOLD", "PAXGUSD", "PAXGUSDT"].includes(m)) return { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
+  if (["BTCUSD", "BTCUSDT"].includes(m)) return { app: "BTCUSD", bin: "BTCUSDT", other: "PAXGUSDT" };
+  return null;
+}
+
+async function fetchMlBars(binSym: string): Promise<MlBar[] | null> {
+  // limit 400 = Binance weight 2; cached 2s and shared by every viewer
+  const k = await fetchBinanceKlinesFast(binSym, "1m", 400);
+  if (!k || k.length < 270) return null;
+  return k.map((x: any) => ({
+    ts: Number(x.time) * 1000,
+    open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume,
+    trades: typeof x.trades === "number" ? x.trades : NaN,
+    takerBuy: typeof x.taker_buy_vol === "number" ? x.taker_buy_vol : NaN,
+  }));
+}
+
+async function getMlPrediction(market: string, tf: string): Promise<MlPrediction | null> {
+  const tfl = tf.toLowerCase();
+  const sym = mlAppSymbol(market);
+  if (!sym || tfl !== "1m") return null;
+  try {
+    const [bars, other] = await Promise.all([fetchMlBars(sym.bin), fetchMlBars(sym.other)]);
+    if (!bars || !other) return null;
+    return runMlPrediction(sym.app, bars, other);
+  } catch (e) {
+    console.error("[ML] prediction failed", e);
+    return null;
+  }
 }
 
 // ── PROXY AI NEXT CANDLE PREDICTION ─────────────────────────
@@ -197,10 +232,18 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     let predictionPromise = inFlightPredictions.get(cacheKey);
     if (!predictionPromise) {
       predictionPromise = (async () => {
-        const livePx = await resolveLiveExecutionPrice(market, binSym, explicitPx);
+        const [livePx, ml] = await Promise.all([
+          resolveLiveExecutionPrice(market, binSym, explicitPx),
+          getMlPrediction(market, tf),
+        ]);
         let data: any = null;
 
-        if (!skipLocalPyOnRender) {
+        // Trained LightGBM model (1m BTC/XAU) is authoritative when available; Python is skipped
+        if (ml) {
+          data = await computeNodeQuantPrediction(market, tf, candles, livePx, forceRefresh, ml);
+        }
+
+        if (!data && !skipLocalPyOnRender) {
           const pyPort = process.env.PYTHON_PORT || "8008";
           const pythonAiUrl = configuredPyUrl || `http://127.0.0.1:${pyPort}`;
           try {
@@ -545,7 +588,7 @@ export function aggregateBars(bars: any[], groupN: number): any[] {
   return out.length >= 4 ? out : bars;
 }
 
-export async function computeNodeQuantPrediction(market: string, tf: string, candles: any[], livePrice?: number, forceRefresh = false) {
+export async function computeNodeQuantPrediction(market: string, tf: string, candles: any[], livePrice?: number, forceRefresh = false, ml?: MlPrediction | null) {
   const symUpper = (market || "XAUUSD").toUpperCase();
   const isGold = symUpper.includes("XAU") || symUpper.includes("GOLD") || symUpper.includes("PAXG");
   const isBtc = symUpper.includes("BTC");
@@ -656,9 +699,9 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   };
 
   const activeEval = tfNorm === "1m" ? tf1Eval : (tfNorm === "5m" ? tf5Eval : (tfNorm === "15m" ? tf15Eval : (tfNorm === "1h" ? tf1hEval : baseEval)));
-  const leanDir = activeEval.signal;
+  const leanDir = ml ? ml.direction : activeEval.signal;
   let conf = activeEval.conf;
-  const reasons = [...activeEval.reasons];
+  const reasons = ml && ml.direction !== activeEval.signal ? [] : [...activeEval.reasons];
 
   // Asset-adaptive weights (BTC weights L2 orderbook higher; Gold weights DXY inverse higher)
   if (ob.live && Math.abs(ob.imb) >= 0.08) {
@@ -731,6 +774,22 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
           ? "Stage-2 Chop Filter: Dead low-volume range — wait"
           : `Stage-2 Gate: Low directional edge (${aligned}/4 MTF, ${conf.toFixed(1)}%) — wait`
     );
+  }
+  // LightGBM override: direction + actionability from the walk-forward-validated model,
+  // confidence = that edge band's measured out-of-sample hit rate (a real win rate, not a score)
+  if (ml) {
+    reasons.length = 0;
+    if (ml.actionable) {
+      sig = ml.direction;
+      conf = ml.historical_hit_rate_pct;
+      reasons.push(`ML model: P(green) ${(ml.prob_up * 100).toFixed(1)}% · this edge band won ${ml.historical_hit_rate_pct}% out-of-sample (n=${ml.band_samples})`);
+    } else {
+      sig = "NO TRADE";
+      conf = ml.historical_hit_rate_pct;
+      reasons.push(`ML model: edge ${(ml.edge * 100).toFixed(1)}% below ${(ml.min_edge * 100).toFixed(0)}% threshold — ${ml.direction} lean too weak, wait`);
+    }
+    if (ml.provisional) reasons.push("Preview for the next candle — locks when it opens");
+    reasons.push(...activeEval.reasons.filter(() => activeEval.signal === ml.direction).slice(0, 2));
   }
   conf = Number(conf.toFixed(1));
 
@@ -903,7 +962,8 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     is_reversal: false,
     probabilities: { buy: Number((buyProbPct / 100).toFixed(3)), sell: Number((sellProbPct / 100).toFixed(3)), no_trade: isActionable ? 0.0 : 0.5 },
     model_probability: Number((conf / 100).toFixed(3)),
-    model_version: "quantedge_node_v4",
+    model_version: ml ? ml.model : "quantedge_node_v4",
+    ...(ml ? { ml_model: ml, target_candle_open: ml.target_candle_open, provisional: ml.provisional } : {}),
     regime: activeEval.regime,
     mtf: { "1m": mtfDetails["1m"].signal, "5m": mtfDetails["5m"].signal, "15m": mtfDetails["15m"].signal, "1h": mtfDetails["1h"].signal, "1H": mtfDetails["1h"].signal },
     mtf_details: mtfDetails,

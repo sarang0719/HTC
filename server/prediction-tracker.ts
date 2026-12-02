@@ -126,12 +126,17 @@ export function recordPrediction(params: {
   direction: Dir;
   confidence: number;
   actionable: boolean;
+  targetOpenSec?: number; // explicit target candle (ML model); default = bar after lastBarTs
 }): void {
   const lastTs = toSec(params.lastBarTs);
-  if (!lastTs || (params.direction !== "BUY" && params.direction !== "SELL")) return;
+  if (params.direction !== "BUY" && params.direction !== "SELL") return;
   const tfSecs = tfToSeconds(params.tf);
-  const targetOpenSec = lastTs + tfSecs;
-  if (Math.floor(Date.now() / 1000) >= targetOpenSec) return; // target already started
+  const explicit = toSec(params.targetOpenSec);
+  if (!lastTs && !explicit) return;
+  const targetOpenSec = explicit || lastTs + tfSecs;
+  // Explicit targets may be the candle that just opened: allow recording during its entry window
+  const graceSec = explicit ? Math.min(15, Math.floor(tfSecs / 4)) : 0;
+  if (Math.floor(Date.now() / 1000) >= targetOpenSec + graceSec) return;
 
   const pKey = `${statKey(params.symbol, params.tf)}|${targetOpenSec}`;
   if (!pending.has(pKey) && pending.size >= MAX_PENDING) {
@@ -205,7 +210,7 @@ export function applyLiveTrackRecord(pred: any, symbol: string, tf: string, last
   const actionable = engineSignal === "BUY" || engineSignal === "SELL";
 
   if (direction && isFinite(rawConf)) {
-    recordPrediction({ symbol, tf, lastBarTs, direction, confidence: rawConf, actionable });
+    recordPrediction({ symbol, tf, lastBarTs, direction, confidence: rawConf, actionable, targetOpenSec: pred.target_candle_open });
   }
 
   const key = statKey(symbol, tf);

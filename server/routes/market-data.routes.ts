@@ -70,7 +70,8 @@ export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, li
       low: parseFloat(d[3]),
       close: parseFloat(d[4]),
       volume: parseFloat(d[5] || 0),
-      taker_buy_vol: d.length > 9 ? parseFloat(d[9] || 0) : undefined
+      taker_buy_vol: d.length > 9 ? parseFloat(d[9] || 0) : undefined,
+      trades: d.length > 8 ? Number(d[8]) : undefined
     }));
     if (klineFastCache.size > 40) {
       const oldest = klineFastCache.keys().next().value;
