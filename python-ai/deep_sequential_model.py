@@ -412,12 +412,15 @@ def train_deep_sequence_model(
 DEEP_MODEL_CACHE: Dict[str, CandleSequenceTransformerBiLSTM] = {}
 
 def load_deep_sequence_model(symbol: str, timeframe: str) -> Optional[CandleSequenceTransformerBiLSTM]:
-    cache_key = f"{symbol}_{timeframe}"
+    alias_sym = "PAXGUSDT" if symbol in ("XAUUSD", "GOLD") else ("BTCUSDT" if symbol == "BTCUSD" else symbol)
+    cache_key = f"{alias_sym}_{timeframe}"
     if cache_key in DEEP_MODEL_CACHE:
         return DEEP_MODEL_CACHE[cache_key]
 
     model_dir = os.path.join(os.path.dirname(__file__), "saved_models")
     pt_path = os.path.join(model_dir, f"{symbol}_{timeframe}_deep.pt")
+    if not os.path.exists(pt_path):
+        pt_path = os.path.join(model_dir, f"{alias_sym}_{timeframe}_deep.pt")
 
     if not os.path.exists(pt_path):
         return None

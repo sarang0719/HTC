@@ -177,13 +177,28 @@ def train_model(
 
     return ensemble, accuracy, metadata
 
-def load_model(model_name: str) -> Tuple[Optional[Any], Optional[List[str]], Optional[Dict[str, Any]]]:
-    if model_name in MODEL_CACHE:
-        return MODEL_CACHE[model_name]
+def _canonical_model_name(model_name: str) -> str:
+    if model_name.startswith("XAUUSD_"):
+        return "PAXGUSDT_" + model_name[len("XAUUSD_"):]
+    if model_name.startswith("GOLD_"):
+        return "PAXGUSDT_" + model_name[len("GOLD_"):]
+    if model_name.startswith("BTCUSD_"):
+        return "BTCUSDT_" + model_name[len("BTCUSD_"):]
+    return model_name
 
-    model_path = os.path.join(MODEL_DIR, f"{model_name}.pkl")
-    feat_path = os.path.join(MODEL_DIR, f"{model_name}_features.pkl")
-    meta_path = os.path.join(MODEL_DIR, f"{model_name}_metadata.json")
+def load_model(model_name: str) -> Tuple[Optional[Any], Optional[List[str]], Optional[Dict[str, Any]]]:
+    canonical = _canonical_model_name(model_name)
+    for key in (model_name, canonical):
+        if key in MODEL_CACHE:
+            return MODEL_CACHE[key]
+
+    resolved_name = model_name
+    if not os.path.exists(os.path.join(MODEL_DIR, f"{model_name}.pkl")) and os.path.exists(os.path.join(MODEL_DIR, f"{canonical}.pkl")):
+        resolved_name = canonical
+
+    model_path = os.path.join(MODEL_DIR, f"{resolved_name}.pkl")
+    feat_path = os.path.join(MODEL_DIR, f"{resolved_name}_features.pkl")
+    meta_path = os.path.join(MODEL_DIR, f"{resolved_name}_metadata.json")
 
     if not os.path.exists(model_path) or not os.path.exists(feat_path):
         return None, None, None

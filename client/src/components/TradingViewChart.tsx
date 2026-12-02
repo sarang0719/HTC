@@ -25,9 +25,9 @@ const TV_SYMBOL: Record<string, string> = {
   SHIBUSDT: "BINANCE:SHIBUSDT",
   PEPEUSDT: "BINANCE:PEPEUSDT",
   NEARUSDT: "BINANCE:NEARUSDT",
-  // Metals & Commodities
-  XAUUSD:   "OANDA:XAUUSD",
-  GOLD:     "OANDA:XAUUSD",
+  // Metals & Commodities (matched 1:1 with Binance Spot Gold PAXGUSDT feed used by AI & order execution)
+  XAUUSD:   "BINANCE:PAXGUSDT",
+  GOLD:     "BINANCE:PAXGUSDT",
   PAXGUSDT: "BINANCE:PAXGUSDT",
   PAXGUSD:  "BINANCE:PAXGUSDT",
   XAGUSD:   "OANDA:XAGUSD",

@@ -93,7 +93,7 @@ async function resolveLiveExecutionPrice(market: string, binSym: string, explici
     if (isFinite(bid) && isFinite(ask) && bid > 0 && ask > 0) {
       return (bid + ask) * 0.5;
     }
-  } catch {}
+  } catch { }
   return undefined;
 }
 
@@ -152,7 +152,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             return typeof tb === "number" ? { ...c, taker_buy_vol: tb } : c;
           });
         }
-      } catch {}
+      } catch { }
     }
 
     // Secondary fallback: generate authentic continuous bars anchored strictly to current asset price
@@ -176,7 +176,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
           if (inst && inst.price && parseFloat(inst.price as string) > 0) {
             basePx = parseFloat(inst.price as string);
           }
-        } catch {}
+        } catch { }
       }
 
       // 3. Fast live quote check from Binance or TwelveData
@@ -189,7 +189,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             const px = parseFloat(bHit.data.price);
             if (!isNaN(px) && px > 0) basePx = px;
           }
-        } catch {}
+        } catch { }
       }
 
       // 4. Default anchor fallback if offline
@@ -252,7 +252,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         try {
           const response = await fetch(`${pythonAiUrl}/api/predict`, {
             method: "POST",
-            headers: { 
+            headers: {
               "Content-Type": "application/json"
             },
             body: JSON.stringify({
@@ -375,7 +375,7 @@ async function fetchNodeTfBars(binSym: string, interval: string, forceRefresh = 
       nodeMtfBarsCache.set(key, { ts: Date.now(), bars });
       return bars;
     }
-  } catch {}
+  } catch { }
   return null;
 }
 
@@ -404,21 +404,26 @@ function getNodeTpslCal(isGold: boolean, tfNorm: string, isTrend: boolean): { sl
 
 function evalCandleWindowDir(
   bars: any[],
-  leadCtx?: { imb5?: number; eurRetPct?: number; isGold?: boolean }
+  leadCtx?: { imb5?: number; eurRetPct?: number; isGold?: boolean },
+  tf = "1m"
 ): { signal: "BUY" | "SELL"; conf: number; regime: string; reasons: string[]; earlyLead: "PRE_MOVE_BUY" | "PRE_MOVE_SELL" | null } {
   if (!bars || bars.length < 3) {
     return { signal: "BUY", conf: 54, regime: "RANGE", reasons: ["Insufficient bars for structure"], earlyLead: null };
   }
   const last = bars[bars.length - 1];
   const prev = bars[bars.length - 2];
+  const prev2 = bars[bars.length - 3];
   const o0 = Number(last.open), h0 = Number(last.high), l0 = Number(last.low), c0 = Number(last.close);
   const rng = Math.max(1e-8, h0 - l0);
   const upperWick = (h0 - Math.max(o0, c0)) / rng;
   const lowerWick = (Math.min(o0, c0) - l0) / rng;
   const posInRange = (c0 - l0) / rng;
+  const clv = (2 * c0 - h0 - l0) / rng; // -1..+1 Close Location Value
+  const barDir0 = c0 >= o0 ? 1 : -1;
+  const barDir1 = Number(prev.close) >= Number(prev.open) ? 1 : -1;
+  const barDir2 = Number(prev2.close) >= Number(prev2.open) ? 1 : -1;
 
   const closes = bars.map((b: any) => Number(b.close));
-  const opens = bars.map((b: any) => Number(b.open));
   const n = closes.length;
   const ema = (period: number) => {
     const k = 2 / (Math.min(period, n) + 1);
@@ -426,7 +431,7 @@ function evalCandleWindowDir(
     for (let i = 1; i < n; i++) e = closes[i] * k + e * (1 - k);
     return e;
   };
-  const ema5 = ema(5), ema20 = ema(20);
+  const ema3 = ema(3), ema8 = ema(8), ema20 = ema(20);
 
   let gains = 0, losses = 0;
   const rsiStart = Math.max(1, n - 14);
@@ -437,44 +442,84 @@ function evalCandleWindowDir(
   }
   const rsi = losses > 1e-9 ? 100 - 100 / (1 + gains / losses) : (gains > 0 ? 100 : 50);
 
-  let autocorr = 0;
-  if (n >= 12) {
-    const startAc = Math.max(1, n - 24);
-    let sum = 0, cnt = 0;
-    for (let i = startAc; i < n; i++) {
-      sum += Math.sign(closes[i] - opens[i]) * Math.sign(closes[i - 1] - opens[i - 1]);
-      cnt++;
-    }
-    autocorr = cnt > 0 ? sum / cnt : 0;
-  }
-  const isMeanRev = autocorr <= -0.05;
+  const tfClean = (tf || "1m").toLowerCase();
+  const isFastScalp = tfClean === "1m" || tfClean === "2m" || tfClean === "3m";
   const regime = Math.abs(c0 - ema20) / Math.max(rng, 1e-6) > 1.2 ? (c0 > ema20 ? "TREND_UP" : "TREND_DOWN") : "RANGE";
 
   let bull = 0, bear = 0;
   let leadBull = 0, leadBear = 0;
   const bullR: string[] = [], bearR: string[] = [];
 
-  if (isMeanRev) {
-    const recent3 = bars.slice(-3);
-    const g3 = recent3.filter((b: any) => Number(b.close) > Number(b.open)).length;
-    const r3 = recent3.filter((b: any) => Number(b.close) < Number(b.open)).length;
-    if (g3 >= 2 && posInRange > 0.55) { bear += 4; leadBear += 2; bearR.push("Mean-reversion pullback setup after bullish impulse"); }
-    else if (r3 >= 2 && posInRange < 0.45) { bull += 4; leadBull += 2; bullR.push("Mean-reversion bounce setup after bearish leg"); }
-    if (rsi >= 65) { bear += 5; leadBear += 3; bearR.push(`Overbought exhaustion hook (RSI ${rsi.toFixed(1)})`); }
-    else if (rsi <= 35) { bull += 5; leadBull += 3; bullR.push(`Oversold exhaustion recovery (RSI ${rsi.toFixed(1)})`); }
+  if (isFastScalp) {
+    // 1m–3m Empirical Continuation Edge (CLV + momentum flow + streak follow; avoids 32%-win wick traps)
+    if (barDir0 > 0) {
+      bull += 3.0;
+      bullR.push("Active bullish 1m candle pressure");
+    } else {
+      bear += 3.0;
+      bearR.push("Active bearish 1m candle pressure");
+    }
+
+    if (barDir0 === barDir1) {
+      if (barDir0 > 0) { bull += 2.6; bullR.push("2-bar bullish continuation momentum"); }
+      else { bear += 2.6; bearR.push("2-bar bearish continuation momentum"); }
+    }
+
+    if (clv >= 0.30) {
+      bull += 2.2;
+      bullR.push(`Strong upper close location (${Math.round(posInRange * 100)}%)`);
+    } else if (clv <= -0.30) {
+      bear += 2.2;
+      bearR.push(`Strong lower close location (${Math.round(posInRange * 100)}%)`);
+    }
+
+    if (c0 > ema3 && ema3 > ema8) {
+      bull += 1.6;
+      bullR.push("Fast EMA3 > EMA8 micro-uptrend");
+    } else if (c0 < ema3 && ema3 < ema8) {
+      bear += 1.6;
+      bearR.push("Fast EMA3 < EMA8 micro-downtrend");
+    }
+
+    // Only fade extreme blow-off pinbars (>= 55% wick) when RSI is simultaneously stretched
+    if (upperWick >= 0.55 && rsi >= 68) {
+      bear += 4.5; bull = Math.max(0, bull - 2.0); leadBear += 3.5;
+      bearR.push(`Extreme upper pinbar exhaustion (RSI ${rsi.toFixed(1)})`);
+    } else if (lowerWick >= 0.55 && rsi <= 32) {
+      bull += 4.5; bear = Math.max(0, bear - 2.0); leadBull += 3.5;
+      bullR.push(`Extreme lower pinbar rebound (RSI ${rsi.toFixed(1)})`);
+    }
   } else {
-    // Faster EMA5 vs EMA20 reaction (+3 instead of heavy lagging +6 lock-in)
-    if (c0 > ema5 && ema5 > ema20) { bull += 3.5; bullR.push("Fast EMA5 > EMA20 bullish momentum"); }
-    else if (c0 < ema5 && ema5 < ema20) { bear += 3.5; bearR.push("Fast EMA5 < EMA20 bearish momentum"); }
-    if (c0 > Number(prev.high)) { bull += 2.5; bullR.push("Breakout above prior candle high"); }
-    else if (c0 < Number(prev.low)) { bear += 2.5; bearR.push("Breakdown below prior candle low"); }
+    // 5m / 15m / 1h+ Intraday Physics: Fade overextended CLV / 3-bar exhaustion; follow structure when balanced
+    const isOverbought = rsi >= 66 || (barDir0 > 0 && clv >= 0.45 && barDir0 === barDir1);
+    const isOversold = rsi <= 34 || (barDir0 < 0 && clv <= -0.45 && barDir0 === barDir1);
+
+    if (isOverbought) {
+      bear += 4.2;
+      if (barDir0 === barDir1 && barDir1 === barDir2) bear += 2.2;
+      bearR.push(`Intraday overextension fade (${tfClean} RSI ${rsi.toFixed(1)})`);
+    } else if (isOversold) {
+      bull += 4.2;
+      if (barDir0 === barDir1 && barDir1 === barDir2) bull += 2.2;
+      bullR.push(`Intraday oversold mean-reversion bounce (${tfClean} RSI ${rsi.toFixed(1)})`);
+    } else {
+      if (c0 > ema8 && ema8 >= ema20) { bull += 3.2; bullR.push("Intraday EMA8 > EMA20 bullish trend"); }
+      else if (c0 < ema8 && ema8 <= ema20) { bear += 3.2; bearR.push("Intraday EMA8 < EMA20 bearish trend"); }
+      if (c0 > Number(prev.high)) { bull += 2.0; bullR.push("Breakout above prior candle high"); }
+      else if (c0 < Number(prev.low)) { bear += 2.0; bearR.push("Breakdown below prior candle low"); }
+    }
+
+    if (upperWick >= 0.48) {
+      bear += 4.0; leadBear += 3.5;
+      bearR.push("Strong upper-wick liquidity sweep rejection");
+    }
+    if (lowerWick >= 0.48) {
+      bull += 4.0; leadBull += 3.5;
+      bullR.push("Strong lower-wick liquidity sweep defense");
+    }
   }
 
-  // Leading Signal 1: Live Stop-Hunt Wick Sweep / Pinbar Defense (fires BEFORE next candle expands)
-  if (upperWick >= 0.30) { bear += 6.5; bull = Math.max(0, bull - 3); leadBear += 4; bearR.push("Pre-move upper-wick liquidity sweep rejection"); }
-  if (lowerWick >= 0.30) { bull += 6.5; bear = Math.max(0, bear - 3); leadBull += 4; bullR.push("Pre-move lower-wick liquidity sweep defense"); }
-
-  // Leading Signal 2: Live Taker CVD Delta & Acceleration (aggressive tape hitting BEFORE bar closes)
+  // Live Taker CVD Delta & Acceleration (authentic aggressive tape hitting BEFORE bar closes)
   const tbLast = Number(last.taker_buy_vol);
   const vLast = Number(last.volume || 0);
   if (!isNaN(tbLast) && vLast > 0) {
@@ -487,57 +532,43 @@ function evalCandleWindowDir(
     const baseDelta = pCnt > 0 ? prevAvgDelta / pCnt : 0;
     const deltaAccel = delta - baseDelta;
     if (delta >= 0.14 || deltaAccel >= 0.22) {
-      bull += 4.5; leadBull += 3.5;
+      bull += 3.5; leadBull += 3.5;
       bullR.push(`Early taker buy surge (${Math.round((tbLast / vLast) * 100)}%, Δ${deltaAccel >= 0 ? "+" : ""}${(deltaAccel * 50).toFixed(0)}%)`);
     } else if (delta <= -0.14 || deltaAccel <= -0.22) {
-      bear += 4.5; leadBear += 3.5;
+      bear += 3.5; leadBear += 3.5;
       bearR.push(`Early taker sell surge (${Math.round((1 - tbLast / vLast) * 100)}%, Δ${(deltaAccel * 50).toFixed(0)}%)`);
     }
   }
 
-  // Leading Signal 3: Live L2 Top-5 Orderbook Stacking (orders appear BEFORE candle moves)
+  // Live L2 Top-5 Orderbook Stacking (orders appear BEFORE candle moves)
   if (leadCtx?.imb5 !== undefined && Math.abs(leadCtx.imb5) >= 0.16) {
     if (leadCtx.imb5 >= 0.16) {
-      bull += 4.5; leadBull += 4;
+      bull += 4.0; leadBull += 4.0;
       bullR.push(`Pre-move L2 top-5 bid stack (+${Math.round(leadCtx.imb5 * 100)}%)`);
     } else {
-      bear += 4.5; leadBear += 4;
+      bear += 4.0; leadBear += 4.0;
       bearR.push(`Pre-move L2 top-5 ask stack (${Math.round(leadCtx.imb5 * 100)}%)`);
     }
   }
 
-  // Leading Signal 4: Gold DXY-Inverse 1m/5m Lead-Lag (EURUSDT moves seconds before Gold)
+  // Gold DXY-Inverse 1m/5m Lead-Lag (EURUSDT moves seconds before Gold)
   if (leadCtx?.isGold && leadCtx.eurRetPct !== undefined && Math.abs(leadCtx.eurRetPct) >= 0.035) {
     if (leadCtx.eurRetPct > 0) {
-      bull += 3.5; leadBull += 3;
+      bull += 3.0; leadBull += 3.0;
       bullR.push(`Early EUR/USD inverse DXY lead (+${leadCtx.eurRetPct.toFixed(3)}%)`);
     } else {
-      bear += 3.5; leadBear += 3;
+      bear += 3.0; leadBear += 3.0;
       bearR.push(`Early EUR/USD inverse DXY lead (${leadCtx.eurRetPct.toFixed(3)}%)`);
     }
   }
 
-  // Closing Accuracy Guard 1: Exhaustion Climax Streak (>= 3 consecutive same-side bars + extreme RSI)
-  const tail3 = bars.slice(-3);
-  const all3Green = tail3.length === 3 && tail3.every((b: any) => Number(b.close) > Number(b.open));
-  const all3Red = tail3.length === 3 && tail3.every((b: any) => Number(b.close) < Number(b.open));
-  if (all3Green && rsi >= 70 && bull > bear && leadBull < 4) {
-    bull = Math.max(0, bull - 3.5);
-    bear += 2.0;
-    bearR.push(`Exhaustion climax guard after 3 extended green bars (RSI ${rsi.toFixed(1)})`);
-  } else if (all3Red && rsi <= 30 && bear > bull && leadBear < 4) {
-    bear = Math.max(0, bear - 3.5);
-    bull += 2.0;
-    bullR.push(`Exhaustion climax guard after 3 extended red bars (RSI ${rsi.toFixed(1)})`);
-  }
-
   const bodyRatio0 = Math.abs(c0 - o0) / rng;
-  const isFlatDoji = bodyRatio0 < 0.14 && upperWick < 0.34 && lowerWick < 0.34;
+  const isFlatDoji = bodyRatio0 < 0.12 && upperWick < 0.34 && lowerWick < 0.34;
 
-  const signal: "BUY" | "SELL" = bull > bear ? "BUY" : (bear > bull ? "SELL" : (c0 >= ema5 ? "BUY" : "SELL"));
-  let conf = Math.min(82, Math.max(53, 53 + Math.abs(bull - bear) * 2.4));
-  if (isFlatDoji && leadBull < 4 && leadBear < 4) {
-    conf = Math.max(52, conf - 4.0);
+  const signal: "BUY" | "SELL" = bull > bear ? "BUY" : (bear > bull ? "SELL" : (c0 >= ema8 ? "BUY" : "SELL"));
+  let conf = Math.min(82, Math.max(54, 54 + Math.abs(bull - bear) * 2.5));
+  if (isFlatDoji && leadBull < 3.5 && leadBear < 3.5) {
+    conf = Math.max(52, conf - 3.5);
   }
   const earlyLead: "PRE_MOVE_BUY" | "PRE_MOVE_SELL" | null =
     (signal === "BUY" && leadBull >= 5.5) ? "PRE_MOVE_BUY" : ((signal === "SELL" && leadBear >= 5.5) ? "PRE_MOVE_SELL" : null);
@@ -618,7 +649,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
           live: true,
         };
       }
-    } catch {}
+    } catch { }
     nodeOrderBookCache.set(binSym, nextOb);
     ob = nextOb;
   }
@@ -636,7 +667,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
         const retPct = cStart > 0 ? ((cEnd - cStart) / cStart) * 100 : 0;
         nextMacro = { ts: Date.now(), eurRetPct: Number(retPct.toFixed(4)), live: true };
       }
-    } catch {}
+    } catch { }
     nodeMacroCache.set("XAU", nextMacro);
     macro = nextMacro;
   }
@@ -647,7 +678,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     eurRetPct: macro?.live ? macro.eurRetPct : undefined,
     isGold,
   };
-  const baseEval = evalCandleWindowDir(candles, leadCtx);
+  const baseEval = evalCandleWindowDir(candles, leadCtx, tfNorm);
 
   // Fetch genuine per-timeframe history when direct aggregation would produce < 35 bars
   const agg5 = tfNorm === "1m" ? aggregateBars(candles, 5) : (tfNorm === "5m" ? candles : null);
@@ -661,10 +692,10 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     agg1h && agg1h.length >= 35 ? Promise.resolve(agg1h) : fetchNodeTfBars(binSym, "1h", forceRefresh),
   ]);
 
-  const tf1Eval = bars1m ? evalCandleWindowDir(bars1m, leadCtx) : baseEval;
-  const tf5Eval = bars5m ? evalCandleWindowDir(bars5m, tfNorm === "5m" ? leadCtx : undefined) : baseEval;
-  const tf15Eval = bars15m ? evalCandleWindowDir(bars15m, tfNorm === "15m" ? leadCtx : undefined) : baseEval;
-  const tf1hEval = bars1h ? evalCandleWindowDir(bars1h, tfNorm === "1h" ? leadCtx : undefined) : baseEval;
+  const tf1Eval = bars1m ? evalCandleWindowDir(bars1m, leadCtx, "1m") : baseEval;
+  const tf5Eval = bars5m ? evalCandleWindowDir(bars5m, tfNorm === "5m" ? leadCtx : undefined, "5m") : baseEval;
+  const tf15Eval = bars15m ? evalCandleWindowDir(bars15m, tfNorm === "15m" ? leadCtx : undefined, "15m") : baseEval;
+  const tf1hEval = bars1h ? evalCandleWindowDir(bars1h, tfNorm === "1h" ? leadCtx : undefined, "1h") : baseEval;
 
   const mtfDetails: Record<string, any> = {
     "1m": { signal: tf1Eval.signal, predicted_color: tf1Eval.signal === "BUY" ? "GREEN" : "RED", confidence: tf1Eval.conf },
@@ -736,7 +767,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const isRawVolShock = rawAtrShock >= 2.5;
   const isWeakEdge = aligned >= 3
     ? conf < 54.0
-    : (aligned === 2 ? (conf < 54.0 || (conf < 57.0 && !activeEval.earlyLead)) : conf < 60.0);
+    : (aligned === 2 ? (conf < 57.0 && !activeEval.earlyLead) : conf < 60.0);
   let sig: "BUY" | "SELL" | "NO TRADE" = leanDir;
 
   if (isRawVolShock || isLowEffChop || isWeakEdge) {

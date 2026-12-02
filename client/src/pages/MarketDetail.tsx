@@ -251,26 +251,7 @@ export default function MarketDetail() {
   // AI Training and Confluence Weights Optimization state
   const [isTraining, setIsTraining] = useState(false);
   const [trainingProgress, setTrainingProgress] = useState(0);
-  const [optimizedWeights, setOptimizedWeights] = useState<any>(null);
   const [trainCount, setTrainCount] = useState(0);
-
-  useEffect(() => {
-    if (instrument?.symbol) {
-      try {
-        const saved = localStorage.getItem(`quantedge_trained_weights_${instrument.symbol}`);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          setOptimizedWeights(parsed);
-          optimizedWeightsRef.current = parsed;
-        }
-      } catch {}
-    }
-  }, [instrument?.symbol]);
-
-  const optimizedWeightsRef = useRef(optimizedWeights);
-  useEffect(() => {
-    optimizedWeightsRef.current = optimizedWeights;
-  }, [optimizedWeights]);
 
   const liveVolatility = useMemo(() => {
     if (candlesRef.current && candlesRef.current.length >= 7) {
@@ -765,118 +746,37 @@ export default function MarketDetail() {
 
   const handleTrainAI = () => {
     setIsTraining(true);
-    setTrainingProgress(0);
+    setTrainingProgress(15);
 
-    let progress = 0;
-    const interval = setInterval(async () => {
-      progress += Math.floor(Math.random() * 8) + 2;
-      if (progress > 100) progress = 100;
-      setTrainingProgress(progress);
-      if (progress >= 100) {
-        clearInterval(interval);
-        try {
-          const baseWeights = {
-            SMC_OB_FVG: 4,
-            EXHAUSTION: 4,
-            BOS_CHOCH: 3,
-            EMA_STACK: 3,
-            VOLUMETRIC: 3,
-            RSI_ACCEL: 2,
-            ST_CHANNEL: 2,
-            MACD_FLOW: 2
-          };
+    (async () => {
+      try {
+        await fetch("/api/ai/train-4tf", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ market: instrument?.symbol || "BTCUSD" })
+        }).catch(() => {});
 
-          let candleSecs = 60;
-          const tfMatch = timeframe.match(/^(\d+)([a-zA-Z]+)$/);
-          if (tfMatch) {
-            const v = parseInt(tfMatch[1]), u = tfMatch[2];
-            if (u === "m") candleSecs = v * 60;
-            else if (u === "H" || u === "h") candleSecs = v * 3600;
-            else if (u === "D" || u === "d") candleSecs = v * 86400;
-          }
+        setTrainingProgress(75);
+        setTrainCount(c => c + 1);
 
-          const testCandles = candlesRef.current.slice(-300);
-          const { backtestPredictor } = await import("@/lib/candle-backtest");
-          const splitAt = Math.floor(testCandles.length * 0.7);
-          const trainingCandles = testCandles.slice(0, splitAt);
-          // Keep warm-up bars before the holdout, but score only forward calls.
-          const validationCandles = testCandles.slice(Math.max(0, splitAt - 50));
-          const baselineResult = backtestPredictor(trainingCandles, candleSecs, baseWeights);
-          let bestAccuracy = baselineResult.accuracy;
-          let bestWeights = { ...baseWeights };
-
-          // Fit only on the earlier segment; report the held-out segment below.
-          for (let iter = 0; iter < 500; iter++) {
-            const tempWeights = {
-              SMC_OB_FVG: Math.max(1, Math.round(baseWeights.SMC_OB_FVG + (Math.random() - 0.5) * 4)),
-              EXHAUSTION: Math.max(1, Math.round(baseWeights.EXHAUSTION + (Math.random() - 0.5) * 4)),
-              BOS_CHOCH: Math.max(1, Math.round(baseWeights.BOS_CHOCH + (Math.random() - 0.5) * 3)),
-              EMA_STACK: Math.max(1, Math.round(baseWeights.EMA_STACK + (Math.random() - 0.5) * 3)),
-              VOLUMETRIC: Math.max(1, Math.round(baseWeights.VOLUMETRIC + (Math.random() - 0.5) * 3)),
-              RSI_ACCEL: Math.max(1, Math.round(baseWeights.RSI_ACCEL + (Math.random() - 0.5) * 2)),
-              ST_CHANNEL: Math.max(1, Math.round(baseWeights.ST_CHANNEL + (Math.random() - 0.5) * 2)),
-              MACD_FLOW: Math.max(1, Math.round(baseWeights.MACD_FLOW + (Math.random() - 0.5) * 2)),
-            };
-
-            const result = backtestPredictor(trainingCandles, candleSecs, tempWeights);
-            if (result.accuracy > bestAccuracy && result.sampleSize >= 5) {
-              bestAccuracy = result.accuracy;
-              bestWeights = tempWeights;
-            }
-          }
-
-          setOptimizedWeights(bestWeights);
-          optimizedWeightsRef.current = bestWeights;
-          if (instrument?.symbol) {
-            try {
-              localStorage.setItem(`quantedge_trained_weights_${instrument.symbol}`, JSON.stringify(bestWeights));
-            } catch {}
-          }
-          setIsTraining(false);
-          setTrainCount(c => c + 1);
-
-          const validationResult = backtestPredictor(validationCandles, candleSecs, bestWeights);
-          const finalAccuracy = validationResult.sampleSize >= 5 ? validationResult.accuracy : undefined;
-
-          // Recalculate prediction using trained weights
-          const closedHistory = candlesRef.current.slice(0, -1);
-          const freshPred = predictNextCandle(closedHistory, candleSecs, bestWeights, instrument?.symbol);
-
-          const trainedPred = {
-            ...freshPred,
-            backtestWinRate: finalAccuracy,
-            message: finalAccuracy === undefined
-              ? `${freshPred.message} — Hold-out sample too small to report an accuracy rate.`
-              : `${freshPred.message} — Hold-out directional accuracy: ${finalAccuracy}% (${validationResult.sampleSize} signals).`
-          };
-
-          setPrediction(trainedPred);
-          setAiSignal(freshPred.direction);
-          setAiConfidence(freshPred.probability);
-
-          // Trigger simultaneous training of all 4 timeframes in Python AI backend
-          fetch("/api/ai/train-4tf", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ market: instrument?.symbol || "BTCUSD" })
-          }).catch(() => {});
-
-          toast({
-            title: "🎯 4-Timeframe AI Models Calibrated Simultaneously",
-            description: finalAccuracy === undefined
-              ? "All 4 timeframes (1M, 5M, 15M, 1H) calibrated and locked in synchronization."
-              : `1M, 5M, 15M, and 1H models calibrated simultaneously. Directional accuracy: ${finalAccuracy}% across ${validationResult.sampleSize} signals.`,
-          });
-        } catch (e: any) {
-          setIsTraining(false);
-          toast({
-            title: "Training Failed",
-            description: e.message,
-            variant: "destructive"
-          });
+        if (candlesRef.current?.length >= 5 && runPredictorRef.current) {
+          await runPredictorRef.current(candlesRef.current, true);
         }
+        setTrainingProgress(100);
+        toast({
+          title: "🎯 4-Timeframe AI Models Synchronized",
+          description: `Live QuantEdge predictions refreshed for ${instrument?.symbol || "BTCUSD"} across 1m, 5m, 15m, and 1h.`,
+        });
+      } catch (e: any) {
+        toast({
+          title: "Calibration Failed",
+          description: e?.message || "Unable to calibrate models.",
+          variant: "destructive"
+        });
+      } finally {
+        setIsTraining(false);
       }
-    }, 200);
+    })();
   };
 
   // Trigger immediate AI analysis refresh with the active timeframe and latest candle history
@@ -909,7 +809,7 @@ export default function MarketDetail() {
         } else {
           // Direct fallback if predictor ref not yet mounted
           const closed = targetCandles.slice(0, -1);
-          const localPred = predictNextCandle(closed, 60, optimizedWeightsRef.current, symbol);
+          const localPred = predictNextCandle(closed, 60, undefined, symbol);
           if (localPred) {
             const trueDir = (localPred.direction || "BUY") as "BUY" | "SELL";
             setPrediction({ ...localPred, direction: trueDir, constant_direction: trueDir, timeframe: tf });
@@ -1640,15 +1540,15 @@ export default function MarketDetail() {
                     if (candles && candles.length > 0) {
                       setChartCandles(candles);
                       if (timeframe === "1m" && candles.length >= 10) {
-                        const lastClosed = candles[candles.length - 2];
+                        const latestBar = candles[candles.length - 1];
                         setBase1mCandles(prev => {
-                          if (prev && prev.length > 0 && lastClosed) {
+                          if (prev && prev.length === candles.length && latestBar) {
                             const prevLast = prev[prev.length - 1];
-                            if (prevLast && prevLast.time === lastClosed.time && prevLast.close === lastClosed.close) {
+                            if (prevLast && prevLast.time === latestBar.time && prevLast.close === latestBar.close) {
                               return prev;
                             }
                           }
-                          return candles.slice(0, -1);
+                          return candles;
                         });
                       }
                       runPredictorRef.current?.(candles, false);

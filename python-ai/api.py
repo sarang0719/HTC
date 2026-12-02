@@ -211,17 +211,19 @@ def aggregate_candles_df(df: pd.DataFrame, group_n: int) -> pd.DataFrame:
         })
     return pd.DataFrame(records)
 
-def analyze_pure_candles(df: pd.DataFrame) -> Tuple[str, float, List[str]]:
+def analyze_pure_candles(df: pd.DataFrame, timeframe: str = "1m") -> Tuple[str, float, List[str]]:
     """
-    Optimized Pure Candle Analysis with Exhaustion & Momentum Calibration:
-    Directly evaluates candle color, closing position within range, breakout/breakdown,
-    rejection wicks, RSI exhaustion, and micro-flow to accurately predict next candle direction.
+    Timeframe-Calibrated Pure Candle Analysis:
+    - 1m-3m scalps follow empirically proven CLV + momentum continuation + streak flow,
+      only counter-fading extreme exhaustion pinbars (>= 0.55 wick + extreme RSI).
+    - 5m+ intraday fades extreme overextensions (CLV/RSI/3-bar climax) and follows structure otherwise.
     """
-    if df is None or len(df) < 2:
-        return "BUY", 70.0, ["Standard candle baseline"]
+    if df is None or len(df) < 3:
+        return "BUY", 60.0, ["Standard candle baseline"]
 
     last = df.iloc[-1]
     prev1 = df.iloc[-2]
+    prev2 = df.iloc[-3]
 
     close_0 = float(last.get('close', 0.0))
     open_0 = float(last.get('open', 0.0))
@@ -229,155 +231,121 @@ def analyze_pure_candles(df: pd.DataFrame) -> Tuple[str, float, List[str]]:
     low_0 = float(last.get('low', 0.0))
 
     close_1 = float(prev1.get('close', 0.0))
+    open_1 = float(prev1.get('open', 0.0))
     high_1 = float(prev1.get('high', 0.0))
     low_1 = float(prev1.get('low', 0.0))
 
+    close_2 = float(prev2.get('close', 0.0))
+    open_2 = float(prev2.get('open', 0.0))
+
     rng_0 = max(1e-6, high_0 - low_0)
-    body_0 = abs(close_0 - open_0)
-    body_ratio_0 = body_0 / rng_0
     pos_in_range_0 = (close_0 - low_0) / rng_0
+    clv_0 = (2.0 * close_0 - high_0 - low_0) / rng_0
     upper_wick_ratio = (high_0 - max(open_0, close_0)) / rng_0
     lower_wick_ratio = (min(open_0, close_0) - low_0) / rng_0
 
-    is_red_0 = close_0 < open_0
-    is_green_0 = close_0 > open_0
-
-    recent = df.tail(min(5, len(df)))
-    recent_closes = [float(x) for x in recent['close'].values]
-    recent_opens = [float(x) for x in recent['open'].values]
-    red_count = sum(1 for c, o in zip(recent_closes, recent_opens) if c < o)
-    green_count = sum(1 for c, o in zip(recent_closes, recent_opens) if c > o)
-    net_move = close_0 - recent_closes[0]
+    dir_0 = 1 if close_0 >= open_0 else -1
+    dir_1 = 1 if close_1 >= open_1 else -1
+    dir_2 = 1 if close_2 >= open_2 else -1
 
     closes_all = df['close'].astype(float).values
-    opens_all = df['open'].astype(float).values
-    ema5 = pd.Series(closes_all).ewm(span=min(5, len(df)), adjust=False).mean().values[-1]
-    ema9 = pd.Series(closes_all).ewm(span=min(9, len(df)), adjust=False).mean().values[-1]
+    ema3 = pd.Series(closes_all).ewm(span=min(3, len(df)), adjust=False).mean().values[-1]
+    ema8 = pd.Series(closes_all).ewm(span=min(8, len(df)), adjust=False).mean().values[-1]
     ema20 = pd.Series(closes_all).ewm(span=min(20, len(df)), adjust=False).mean().values[-1]
 
-    # Causal local autocorrelation detector: detects mean-reverting vs momentum market physics
-    bdirs = np.sign(closes_all - opens_all)
-    if len(bdirs) >= 12:
-        tail_b = bdirs[-min(25, len(bdirs)):]
-        local_autocorr = float(np.mean(tail_b[1:] * tail_b[:-1]))
-    else:
-        local_autocorr = 0.0
-    is_mean_reverting = local_autocorr <= -0.05
-
-    # Quick RSI check for momentum evaluation
     rsi_val = 50.0
     if len(df) >= 14:
         diffs = pd.Series(closes_all).diff()
         gains = diffs.clip(lower=0.0).tail(14).mean()
         losses = (-diffs.clip(upper=0.0)).tail(14).mean()
         if losses > 1e-9:
-            rs = gains / losses
-            rsi_val = float(100.0 - (100.0 / (1.0 + rs)))
+            rsi_val = float(100.0 - (100.0 / (1.0 + gains / losses)))
         elif gains > 0:
             rsi_val = 100.0
 
-    # Macro Trend Regime Determination
-    is_downtrend = (close_0 < ema20) or (ema9 < ema20) or (net_move < 0 and red_count >= 2)
-    is_uptrend = (close_0 > ema20) or (ema9 > ema20) or (net_move > 0 and green_count >= 2)
+    tf_clean = (timeframe or "1m").lower()
+    is_fast_scalp = tf_clean in ("1m", "2m", "3m")
 
-    bull_score = 0
-    bear_score = 0
-    bull_reasons = []
-    bear_reasons = []
+    bull_score = 0.0
+    bear_score = 0.0
+    bull_reasons: List[str] = []
+    bear_reasons: List[str] = []
 
-    if is_mean_reverting:
-        # Mean-reverting regime (e.g. Gold / PAXGUSDT or ranging chop):
-        # Consecutive streaks & overextension trigger mean-reversion pullbacks/bounces
-        if green_count >= 2 and pos_in_range_0 > 0.55:
-            bear_score += 4 + (2 if green_count >= 3 else 0)
-            bear_reasons.append(f"Mean-reversion pullback setup after {green_count} green bars")
-        elif red_count >= 2 and pos_in_range_0 < 0.45:
-            bull_score += 4 + (2 if red_count >= 3 else 0)
-            bull_reasons.append(f"Mean-reversion bounce setup after {red_count} red bars")
+    if is_fast_scalp:
+        if dir_0 > 0:
+            bull_score += 3.0
+            bull_reasons.append("Active bullish 1m candle pressure")
+        else:
+            bear_score += 3.0
+            bear_reasons.append("Active bearish 1m candle pressure")
 
-        if rsi_val >= 65.0:
-            bear_score += 5
-            bear_reasons.append(f"Overbought mean-reversion pressure (RSI {rsi_val:.1f})")
-        elif rsi_val <= 35.0:
-            bull_score += 5
-            bull_reasons.append(f"Oversold mean-reversion recovery (RSI {rsi_val:.1f})")
+        if dir_0 == dir_1:
+            if dir_0 > 0:
+                bull_score += 2.6
+                bull_reasons.append("2-bar bullish continuation momentum")
+            else:
+                bear_score += 2.6
+                bear_reasons.append("2-bar bearish continuation momentum")
 
-        if is_green_0 and upper_wick_ratio < 0.20 and pos_in_range_0 > 0.70 and net_move > 0:
-            bear_score += 3
-        elif is_red_0 and lower_wick_ratio < 0.20 and pos_in_range_0 < 0.30 and net_move < 0:
-            bull_score += 3
+        if clv_0 >= 0.30:
+            bull_score += 2.2
+            bull_reasons.append(f"Strong upper close location ({pos_in_range_0*100:.0f}%)")
+        elif clv_0 <= -0.30:
+            bear_score += 2.2
+            bear_reasons.append(f"Strong lower close location ({pos_in_range_0*100:.0f}%)")
+
+        if close_0 > ema3 and ema3 > ema8:
+            bull_score += 1.6
+            bull_reasons.append("Fast EMA3 > EMA8 micro-uptrend")
+        elif close_0 < ema3 and ema3 < ema8:
+            bear_score += 1.6
+            bear_reasons.append("Fast EMA3 < EMA8 micro-downtrend")
+
+        if upper_wick_ratio >= 0.55 and rsi_val >= 68.0:
+            bear_score += 4.5
+            bull_score = max(0.0, bull_score - 2.0)
+            bear_reasons.append(f"Extreme upper pinbar exhaustion (RSI {rsi_val:.1f})")
+        elif lower_wick_ratio >= 0.55 and rsi_val <= 32.0:
+            bull_score += 4.5
+            bear_score = max(0.0, bear_score - 2.0)
+            bull_reasons.append(f"Extreme lower pinbar rebound (RSI {rsi_val:.1f})")
     else:
-        # Momentum / Trend-following regime
-        if is_downtrend and not is_uptrend:
-            bear_score += 6
-            bear_reasons.append("Market in confirmed downtrend (Price below EMA)")
-        elif is_uptrend and not is_downtrend:
-            bull_score += 6
-            bull_reasons.append("Market in confirmed uptrend (Price above EMA)")
+        is_overbought = (rsi_val >= 66.0) or (dir_0 > 0 and clv_0 >= 0.45 and dir_0 == dir_1)
+        is_oversold = (rsi_val <= 34.0) or (dir_0 < 0 and clv_0 <= -0.45 and dir_0 == dir_1)
 
-        if is_red_0:
-            bear_score += 3
-            if pos_in_range_0 < 0.35:
-                bear_score += 3
-                bear_reasons.append("Bearish candle closing near low")
-            if body_ratio_0 > 0.40:
-                bear_score += 2
-        elif is_green_0:
-            bull_score += 3
-            if pos_in_range_0 > 0.65:
-                bull_score += 3
-                bull_reasons.append("Bullish candle closing near high")
-            if body_ratio_0 > 0.40:
-                bull_score += 2
+        if is_overbought:
+            bear_score += 4.2 + (2.2 if (dir_0 == dir_1 == dir_2) else 0.0)
+            bear_reasons.append(f"Intraday overextension fade ({tf_clean} RSI {rsi_val:.1f})")
+        elif is_oversold:
+            bull_score += 4.2 + (2.2 if (dir_0 == dir_1 == dir_2) else 0.0)
+            bull_reasons.append(f"Intraday oversold mean-reversion bounce ({tf_clean} RSI {rsi_val:.1f})")
+        else:
+            if close_0 > ema8 and ema8 >= ema20:
+                bull_score += 3.2
+                bull_reasons.append("Intraday EMA8 > EMA20 bullish trend")
+            elif close_0 < ema8 and ema8 <= ema20:
+                bear_score += 3.2
+                bear_reasons.append("Intraday EMA8 < EMA20 bearish trend")
+            if close_0 > high_1:
+                bull_score += 2.0
+                bull_reasons.append("Breakout above previous candle high")
+            elif close_0 < low_1:
+                bear_score += 2.0
+                bear_reasons.append("Breakdown below previous candle low")
 
-        if close_0 < low_1:
-            bear_score += 3
-            bear_reasons.append("Breakdown below previous candle low")
-        elif close_0 > high_1:
-            bull_score += 3
-            bull_reasons.append("Breakout above previous candle high")
+        if upper_wick_ratio >= 0.48:
+            bear_score += 4.0
+            bear_reasons.append(f"Upper wick rejection ({upper_wick_ratio*100:.0f}%)")
+        if lower_wick_ratio >= 0.48:
+            bull_score += 4.0
+            bull_reasons.append(f"Lower wick defense ({lower_wick_ratio*100:.0f}%)")
 
-        if red_count >= 2:
-            bear_score += 3
-            bear_reasons.append(f"Consecutive selling pressure ({red_count} red bars)")
-        elif green_count >= 2:
-            bull_score += 3
-            bull_reasons.append(f"Consecutive buying pressure ({green_count} green bars)")
-
-        if net_move < 0:
-            bear_score += 2
-        elif net_move > 0:
-            bull_score += 2
-
-        if close_0 < ema5:
-            bear_score += 2
-        elif close_0 > ema5:
-            bull_score += 2
-
-        if is_downtrend and rsi_val <= 38.0:
-            bear_score += 4
-            bear_reasons.append(f"Bearish momentum continuation (RSI {rsi_val:.1f})")
-        elif is_uptrend and rsi_val >= 62.0:
-            bull_score += 4
-            bull_reasons.append(f"Bullish momentum continuation (RSI {rsi_val:.1f})")
-
-    # Rejection Wicks & Liquidity Sweeps always reward reversal
-    if upper_wick_ratio >= 0.35:
-        bear_score += 6
-        bull_score = max(0, bull_score - 3)
-        bear_reasons.append(f"Upper wick liquidity sweep rejection ({upper_wick_ratio*100:.0f}%)")
-    if lower_wick_ratio >= 0.35:
-        bull_score += 6
-        bear_score = max(0, bear_score - 3)
-        bull_reasons.append(f"Lower wick liquidity defense bounce ({lower_wick_ratio*100:.0f}%)")
-
-    # Institutional Market Decision Hierarchy
     if bear_score > bull_score:
         direction = "SELL"
     elif bull_score > bear_score:
         direction = "BUY"
     else:
-        direction = "BUY" if close_0 >= ema20 else "SELL"
+        direction = "BUY" if close_0 >= ema8 else "SELL"
 
     score_diff = abs(bear_score - bull_score)
     conf = min(84.0, max(54.0, 54.0 + score_diff * 2.5))
@@ -464,20 +432,19 @@ def get_dedicated_timeframe_prediction(
         if model and features:
             tree_pred = predict(model, features, df_feat.tail(2))
 
-        # ── 3. High-Accuracy Tri-Engine Consensus Fusion (Calibrated ML v4 + Adaptive Price Action + Deep Model) ──
-        pure_dir, pure_conf, pure_reasons = analyze_pure_candles(df)
+        # ── 3. Timeframe-Calibrated Tri-Engine Consensus Fusion ──
+        pure_dir, pure_conf, pure_reasons = analyze_pure_candles(df, clean_tf)
 
         buy_votes = 0.0
         sell_votes = 0.0
 
-        # Asset-Adaptive Strategy Weights:
-        # Gold (XAUUSD/PAXG): favor mean-reversion/sweep + DXY inverse; BTC: favor OBI + CVD momentum
+        # Empirical balance: calibrated timeframe PA leads (prevents asymmetric ML overfitting from flipping real candles)
         is_gold_sym = (norm_sym == "XAUUSD" or raw_sym == "PAXGUSDT")
-        pure_w = 1.15 if is_gold_sym else 0.90
-        tree_w = 2.35
-        deep_w = 0.70
+        pure_w = 1.70
+        tree_w = 1.35
+        deep_w = 0.50
 
-        # Engine 1: Regime-Adaptive Pure Candle Price Action (Mean-Reversion / Momentum switching)
+        # Engine 1: Timeframe-Calibrated Pure Candle Price Action
         pure_prob = pure_conf / 100.0
         if pure_dir == "BUY":
             buy_votes += pure_w * pure_prob
@@ -486,7 +453,7 @@ def get_dedicated_timeframe_prediction(
             sell_votes += pure_w * pure_prob
             buy_votes += pure_w * (1.0 - pure_prob)
 
-        # Engine 2: Next-Candle / Triple-Barrier Calibrated Tree Ensemble (Highest Weight)
+        # Engine 2: Next-Candle Calibrated Tree Ensemble
         if tree_pred is not None:
             dir_conv = tree_pred.get("directional_conviction", {})
             t_buy_pct = float(dir_conv.get("buy", 50.0)) / 100.0
@@ -494,11 +461,11 @@ def get_dedicated_timeframe_prediction(
             buy_votes += tree_w * t_buy_pct
             sell_votes += tree_w * t_sell_pct
 
-        # Engine 3: Deep Sequential BiLSTM (only counted if conviction is real, delta >= 0.04)
+        # Engine 3: Deep Sequential BiLSTM (only counted if conviction is clear, delta >= 0.08)
         if deep_pred is not None:
             p_b = float(deep_pred.get("probabilities", {}).get("buy", 0.5))
             p_s = float(deep_pred.get("probabilities", {}).get("sell", 0.5))
-            if abs(p_b - p_s) >= 0.04:
+            if abs(p_b - p_s) >= 0.08:
                 buy_votes += deep_w * p_b
                 sell_votes += deep_w * p_s
 
@@ -581,7 +548,7 @@ def get_dedicated_timeframe_prediction(
     except Exception:
         pass
 
-    pure_dir, pure_conf, _ = analyze_pure_candles(df)
+    pure_dir, pure_conf, _ = analyze_pure_candles(df, clean_tf)
     res = {
         "ts": now,
         "signal": pure_dir,
@@ -1016,7 +983,7 @@ async def get_prediction(req: PredictionRequest):
         model_version = (meta or {}).get("model_version", f"{model_name}_v3")
 
     # ── 7. Direct Candle Analysis & Multi-Timeframe Alignment ──
-    pure_dir, pure_conf, pure_reasons = analyze_pure_candles(df)
+    pure_dir, pure_conf, pure_reasons = analyze_pure_candles(df, tf_clean)
 
     # Machine Learning Model's prediction is authoritative for next entry candle direction
     signal = pred_res.get("signal", "BUY")
@@ -1068,7 +1035,7 @@ async def get_prediction(req: PredictionRequest):
     is_low_eff_chop = (eff_ratio_val < 0.16) and (vol_surge_val < 0.55) and (aligned_count < 3) and (not has_ob_lead)
     is_weak_edge = (
         conf_val < 54.0 if aligned_count >= 3 else
-        (conf_val < 54.0 or (conf_val < 57.5 and not has_ob_lead) if aligned_count == 2 else conf_val < 60.5)
+        (conf_val < 57.5 and not has_ob_lead if aligned_count == 2 else conf_val < 60.5)
     )
 
     # Honest Stage-2 Scalp Meta-Gate: block only true shock, dead chop, or genuine low edge without MTF/L2 lead

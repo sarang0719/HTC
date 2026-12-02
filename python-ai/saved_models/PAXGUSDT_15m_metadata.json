@@ -2,16 +2,16 @@
   "model_version": "PAXGUSDT_15m_v4",
   "model_name": "PAXGUSDT_15m",
   "target": "ATR_NORMALIZED_3_CLASS",
-  "training_timestamp": "2026-12-02T07:11:15.890760+00:00",
-  "train_samples": 7254,
-  "test_samples": 2418,
-  "out_of_sample_accuracy": 50.33,
-  "profit_accuracy": 54.84,
-  "profit_ratio": 54.84,
-  "conviction_threshold": 0.58,
-  "buy_precision": 47.33,
-  "sell_precision": 51.68,
-  "profit_factor": 1.38,
+  "training_timestamp": "2026-12-02T14:12:33.469968+00:00",
+  "train_samples": 4360,
+  "test_samples": 1454,
+  "out_of_sample_accuracy": 52.13,
+  "profit_accuracy": 54.62,
+  "profit_ratio": 54.62,
+  "conviction_threshold": 0.57,
+  "buy_precision": 52.56,
+  "sell_precision": 51.92,
+  "profit_factor": 1.08,
   "features": [
     "ATR_Pct",
     "ATR_Expansion_Ratio",
@@ -139,5 +139,5 @@
   "symbol": "PAXGUSDT",
   "timeframe": "15m",
   "k_factor": 0.28,
-  "dataset_rows": 9672
+  "dataset_rows": 5814
 }
