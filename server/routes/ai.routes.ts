@@ -286,17 +286,21 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       return res.json(prediction);
     }
 
-    // Fallback: Check for a recent (<120s) cached prediction for this market
-    for (const [k, v] of Array.from(predictionCache.entries())) {
-      if (k.startsWith(String(market).toUpperCase()) && v?.data?.signal && (now - v.expiresAt) < 120000) {
-        return res.json(v.data);
+    try {
+      const nodePred = await computeNodeQuantPrediction(market, tf, candles, livePx);
+      prunePredictionCache();
+      predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 3000 });
+      return res.status(200).json(nodePred);
+    } catch (nodeErr) {
+      // Fallback: Check for a recent (<120s) cached prediction strictly matching BOTH market AND timeframe
+      const exactPrefix = `${String(market).toUpperCase()}_${tf}_`;
+      for (const [k, v] of Array.from(predictionCache.entries())) {
+        if (k.startsWith(exactPrefix) && v?.data?.signal && (now - v.expiresAt) < 120000) {
+          return res.json(v.data);
+        }
       }
+      throw nodeErr;
     }
-
-    const nodePred = await computeNodeQuantPrediction(market, tf, candles, livePx);
-    prunePredictionCache();
-    predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 3000 });
-    return res.status(200).json(nodePred);
   } catch (err: any) {
     return res.status(500).json({ message: "Prediction failed", error: err.message });
   }
