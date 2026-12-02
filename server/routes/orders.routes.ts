@@ -5,8 +5,9 @@ import { api } from "@shared/routes";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
-import { latestPrices } from "@shared/schema";
+import { latestPrices, instruments } from "@shared/schema";
 import { getLiveTickPrice } from "../live-ticks";
+import { spotGoldEnabled, isFxOpen } from "../spot-gold";
 
 const router = Router();
 
@@ -79,6 +80,15 @@ router.post(api.timeTrades.create.path, isAuthenticated, async (req: any, res: R
     }
     if (input.side !== "BUY" && input.side !== "SELL") {
       return res.status(400).json({ message: "Side must be BUY or SELL." });
+    }
+
+    // Spot gold is closed on weekends: its price is frozen, so contracts would only ever tie
+    if (spotGoldEnabled() && !isFxOpen()) {
+      const [inst] = await db.select().from(instruments).where(eq(instruments.id, Number(input.instrumentId)));
+      const sym = String(inst?.symbol || "").toUpperCase();
+      if (sym === "XAUUSD" || sym === "GOLD") {
+        return res.status(400).json({ message: "Gold (spot) market is closed for the weekend. It reopens Sunday 17:00 New York time." });
+      }
     }
 
     // Strike is the SERVER's live price at entry — a client-supplied strike could be set to guarantee a win

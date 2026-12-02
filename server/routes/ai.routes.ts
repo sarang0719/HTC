@@ -8,6 +8,14 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
+import { getSpotGoldKlines, getSpotGoldPrice, spotGoldReady } from "../spot-gold";
+
+/** XAUUSD/GOLD use real spot gold ("XAUSPOT" virtual symbol) once the TwelveData feed is ready; PAXG otherwise. */
+export const SPOT_GOLD_SYM = "XAUSPOT";
+function goldSymFor(market: string): string {
+  const m = market.toUpperCase();
+  return (m === "XAUUSD" || m === "GOLD") && spotGoldReady() ? SPOT_GOLD_SYM : "PAXGUSDT";
+}
 import { applyCandleLevels, applyConfirmationGate, computeMarketFlow, candleWindow, closedBarsOnly, getLock, lockKey, setLock } from "../candle-signal";
 
 const router = Router();
@@ -89,6 +97,7 @@ router.get("/api/ai/credits", isAuthenticated, async (req: any, res: Response) =
 import { fetchBinanceKlinesFast, fetchBinanceJson, livePriceCache } from "./market-data.routes";
 
 async function resolveLiveExecutionPrice(market: string, binSym: string, explicitPrice?: number): Promise<number | undefined> {
+  if (binSym === SPOT_GOLD_SYM) return getSpotGoldPrice() ?? (explicitPrice && isFinite(explicitPrice) && explicitPrice > 0 ? explicitPrice : undefined);
   if (explicitPrice && isFinite(explicitPrice) && explicitPrice > 0) return explicitPrice;
   const cached = livePriceCache.get(market) || livePriceCache.get(binSym);
   if (cached && Date.now() - cached.timestamp < 3000 && cached.price > 0) return cached.price;
@@ -109,6 +118,7 @@ const UNVERIFIED_BACKTEST_HIT_PCT = 52;
 /** App symbol that has a trained 1m LightGBM model, or null. */
 function mlAppSymbol(market: string): { app: string; bin: string; other: string } | null {
   const m = market.toUpperCase();
+  if (["XAUUSD", "GOLD"].includes(m) && spotGoldReady()) return { app: "XAUUSD_SPOT", bin: SPOT_GOLD_SYM, other: "BTCUSDT" };
   if (["XAUUSD", "GOLD", "PAXGUSD", "PAXGUSDT"].includes(m)) return { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
   if (["BTCUSD", "BTCUSDT"].includes(m)) return { app: "BTCUSD", bin: "BTCUSDT", other: "PAXGUSDT" };
   return null;
@@ -119,7 +129,9 @@ async function fetchMlBars(binSym: string, maxAgeMs = 2000): Promise<MlBar[] | n
   const k = await fetchBinanceKlinesFast(binSym, "1m", 400, maxAgeMs);
   if (!k || k.length < 270) return null;
   // The model was trained on Binance taker flow; backup sources lack it → no ML call
-  if ((k as any).source && (k as any).source !== "binance") return null;
+  // (spot gold is its own model trained on TwelveData spot bars, so that source is allowed for it)
+  const src = (k as any).source;
+  if (src && src !== "binance" && !(binSym === SPOT_GOLD_SYM && src === "twelvedata")) return null;
   return k.map((x: any) => ({
     ts: Number(x.time) * 1000,
     open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume,
@@ -214,13 +226,14 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     let candles = req.body?.candles;
 
     const binSym = ["XAUUSD", "PAXGUSD", "PAXGUSDT", "GOLD"].includes(market)
-      ? "PAXGUSDT"
+      ? goldSymFor(market)
       : (market === "BTCUSD" ? "BTCUSDT" : (market.endsWith("USDT") ? market : `${market}USDT`));
     const tfLower = tf.toLowerCase();
     const bInt = (tfLower === "1h" || tfLower === "60m")
       ? "1h"
       : (tfLower === "30m" ? "30m" : tfLower === "15m" ? "15m" : (tfLower === "5m" ? "5m" : (tfLower === "3m" ? "3m" : (tfLower === "4h" ? "4h" : (tfLower === "1d" ? "1d" : "1m")))));
 
+    if (binSym === SPOT_GOLD_SYM) candles = null; // always use server-side spot candles for gold
     // Auto-fetch real exchange candles if not supplied by the caller or insufficient for indicator warmup
     if (!Array.isArray(candles) || candles.length < 35) {
       try {
@@ -478,6 +491,10 @@ const nodeMtfBarsCache = new Map<string, { ts: number; bars: any[] }>();
 let nodeTpslCalCache: Record<string, any> | null = null;
 
 async function fetchNodeTfBars(binSym: string, interval: string, forceRefresh = false): Promise<any[] | null> {
+  if (binSym === SPOT_GOLD_SYM) {
+    const k = getSpotGoldKlines(interval, 80);
+    return k ? k.map((b: any) => ({ timestamp: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : null;
+  }
   const key = `${binSym}_${interval}`;
   const cached = nodeMtfBarsCache.get(key);
   if (!forceRefresh && cached && Date.now() - cached.ts < 6000) return cached.bars;
@@ -730,12 +747,13 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const symUpper = (market || "XAUUSD").toUpperCase();
   const isGold = symUpper.includes("XAU") || symUpper.includes("GOLD") || symUpper.includes("PAXG");
   const isBtc = symUpper.includes("BTC");
-  const binSym = isGold ? "PAXGUSDT" : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
+  const binSym = isGold ? goldSymFor(symUpper) : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
 
   // Live L2 Order Book (2.5s normal / 1s pre-close force refresh — depth@500 is weight 25 on Binance)
   const obTtl = forceRefresh ? 1000 : 2500;
   let ob = nodeOrderBookCache.get(binSym);
-  if (!ob || Date.now() - ob.ts > obTtl) {
+  // Spot gold has no public order book: skip the (Binance-only) depth request
+  if (binSym !== SPOT_GOLD_SYM && (!ob || Date.now() - ob.ts > obTtl)) {
     let nextOb = {
       ts: Date.now(),
       buyPct: 50,
@@ -804,6 +822,9 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     macro = nextMacro;
   }
 
+  if (!ob) {
+    ob = { ts: Date.now(), buyPct: 50, imb: 0, bestBid: null, bestAsk: null, midPrice: null, spread: 0, bidWallPrice: null, askWallPrice: null, live: false };
+  }
   const tfNorm = (tf || "1m").toLowerCase() === "60m" ? "1h" : (tf || "1m").toLowerCase();
   const leadCtx = {
     imb5: ob.live ? ob.imb : undefined,
