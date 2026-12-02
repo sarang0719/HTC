@@ -954,16 +954,29 @@ export default function MarketDetail() {
     await triggerAiRefresh(true);
   }, [showAiBotPopup, isUnlimited, canUseAi, usePrediction, triggerAiRefresh]);
 
-  // ── Next-Candle Predictor Engine (fires strictly on candle close) ──────────
+  // Live refs so background predictors always send the freshest price & symbol without stale closures
+  const livePriceLatestRef = useRef<number>(0);
+  livePriceLatestRef.current = displayPrice;
+  const lastSymResetRef = useRef<string>("");
+  const lastLivePredictMsRef = useRef<number>(0);
+  const lastWsCandleMsRef = useRef<number>(0);
+
+  // ── Fast Pre-Move & Candle-Sync Predictor Engine ───────────────────────────
   useEffect(() => {
     const symbol = instrument?.symbol;
     if (!symbol) return;
 
-    // Only reset the lock if the instrument or timeframe actually changed
+    if (lastSymResetRef.current !== symbol) {
+      lastSymResetRef.current = symbol;
+      setPersistentMtfDetails({});
+      lastLivePredictMsRef.current = 0;
+    }
+
     const currentKey = `${symbol}_${timeframe}`;
     if (lastTfAndSymRef.current !== currentKey) {
       lastTfAndSymRef.current = currentKey;
       lastClosedTimeRef.current = 0;
+      lastLivePredictMsRef.current = 0;
     }
 
     // Candle duration in seconds
@@ -978,15 +991,16 @@ export default function MarketDetail() {
       else if (u === "M") candleSecs = v * 2592000;
     }
 
-    const fetchPythonPrediction = async (closedCandles?: any[], fallbackPred?: any) => {
+    const fetchPythonPrediction = async (liveCandles?: any[], fallbackPred?: any) => {
       try {
+        const freshPx = livePriceLatestRef.current;
         const payload: any = {
           market: symbol || "BTCUSD",
           timeframe: timeframe || "1m",
-          currentPrice: displayPrice > 0 ? displayPrice : undefined
+          currentPrice: freshPx > 0 ? freshPx : undefined
         };
-        if (closedCandles && closedCandles.length >= 5) {
-          payload.candles = closedCandles.slice(-250).map((c: any) => ({
+        if (liveCandles && liveCandles.length >= 5) {
+          payload.candles = liveCandles.slice(-250).map((c: any) => ({
             timestamp: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0
           }));
         }
@@ -1015,15 +1029,14 @@ export default function MarketDetail() {
             trueDir = fallbackPred?.direction || "BUY";
           }
 
-          // Compute clean normalized key for currently active timeframe
           const cleanTfKey = (timeframe || "1m").toLowerCase();
           const normTfKey = (cleanTfKey === "60m" || cleanTfKey === "1h") ? "1h" : cleanTfKey;
           const directColor = (aiData.upcoming_candle?.predicted_color || (trueDir === "BUY" ? "GREEN" : "RED")) as "GREEN" | "RED";
           const directConf = typeof aiData.confidence === "number" ? aiData.confidence : 78;
 
+          // Always overwrite ALL 4 timeframes with live MTF outputs so reversals reflect immediately
           setPersistentMtfDetails(prev => {
             const next = { ...prev };
-            // 1. Strictly lock in the direct prediction for THIS active timeframe
             next[normTfKey] = {
               signal: trueDir,
               predicted_color: directColor,
@@ -1031,11 +1044,10 @@ export default function MarketDetail() {
             };
             if (normTfKey === "1h") next["1H"] = next["1h"];
 
-            // 2. For the other 3 timeframes: populate only if not already set, NEVER overwrite previously established timeframes!
             if (aiData.mtf_details) {
               for (const [k, v] of Object.entries(aiData.mtf_details as Record<string, any>)) {
                 const kClean = (k.toLowerCase() === "60m" || k.toLowerCase() === "1h") ? "1h" : k.toLowerCase();
-                if (!next[kClean]) {
+                if (kClean !== normTfKey) {
                   next[kClean] = {
                     signal: v.signal,
                     predicted_color: v.predicted_color,
@@ -1051,8 +1063,8 @@ export default function MarketDetail() {
           const validSignal = isNoTrade ? "MONITORING" : trueDir;
           const confidence = typeof aiData.confidence === "number" ? aiData.confidence : (fallbackPred?.probability || 50);
 
-          const lastCandleTime = (closedCandles && closedCandles.length > 0)
-            ? closedCandles[closedCandles.length - 1].time
+          const lastCandleTime = (liveCandles && liveCandles.length > 0)
+            ? liveCandles[liveCandles.length - 1].time
             : Math.floor(Date.now() / 1000);
 
           setPrediction(prev => ({
@@ -1064,6 +1076,8 @@ export default function MarketDetail() {
             action: validSignal,
             timeframe: timeframe || "1m",
             canonicalSignal: aiData.signal,
+            signalQuality: aiData.signal_quality,
+            earlyLead: aiData.early_lead || null,
             probability_up: probBuy,
             probability_down: probSell,
             probabilities: aiData.probabilities,
@@ -1076,8 +1090,8 @@ export default function MarketDetail() {
             probability: confidence,
             strength: aiData.strength || fallbackPred?.strength || "HIGH CONFLUENCE",
             message: isNoTrade
-              ? `⚖️ CANONICAL AI: NO TRADE (${trueDir} CONSTANT TREND) · Reason: ${aiData.explanation?.[0] || aiData.reason?.[0] || 'Market Regime or pullback consolidation'}`
-              : `🔮 CANONICAL AI SIGNAL: ${trueDir === 'BUY' ? 'GREEN / CALL (UP)' : 'RED / PUT (DOWN)'} · Calibrated Prob: ${confidence}% | ${aiData.reason?.slice(0, 2).join(', ') || 'High Confluence'}`,
+              ? `⏸ WAIT / LOW EDGE (${trueDir} LEAN) · ${aiData.explanation?.[0] || aiData.reason?.[0] || 'Choppy range — stand aside'}`
+              : `${aiData.early_lead ? "⚡ EARLY PRE-MOVE " : "🔮 QUANTEDGE "}${trueDir === 'BUY' ? 'GREEN / CALL (UP)' : 'RED / PUT (DOWN)'} · Prob: ${confidence}% | ${aiData.reason?.slice(0, 2).join(', ') || 'High Confluence'}`,
             forCandleAt: lastCandleTime + candleSecs,
             isConfirmed: !isNoTrade,
             confluenceScore: typeof aiData.score === "number" ? aiData.score : (fallbackPred?.confluenceScore || 21),
@@ -1124,38 +1138,26 @@ export default function MarketDetail() {
       if (!candles || candles.length < 5) return;
       if (isPredictingRef.current && !force) return;
 
+      lastWsCandleMsRef.current = Date.now();
+      const latestBar = candles[candles.length - 1];
+      if (!latestBar) return;
+
       const closedCandles = candles.length > 1 ? candles.slice(0, -1) : candles;
       const lastClosed = closedCandles[closedCandles.length - 1];
-      if (!lastClosed) return;
+      const isNewCandle = Boolean(lastClosed && lastClosed.time !== lastClosedTimeRef.current);
+      const nowMs = Date.now();
+      const isLiveIntervalElapsed = nowMs - lastLivePredictMsRef.current >= 4000;
 
-      // Lock prediction to candle close; avoid rapid re-runs and flickering within the same candle
-      const isNewCandle = lastClosed.time !== lastClosedTimeRef.current;
-      if (!isNewCandle && !force) {
+      if (!isNewCandle && !isLiveIntervalElapsed && !force) {
         return;
       }
-      lastClosedTimeRef.current = lastClosed.time;
+      if (lastClosed) lastClosedTimeRef.current = lastClosed.time;
+      lastLivePredictMsRef.current = nowMs;
       isPredictingRef.current = true;
 
       try {
-        // Check if we already have the authoritative AI prediction for this target timeframe in mtf_details
-        const cleanTfKey = (timeframe || "1m").toLowerCase();
-        const tfKey = cleanTfKey === "1h" || cleanTfKey === "60m" ? "1h" : cleanTfKey;
-        const mtfPred = (predictionRef.current as any)?.mtf_details?.[tfKey];
-        if (mtfPred && predictionRef.current) {
-          const preDir = mtfPred.signal as "BUY" | "SELL";
-          setPrediction(prev => prev ? ({
-            ...prev,
-            direction: preDir,
-            constant_direction: preDir,
-            timeframe: timeframe || "1m",
-            probability: mtfPred.confidence || prev.probability,
-          }) : prev);
-          setAiSignal(preDir);
-          setAiConfidence(mtfPred.confidence || 85);
-        }
-
-        // Fetch Python AI authoritative prediction (single finalization per candle close)
-        await fetchPythonPrediction(closedCandles);
+        // Send live candles INCLUDING the forming bar so pre-move orderflow & wick rejections fire BEFORE candle close
+        await fetchPythonPrediction(candles);
       } catch (e: any) {
         console.error("AI Engine Prediction Error:", e);
       } finally {
@@ -1168,7 +1170,6 @@ export default function MarketDetail() {
     // Immediately query AI prediction for the active market and timeframe
     fetchPythonPrediction(candlesRef.current);
 
-    // Fetch history for target timeframe (lock reset handled by lastTfAndSymRef)
     fetch(`/api/market-data/history/${symbol}?interval=${timeframe}`)
       .then(r => r.json())
       .then(d => {
@@ -1187,23 +1188,19 @@ export default function MarketDetail() {
         }
       });
 
-    // Monitor for candle close every 1000ms (strictly gates on new candle timestamp)
+    // Fast pre-move monitor: checks every 1s for candle open OR 4s live forming-candle orderflow refresh
     const v17Monitor = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (candlesRef.current && candlesRef.current.length >= 5) {
-        const closedCandles = candlesRef.current.length > 1 ? candlesRef.current.slice(0, -1) : candlesRef.current;
-        const lastClosed = closedCandles[closedCandles.length - 1];
-        if (lastClosed && lastClosed.time !== lastClosedTimeRef.current) {
-          runPredictor(candlesRef.current, false);
-        } else if (!predictionRef.current) {
-          runPredictor(candlesRef.current, true);
-        }
+        runPredictor(candlesRef.current, !predictionRef.current);
       }
     }, 1000);
 
-    // Dedicated continuous auto-sync interval: automatically pulls latest candles and refreshes AI predictions and MTF matrix every 3 seconds
+    // Fallback history refresh only when WebSocket stream has been silent >= 7s (avoids duplicate HTTP churn)
     let isPySyncRunning = false;
     const pySyncInterval = setInterval(async () => {
       if (isPySyncRunning || (typeof document !== "undefined" && document.hidden)) return;
+      if (Date.now() - lastWsCandleMsRef.current < 7000 && candlesRef.current.length >= 15) return;
       isPySyncRunning = true;
       try {
         const res = await fetch(`/api/market-data/history/${symbol}?interval=${timeframe}`);
@@ -1213,19 +1210,15 @@ export default function MarketDetail() {
           if (freshCandles && freshCandles.length >= 5) {
             candlesRef.current = freshCandles;
             setChartCandles(freshCandles);
-            await fetchPythonPrediction(freshCandles);
+            await runPredictor(freshCandles, true);
             return;
           }
         }
       } catch {
-        // Fallback to memory
       } finally {
         isPySyncRunning = false;
       }
-      if (candlesRef.current && candlesRef.current.length >= 5) {
-        fetchPythonPrediction(candlesRef.current);
-      }
-    }, 3000);
+    }, 4500);
 
     return () => {
       clearInterval(v17Monitor);
@@ -1953,6 +1946,9 @@ export default function MarketDetail() {
             setTimeframe={setTimeframe}
             setTradeDuration={setTradeDuration}
             stableBankDir={aiConfluenceState.currentTfDir || stableBankDir}
+            isNoTrade={aiConfluenceState.isNoTrade}
+            confidence={aiConfluenceState.conf}
+            earlyLead={(prediction as any)?.earlyLead || null}
             prediction={prediction}
             placeTradePending={placeTrade.isPending}
             handlePlaceTrade={handlePlaceTrade}

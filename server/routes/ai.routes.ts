@@ -265,12 +265,12 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             const data = await response.json();
             if (data && data.signal) {
               prunePredictionCache();
-              predictionCache.set(cacheKey, { data, expiresAt: Date.now() + 3000 });
+              predictionCache.set(cacheKey, { data, expiresAt: Date.now() + 1500 });
               return data;
             }
           }
         } catch (pyFetchErr) {
-          // Fall through to protective offline fallback
+          // Fall through to fast live Node orderflow engine
         }
         return null;
       })().finally(() => {
@@ -289,7 +289,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     try {
       const nodePred = await computeNodeQuantPrediction(market, tf, candles, livePx);
       prunePredictionCache();
-      predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 3000 });
+      predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 1500 });
       return res.status(200).json(nodePred);
     } catch (nodeErr) {
       // Fallback: Check for a recent (<120s) cached prediction strictly matching BOTH market AND timeframe
@@ -349,7 +349,7 @@ let nodeTpslCalCache: Record<string, any> | null = null;
 async function fetchNodeTfBars(binSym: string, interval: string): Promise<any[] | null> {
   const key = `${binSym}_${interval}`;
   const cached = nodeMtfBarsCache.get(key);
-  if (cached && Date.now() - cached.ts < 20000) return cached.bars;
+  if (cached && Date.now() - cached.ts < 6000) return cached.bars;
   try {
     const hit = await fetchBinanceJson(`/api/v3/klines?symbol=${binSym}&interval=${interval}&limit=80`, {}, 1800);
     if (hit && Array.isArray(hit.data) && hit.data.length >= 20) {
@@ -396,9 +396,12 @@ function getNodeTpslCal(isGold: boolean, tfNorm: string, isTrend: boolean): { sl
   return { slMult: isTrend ? 1.15 : 1.2, tpRr: isTrend ? 2.05 : 1.35 };
 }
 
-function evalCandleWindowDir(bars: any[]): { signal: "BUY" | "SELL"; conf: number; regime: string; reasons: string[] } {
+function evalCandleWindowDir(
+  bars: any[],
+  leadCtx?: { imb5?: number; eurRetPct?: number; isGold?: boolean }
+): { signal: "BUY" | "SELL"; conf: number; regime: string; reasons: string[]; earlyLead: "PRE_MOVE_BUY" | "PRE_MOVE_SELL" | null } {
   if (!bars || bars.length < 3) {
-    return { signal: "BUY", conf: 54, regime: "RANGE", reasons: ["Insufficient bars for structure"] };
+    return { signal: "BUY", conf: 54, regime: "RANGE", reasons: ["Insufficient bars for structure"], earlyLead: null };
   }
   const last = bars[bars.length - 1];
   const prev = bars[bars.length - 2];
@@ -417,7 +420,7 @@ function evalCandleWindowDir(bars: any[]): { signal: "BUY" | "SELL"; conf: numbe
     for (let i = 1; i < n; i++) e = closes[i] * k + e * (1 - k);
     return e;
   };
-  const ema9 = ema(9), ema20 = ema(20);
+  const ema5 = ema(5), ema20 = ema(20);
 
   let gains = 0, losses = 0;
   const rsiStart = Math.max(1, n - 14);
@@ -442,38 +445,77 @@ function evalCandleWindowDir(bars: any[]): { signal: "BUY" | "SELL"; conf: numbe
   const regime = Math.abs(c0 - ema20) / Math.max(rng, 1e-6) > 1.2 ? (c0 > ema20 ? "TREND_UP" : "TREND_DOWN") : "RANGE";
 
   let bull = 0, bear = 0;
+  let leadBull = 0, leadBear = 0;
   const bullR: string[] = [], bearR: string[] = [];
 
   if (isMeanRev) {
     const recent3 = bars.slice(-3);
     const g3 = recent3.filter((b: any) => Number(b.close) > Number(b.open)).length;
     const r3 = recent3.filter((b: any) => Number(b.close) < Number(b.open)).length;
-    if (g3 >= 2 && posInRange > 0.55) { bear += 5; bearR.push("Mean-reversion pullback setup after bullish impulse"); }
-    else if (r3 >= 2 && posInRange < 0.45) { bull += 5; bullR.push("Mean-reversion bounce setup after bearish leg"); }
-    if (rsi >= 65) { bear += 5; bearR.push(`Overbought exhaustion pressure (RSI ${rsi.toFixed(1)})`); }
-    else if (rsi <= 35) { bull += 5; bullR.push(`Oversold mean-reversion recovery (RSI ${rsi.toFixed(1)})`); }
+    if (g3 >= 2 && posInRange > 0.55) { bear += 4; leadBear += 2; bearR.push("Mean-reversion pullback setup after bullish impulse"); }
+    else if (r3 >= 2 && posInRange < 0.45) { bull += 4; leadBull += 2; bullR.push("Mean-reversion bounce setup after bearish leg"); }
+    if (rsi >= 65) { bear += 5; leadBear += 3; bearR.push(`Overbought exhaustion hook (RSI ${rsi.toFixed(1)})`); }
+    else if (rsi <= 35) { bull += 5; leadBull += 3; bullR.push(`Oversold exhaustion recovery (RSI ${rsi.toFixed(1)})`); }
   } else {
-    if (c0 > ema20 && ema9 > ema20) { bull += 6; bullR.push("Confirmed uptrend EMA9 > EMA20"); }
-    else if (c0 < ema20 && ema9 < ema20) { bear += 6; bearR.push("Confirmed downtrend EMA9 < EMA20"); }
-    if (c0 > Number(prev.high)) { bull += 3; bullR.push("Breakout above prior candle high"); }
-    else if (c0 < Number(prev.low)) { bear += 3; bearR.push("Breakdown below prior candle low"); }
+    // Faster EMA5 vs EMA20 reaction (+3 instead of heavy lagging +6 lock-in)
+    if (c0 > ema5 && ema5 > ema20) { bull += 3.5; bullR.push("Fast EMA5 > EMA20 bullish momentum"); }
+    else if (c0 < ema5 && ema5 < ema20) { bear += 3.5; bearR.push("Fast EMA5 < EMA20 bearish momentum"); }
+    if (c0 > Number(prev.high)) { bull += 2.5; bullR.push("Breakout above prior candle high"); }
+    else if (c0 < Number(prev.low)) { bear += 2.5; bearR.push("Breakdown below prior candle low"); }
   }
 
-  if (upperWick >= 0.34) { bear += 6; bull = Math.max(0, bull - 3); bearR.push("Upper-wick liquidity sweep rejection"); }
-  if (lowerWick >= 0.34) { bull += 6; bear = Math.max(0, bear - 3); bullR.push("Lower-wick liquidity sweep defense"); }
+  // Leading Signal 1: Live Stop-Hunt Wick Sweep / Pinbar Defense (fires BEFORE next candle expands)
+  if (upperWick >= 0.30) { bear += 6.5; bull = Math.max(0, bull - 3); leadBear += 4; bearR.push("Pre-move upper-wick liquidity sweep rejection"); }
+  if (lowerWick >= 0.30) { bull += 6.5; bear = Math.max(0, bear - 3); leadBull += 4; bullR.push("Pre-move lower-wick liquidity sweep defense"); }
 
-  // Taker CVD delta if available
+  // Leading Signal 2: Live Taker CVD Delta & Acceleration (aggressive tape hitting BEFORE bar closes)
   const tbLast = Number(last.taker_buy_vol);
   const vLast = Number(last.volume || 0);
   if (!isNaN(tbLast) && vLast > 0) {
     const delta = (2 * (tbLast / vLast)) - 1;
-    if (delta >= 0.16) { bull += 3; bullR.push(`Taker buy volume pressure (${Math.round((tbLast / vLast) * 100)}%)`); }
-    else if (delta <= -0.16) { bear += 3; bearR.push(`Taker sell volume pressure (${Math.round((1 - tbLast / vLast) * 100)}%)`); }
+    let prevAvgDelta = 0, pCnt = 0;
+    for (let k = Math.max(0, n - 5); k < n - 1; k++) {
+      const tk = Number(bars[k].taker_buy_vol), vk = Number(bars[k].volume || 0);
+      if (!isNaN(tk) && vk > 0) { prevAvgDelta += (2 * (tk / vk)) - 1; pCnt++; }
+    }
+    const baseDelta = pCnt > 0 ? prevAvgDelta / pCnt : 0;
+    const deltaAccel = delta - baseDelta;
+    if (delta >= 0.14 || deltaAccel >= 0.22) {
+      bull += 4.5; leadBull += 3.5;
+      bullR.push(`Early taker buy surge (${Math.round((tbLast / vLast) * 100)}%, Δ${deltaAccel >= 0 ? "+" : ""}${(deltaAccel * 50).toFixed(0)}%)`);
+    } else if (delta <= -0.14 || deltaAccel <= -0.22) {
+      bear += 4.5; leadBear += 3.5;
+      bearR.push(`Early taker sell surge (${Math.round((1 - tbLast / vLast) * 100)}%, Δ${(deltaAccel * 50).toFixed(0)}%)`);
+    }
   }
 
-  const signal: "BUY" | "SELL" = bull > bear ? "BUY" : (bear > bull ? "SELL" : (c0 >= ema20 ? "BUY" : "SELL"));
-  const conf = Math.min(82, Math.max(53, 53 + Math.abs(bull - bear) * 2.5));
-  return { signal, conf: Number(conf.toFixed(1)), regime, reasons: signal === "BUY" ? bullR : bearR };
+  // Leading Signal 3: Live L2 Top-5 Orderbook Stacking (orders appear BEFORE candle moves)
+  if (leadCtx?.imb5 !== undefined && Math.abs(leadCtx.imb5) >= 0.16) {
+    if (leadCtx.imb5 >= 0.16) {
+      bull += 4.5; leadBull += 4;
+      bullR.push(`Pre-move L2 top-5 bid stack (+${Math.round(leadCtx.imb5 * 100)}%)`);
+    } else {
+      bear += 4.5; leadBear += 4;
+      bearR.push(`Pre-move L2 top-5 ask stack (${Math.round(leadCtx.imb5 * 100)}%)`);
+    }
+  }
+
+  // Leading Signal 4: Gold DXY-Inverse 1m/5m Lead-Lag (EURUSDT moves seconds before Gold)
+  if (leadCtx?.isGold && leadCtx.eurRetPct !== undefined && Math.abs(leadCtx.eurRetPct) >= 0.035) {
+    if (leadCtx.eurRetPct > 0) {
+      bull += 3.5; leadBull += 3;
+      bullR.push(`Early EUR/USD inverse DXY lead (+${leadCtx.eurRetPct.toFixed(3)}%)`);
+    } else {
+      bear += 3.5; leadBear += 3;
+      bearR.push(`Early EUR/USD inverse DXY lead (${leadCtx.eurRetPct.toFixed(3)}%)`);
+    }
+  }
+
+  const signal: "BUY" | "SELL" = bull > bear ? "BUY" : (bear > bull ? "SELL" : (c0 >= ema5 ? "BUY" : "SELL"));
+  const conf = Math.min(82, Math.max(53, 53 + Math.abs(bull - bear) * 2.4));
+  const earlyLead: "PRE_MOVE_BUY" | "PRE_MOVE_SELL" | null =
+    (signal === "BUY" && leadBull >= 5.5) ? "PRE_MOVE_BUY" : ((signal === "SELL" && leadBear >= 5.5) ? "PRE_MOVE_SELL" : null);
+  return { signal, conf: Number(conf.toFixed(1)), regime, reasons: signal === "BUY" ? bullR : bearR, earlyLead };
 }
 
 function aggregateBars(bars: any[], groupN: number): any[] {
@@ -501,9 +543,9 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const isBtc = symUpper.includes("BTC");
   const binSym = isGold ? "PAXGUSDT" : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
 
-  // Live L2 Order Book (depth=500 bucketed walls, 3s TTL cache)
+  // Fast Live L2 Order Book (depth=500, 1.2s TTL cache for rapid pre-move imbalance reaction)
   let ob = nodeOrderBookCache.get(binSym);
-  if (!ob || Date.now() - ob.ts > 3000) {
+  if (!ob || Date.now() - ob.ts > 1200) {
     let nextOb = {
       ts: Date.now(),
       buyPct: 50,
@@ -527,7 +569,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
         const ask5 = askLvls.slice(0, 5).reduce((s, [, q]) => s + q, 0);
         const imb20 = (bid20 - ask20) / Math.max(bid20 + ask20, 1e-9);
         const imb5 = (bid5 - ask5) / Math.max(bid5 + ask5, 1e-9);
-        const imb = 0.6 * imb5 + 0.4 * imb20;
+        const imb = 0.65 * imb5 + 0.35 * imb20;
         const buyPct = Math.round(Math.min(90, Math.max(10, (0.5 + 0.5 * imb) * 100)));
 
         const bestBid = bidLvls[0][0];
@@ -554,12 +596,12 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     ob = nextOb;
   }
 
-  // Live EURUSDT DXY-inverse macro check for Gold (15s TTL cache)
+  // Fast Live EURUSDT DXY-inverse 1m lead-lag check for Gold (5s TTL cache)
   let macro = nodeMacroCache.get(isGold ? "XAU" : symUpper);
-  if (isGold && (!macro || Date.now() - macro.ts > 15000)) {
+  if (isGold && (!macro || Date.now() - macro.ts > 5000)) {
     let nextMacro = { ts: Date.now(), eurRetPct: 0, live: false };
     try {
-      const hit = await fetchBinanceJson(`/api/v3/klines?symbol=EURUSDT&interval=5m&limit=4`, {}, 1500);
+      const hit = await fetchBinanceJson(`/api/v3/klines?symbol=EURUSDT&interval=1m&limit=4`, {}, 1500);
       if (hit && Array.isArray(hit.data) && hit.data.length >= 3) {
         const cStart = parseFloat(hit.data[0][4]);
         const cEnd = parseFloat(hit.data[hit.data.length - 1][4]);
@@ -572,7 +614,12 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   }
 
   const tfNorm = (tf || "1m").toLowerCase() === "60m" ? "1h" : (tf || "1m").toLowerCase();
-  const baseEval = evalCandleWindowDir(candles);
+  const leadCtx = {
+    imb5: ob.live ? ob.imb : undefined,
+    eurRetPct: macro?.live ? macro.eurRetPct : undefined,
+    isGold,
+  };
+  const baseEval = evalCandleWindowDir(candles, leadCtx);
 
   // Fetch genuine per-timeframe history when direct aggregation would produce < 35 bars
   const agg5 = tfNorm === "1m" ? aggregateBars(candles, 5) : (tfNorm === "5m" ? candles : null);
@@ -586,10 +633,10 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     agg1h && agg1h.length >= 35 ? Promise.resolve(agg1h) : fetchNodeTfBars(binSym, "1h"),
   ]);
 
-  const tf1Eval = bars1m ? evalCandleWindowDir(bars1m) : baseEval;
-  const tf5Eval = bars5m ? evalCandleWindowDir(bars5m) : baseEval;
-  const tf15Eval = bars15m ? evalCandleWindowDir(bars15m) : baseEval;
-  const tf1hEval = bars1h ? evalCandleWindowDir(bars1h) : baseEval;
+  const tf1Eval = bars1m ? evalCandleWindowDir(bars1m, leadCtx) : baseEval;
+  const tf5Eval = bars5m ? evalCandleWindowDir(bars5m, tfNorm === "5m" ? leadCtx : undefined) : baseEval;
+  const tf15Eval = bars15m ? evalCandleWindowDir(bars15m, tfNorm === "15m" ? leadCtx : undefined) : baseEval;
+  const tf1hEval = bars1h ? evalCandleWindowDir(bars1h, tfNorm === "1h" ? leadCtx : undefined) : baseEval;
 
   const mtfDetails: Record<string, any> = {
     "1m": { signal: tf1Eval.signal, predicted_color: tf1Eval.signal === "BUY" ? "GREEN" : "RED", confidence: tf1Eval.conf },
@@ -817,6 +864,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     candle_timestamp: new Date().toISOString(),
     signal: sig,
     constant_direction: leanDir,
+    early_lead: isActionable ? activeEval.earlyLead : null,
     trend_bias: isBuy ? "BULLISH" : "BEARISH",
     directional_tenure_bars: 1,
     is_reversal: false,

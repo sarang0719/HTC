@@ -402,8 +402,8 @@ def get_dedicated_timeframe_prediction(
     now = time.time()
 
     # TTL per timeframe: 1m = 10s, 5m = 25s, 15m = 50s, 1h = 100s
-    ttl_map = {"1m": 10.0, "5m": 25.0, "15m": 50.0, "1h": 100.0}
-    ttl = ttl_map.get(clean_tf, 25.0)
+    ttl_map = {"1m": 2.5, "5m": 4.0, "15m": 6.0, "1h": 10.0}
+    ttl = ttl_map.get(clean_tf, 4.0)
 
     # Require at least 60 candles for direct inference (so short 15m/1h synthetic aggregations never truncate EMA200/ATR warmup)
     df = direct_candles if (direct_candles is not None and len(direct_candles) >= 60) else None
@@ -835,8 +835,9 @@ async def get_prediction(req: PredictionRequest):
         mapped_market
     )
 
-    # ── 4. Prevent Duplicate Signals via Cache (Rule 19) with Live MTF + Price Sync ──
-    prediction_id = f"{mapped_market}_{tf_clean}_{candle_ts_str}"
+    # ── 4. Short 4-second live cache bucket so mid-bar L2 orderflow & reversals update BEFORE candle close ──
+    live_tick_bucket = int(time.time() // 4)
+    prediction_id = f"{mapped_market}_{tf_clean}_{candle_ts_str}_{live_tick_bucket}"
     if prediction_id in PREDICTION_CACHE:
         cached_resp = dict(PREDICTION_CACHE[prediction_id])
         live_mtf, live_details = compute_mtf_alignment(
@@ -1209,6 +1210,14 @@ async def get_prediction(req: PredictionRequest):
     out_symbol = "XAUUSD" if is_gold else mapped_market
     out_model_ver = f"XAUUSD_{tf_clean}_v3" if is_gold else model_version
 
+    imb_lead = float(ob_book.get("imbalance", 0.0)) if ob_book.get("live") else 0.0
+    t_delta_lead = float(latest_row['Taker_Net_Delta'].values[0]) if 'Taker_Net_Delta' in latest_row.columns else 0.0
+    early_lead_val = (
+        "PRE_MOVE_BUY"
+        if (signal == "BUY" and (imb_lead >= 0.16 or t_delta_lead >= 0.20))
+        else ("PRE_MOVE_SELL" if (signal == "SELL" and (imb_lead <= -0.16 or t_delta_lead <= -0.20)) else None)
+    )
+
     response_payload = {
         # Canonical Section 20 fields
         "symbol": out_symbol,
@@ -1216,6 +1225,7 @@ async def get_prediction(req: PredictionRequest):
         "candle_timestamp": candle_ts_str,
         "signal": signal,
         "constant_direction": constant_dir,
+        "early_lead": early_lead_val,
         "trend_bias": trend_bias,
         "directional_tenure_bars": current_tenure,
         "is_reversal": bool(pred_res.get("is_reversal", False)),

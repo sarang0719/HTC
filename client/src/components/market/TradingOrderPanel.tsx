@@ -12,6 +12,9 @@ interface TradingOrderPanelProps {
   setTimeframe: (tf: string) => void;
   setTradeDuration: (secs: number) => void;
   stableBankDir: "BUY" | "SELL";
+  isNoTrade?: boolean;
+  confidence?: number;
+  earlyLead?: string | null;
   prediction: any;
   placeTradePending: boolean;
   handlePlaceTrade: (side: "BUY" | "SELL") => void;
@@ -28,6 +31,9 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
   setTimeframe,
   setTradeDuration,
   stableBankDir,
+  isNoTrade = false,
+  confidence,
+  earlyLead = null,
   prediction,
   placeTradePending,
   handlePlaceTrade,
@@ -134,13 +140,21 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
       </div>
 
       {/* BIG UP / DOWN BUTTONS WITH AI RECOMMENDATIONS */}
+      {isNoTrade && (
+        <div className="mb-2 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300 flex items-center justify-between">
+          <span>⏸ AI WAIT · LOW-EDGE CHOP</span>
+          <span>
+            {stableBankDir === "BUY" ? "UP" : "DOWN"} LEAN {confidence ? `(${Math.round(confidence)}%)` : ""}
+          </span>
+        </div>
+      )}
       <div className="flex flex-col gap-2 relative">
         <button
           disabled={placeTradePending}
           onClick={() => handlePlaceTrade("BUY")}
           className={cn(
             "group relative h-14 rounded-xl font-bold text-white uppercase overflow-hidden transition-all",
-            stableBankDir === "BUY"
+            !isNoTrade && stableBankDir === "BUY"
               ? "bg-[#0eb977] hover:bg-[#12c481] shadow-[0_0_25px_rgba(16,185,129,0.4)] ring-2 ring-emerald-400 ring-offset-2 ring-offset-background"
               : "bg-[#0eb977]/60 hover:bg-[#0eb977] opacity-80"
           )}
@@ -149,9 +163,10 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
             <div className="flex flex-col items-start">
               <span className="text-lg flex items-center gap-2">
                 Up
-                {stableBankDir === "BUY" && (
+                {!isNoTrade && stableBankDir === "BUY" && (
                   <span className="text-[9px] bg-black/50 px-2 py-0.5 rounded-full text-emerald-300 font-black border border-emerald-400/50 flex items-center gap-1 animate-pulse">
-                    🔥 AI CALL (UP)
+                    {earlyLead === "PRE_MOVE_BUY" ? "⚡ EARLY LEAD UP" : "🔥 AI CALL (UP)"}
+                    {confidence ? ` · ${Math.round(confidence)}%` : ""}
                   </span>
                 )}
               </span>
@@ -167,7 +182,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
           onClick={() => handlePlaceTrade("SELL")}
           className={cn(
             "group relative h-14 rounded-xl font-bold text-white uppercase overflow-hidden transition-all",
-            stableBankDir === "SELL"
+            !isNoTrade && stableBankDir === "SELL"
               ? "bg-[#f43f5e] hover:bg-[#fb4b68] shadow-[0_0_25px_rgba(244,63,94,0.4)] ring-2 ring-rose-400 ring-offset-2 ring-offset-background"
               : "bg-[#f43f5e]/60 hover:bg-[#f43f5e] opacity-80"
           )}
@@ -176,9 +191,10 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
             <div className="flex flex-col items-start">
               <span className="text-lg flex items-center gap-2">
                 Down
-                {stableBankDir === "SELL" && (
+                {!isNoTrade && stableBankDir === "SELL" && (
                   <span className="text-[9px] bg-black/50 px-2 py-0.5 rounded-full text-rose-300 font-black border border-rose-400/50 flex items-center gap-1 animate-pulse">
-                    ⚡ AI PUT (DOWN)
+                    {earlyLead === "PRE_MOVE_SELL" ? "⚡ EARLY LEAD DOWN" : "⚡ AI PUT (DOWN)"}
+                    {confidence ? ` · ${Math.round(confidence)}%` : ""}
                   </span>
                 )}
               </span>
