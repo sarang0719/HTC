@@ -1537,6 +1537,26 @@ export default function MarketDetail() {
 
           {/* ── Live Chart Container ── */}
           <div className="flex-1 min-h-0 w-full relative">
+            {/* Chart engine switch (floating, all screen sizes; choice is remembered) */}
+              <div className="absolute top-12 right-2 z-20 flex items-center rounded-lg border border-white/15 overflow-hidden text-[11px] font-bold bg-black/60 backdrop-blur" data-testid="chart-engine-toggle">
+                <button
+                  type="button"
+                  onClick={() => setChartEngine("tradingview")}
+                  className={cn("px-2 py-1 transition-colors", chartEngine === "tradingview" ? "bg-blue-500/20 text-blue-300" : "text-muted-foreground hover:text-foreground")}
+                >
+                  TradingView
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartEngine("quotex")}
+                  className={cn("px-2 py-1 transition-colors", chartEngine === "quotex" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground hover:text-foreground")}
+                  title="Built-in chart: same live feed as the AI, no third-party connections"
+                >
+                  Built-in
+                </button>
+              </div>
+
+
             {chartEngine === "tradingview" ? (
               <div className="w-full h-full">
                 <TradingViewChart
