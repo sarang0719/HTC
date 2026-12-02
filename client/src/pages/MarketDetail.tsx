@@ -345,10 +345,14 @@ export default function MarketDetail() {
     };
   }, [prediction, hasHighImpactNews, candlesRef.current?.length]);
 
-  // --- Sound Alert ON / OFF Toggle State (enabled by default for XAUUSD/BTCUSD entry alerts) ---
+  // --- Manual Sound Alert & Entry Voice Toggle States (off until manually activated) ---
   const [isSoundEnabled, setIsSoundEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem("quantedge_sound_enabled");
-    return saved !== null ? saved === "true" : true;
+    return saved !== null ? saved === "true" : false;
+  });
+  const [isEntryVoiceEnabled, setIsEntryVoiceEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem("quantedge_entry_voice_enabled");
+    return saved !== null ? saved === "true" : false;
   });
 
   // --- Real-Time Dual Spike (UP/DOWN) & Imminent Volatility Predictor Engine ---
@@ -760,7 +764,7 @@ export default function MarketDetail() {
   useEffect(() => {
     const symUpper = (instrument?.symbol || "").toUpperCase();
     const isTargetAsset = symUpper === "XAUUSD" || symUpper === "BTCUSD";
-    if (!isTargetAsset || !mtfConfluence || !prediction || !isSoundEnabled || displayPrice <= 0) return;
+    if (!isTargetAsset || !mtfConfluence || !prediction || !isEntryVoiceEnabled || displayPrice <= 0) return;
 
     const dir = prediction.direction === "SELL" ? "SELL" : (prediction.direction === "BUY" ? "BUY" : null);
     if (!dir) return;
@@ -813,7 +817,7 @@ export default function MarketDetail() {
     displayPrice,
     instrument?.symbol,
     timeframe,
-    isSoundEnabled,
+    isEntryVoiceEnabled,
     mtfConfluence?.alignedCount,
     mtfConfluence?.direction,
     prediction?.direction,
@@ -2119,6 +2123,8 @@ export default function MarketDetail() {
           setShowAiBotPopup={setShowAiBotPopup}
           isSoundEnabled={isSoundEnabled}
           setIsSoundEnabled={setIsSoundEnabled}
+          isEntryVoiceEnabled={isEntryVoiceEnabled}
+          setIsEntryVoiceEnabled={setIsEntryVoiceEnabled}
           handleTestAudioSound={handleTestAudioSound}
           triggerAiRefresh={triggerAiRefresh}
           isAiRefreshing={isAiRefreshing}

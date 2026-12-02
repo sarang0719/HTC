@@ -17,6 +17,8 @@ interface QuantEdgeModalProps {
   setShowAiBotPopup: (open: boolean) => void;
   isSoundEnabled: boolean;
   setIsSoundEnabled: (enabled: boolean) => void;
+  isEntryVoiceEnabled: boolean;
+  setIsEntryVoiceEnabled: (enabled: boolean) => void;
   handleTestAudioSound: (dir: "BUY" | "SELL", force?: boolean) => void;
   triggerAiRefresh: (force?: boolean) => void;
   isAiRefreshing: boolean;
@@ -46,6 +48,8 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
   setShowAiBotPopup,
   isSoundEnabled,
   setIsSoundEnabled,
+  isEntryVoiceEnabled,
+  setIsEntryVoiceEnabled,
   handleTestAudioSound,
   triggerAiRefresh,
   isAiRefreshing,
@@ -156,9 +160,38 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
             <RefreshCw className={cn("w-3 h-3 text-sky-400", isAiRefreshing && "animate-spin")} />
             {isAiRefreshing ? "REFRESHING..." : "REFRESH"}
           </button>
-          <span className="text-[8px] font-mono bg-primary/20 text-primary px-1.5 py-0.5 rounded uppercase font-bold">
-            Next Candle
-          </span>
+          <button
+            onClick={() => {
+              const nextVoice = !isEntryVoiceEnabled;
+              setIsEntryVoiceEnabled(nextVoice);
+              localStorage.setItem("quantedge_entry_voice_enabled", String(nextVoice));
+              if (nextVoice) {
+                handleTestAudioSound(isBuy ? "BUY" : "SELL", true);
+              }
+              toast({
+                title: nextVoice
+                  ? "🐱🪙 Entry Voice Enabled (Manual)"
+                  : "🔇 Entry Voice Muted",
+                description: nextVoice
+                  ? "XAUUSD & BTCUSD only: Plays Cat (BUY) or Coin (SELL) when EP moves toward TP."
+                  : "Manual profit-entry voice alerts turned off.",
+              });
+            }}
+            className={cn(
+              "text-[8px] font-mono px-2 py-0.5 rounded border uppercase font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer shadow-sm",
+              isEntryVoiceEnabled
+                ? "bg-amber-500/25 text-amber-300 border-amber-400/60 hover:bg-amber-500/35"
+                : "bg-primary/20 text-primary border-primary/40 hover:bg-primary/30"
+            )}
+            title="Manual Entry Voice (XAUUSD & BTCUSD): Cat sound for BUY / Coin sound for SELL when EP moves into profit"
+          >
+            {isEntryVoiceEnabled ? (
+              <Volume2 className="w-3 h-3 text-amber-300 animate-pulse" />
+            ) : (
+              <VolumeX className="w-3 h-3 text-primary" />
+            )}
+            Entry voice
+          </button>
           <button
             onClick={() => setShowAiBotPopup(false)}
             className="text-muted-foreground hover:text-white"
