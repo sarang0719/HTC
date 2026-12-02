@@ -1,38 +1,40 @@
 /**
- * Real spot gold (XAU/USD) feed from TwelveData — used for XAUUSD when TWELVEDATA_API_KEY is set.
+ * Real spot gold (OANDA XAU/USD via Finnhub) for XAUUSD — active when FINNHUB_API_KEY is set
+ * and enough history exists.
  *
- * Replaces PAXG (a thin Binance token, ~15 trades/min → jumpy candles) for the XAUUSD chart data,
- * AI candles, EP/TP/SL and trade settlement, so every number comes from the same spot market.
+ * - Live ticks arrive on the server's existing Finnhub websocket (free plan: one socket per key)
+ *   and are fed in with ingestSpotGoldTick(); 1m candles are built in memory.
+ * - Closed 1m candles are saved to the database, so history survives restarts and deploys
+ *   (Finnhub's free plan has no candle history). A first-ever start needs ~1h of ticks before
+ *   gold switches over, and ~5h before the AI model has enough bars.
+ * - Everything switches together via spotGoldReady(): chart symbol, AI candles, EP/TP/SL,
+ *   instrument price and settlement. Until then XAUUSD stays on PAXG exactly as before.
  *
- * - ONE websocket (TwelveData allows one): XAU/USD + other forex symbols, with the required
- *   10s heartbeat and reconnect/backoff. Other symbols are handed to registered listeners.
- * - 1m candles are built in memory from ticks; on start (and after a feed gap) history is loaded
- *   once via REST (1 credit per load; free plan = 8/min, 800/day).
- * - No API key → disabled, and the site keeps using PAXG exactly as before.
+ * (TwelveData was evaluated and rejected: its free 1m gold data contains synthetic weekend prices
+ *  and is 61–67% predictable minute-to-minute, which real markets are not.)
  */
-import WebSocket from "ws";
+import { sql } from "drizzle-orm";
+import { db } from "./db";
 
-const KEY = () => process.env.TWELVEDATA_API_KEY || "";
+const KEY = () => process.env.FINNHUB_API_KEY || "";
 export const spotGoldEnabled = () => Boolean(KEY());
+export const FINNHUB_GOLD_SYMBOL = "OANDA:XAU_USD";
 
 export interface SpotBar { time: number; open: number; high: number; low: number; close: number; volume: number; trades: number }
 
 const MAX_BARS = 5000;
+// Bars needed before XAUUSD switches to spot (override only for testing)
+const READY_BARS = Math.max(2, Number(process.env.SPOT_GOLD_READY_BARS) || 60);
 const bars: SpotBar[] = []; // chronological 1m bars (time = open, seconds UTC)
 let lastTick: { price: number; ts: number } | null = null;
-let ws: WebSocket | null = null;
-let heartbeat: ReturnType<typeof setInterval> | null = null;
-let reconnectDelay = 5000;
-let lastHistoryLoad = 0;
 let started = false;
+let lastSavedTime = 0;
+let tableReady = false;
 
-type TickListener = (symbol: string, price: number) => void;
-const listeners: TickListener[] = [];
-export function onTwelveDataTick(fn: TickListener) { listeners.push(fn); }
-
-const OTHER_SYMBOLS = ["XAG/USD", "EUR/USD", "GBP/USD", "USD/JPY"];
-
-function upsertTick(price: number, tsSec: number) {
+/** Feed one real OANDA gold tick (price, epoch ms). */
+export function ingestSpotGoldTick(price: number, tsMs: number) {
+  if (!isFinite(price) || price <= 0) return;
+  const tsSec = Math.floor((isFinite(tsMs) && tsMs > 0 ? tsMs : Date.now()) / 1000);
   const open = Math.floor(tsSec / 60) * 60;
   const last = bars[bars.length - 1];
   if (last && last.time === open) {
@@ -42,107 +44,74 @@ function upsertTick(price: number, tsSec: number) {
     last.volume += 1;
     last.trades += 1;
   } else if (!last || open > last.time) {
-    // Carry flat bars across short silent minutes so candles stay continuous
+    // Short silent gaps (quiet minutes): carry flat candles so the series stays continuous
     if (last && open - last.time > 60 && open - last.time <= 15 * 60) {
       for (let t = last.time + 60; t < open; t += 60) {
         bars.push({ time: t, open: last.close, high: last.close, low: last.close, close: last.close, volume: 0, trades: 0 });
       }
     }
-    const o = last ? last.close : price;
+    const o = last && open - last.time <= 15 * 60 ? last.close : price;
     bars.push({ time: open, open: o, high: Math.max(o, price), low: Math.min(o, price), close: price, volume: 1, trades: 1 });
     if (bars.length > MAX_BARS) bars.splice(0, bars.length - MAX_BARS);
   }
+  lastTick = { price, ts: Date.now() };
 }
 
-export async function loadSpotGoldHistory(force = false): Promise<boolean> {
-  if (!spotGoldEnabled()) return false;
-  if (!force && Date.now() - lastHistoryLoad < 5 * 60_000) return bars.length > 0;
-  lastHistoryLoad = Date.now();
+async function ensureTable() {
+  if (tableReady) return;
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS spot_gold_bars (
+    time integer PRIMARY KEY, open double precision NOT NULL, high double precision NOT NULL,
+    low double precision NOT NULL, close double precision NOT NULL, ticks integer NOT NULL DEFAULT 0)`);
+  tableReady = true;
+}
+
+async function loadSavedBars() {
   try {
-    const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=1min&outputsize=${MAX_BARS}&timezone=UTC&order=asc&apikey=${KEY()}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    const j: any = await res.json();
-    if (!Array.isArray(j?.values)) {
-      console.warn("[SpotGold] history load failed:", j?.message || res.status);
-      return false;
-    }
-    const hist: SpotBar[] = j.values.map((v: any) => ({
-      time: Math.floor(Date.parse(String(v.datetime).replace(" ", "T") + "Z") / 1000),
-      open: +v.open, high: +v.high, low: +v.low, close: +v.close, volume: 0, trades: 0,
-    })).filter((b: SpotBar) => b.time > 0 && b.close > 0);
-    // Keep any newer tick-built bars beyond the history's last bar
-    const lastHist = hist.length ? hist[hist.length - 1].time : 0;
-    const newer = bars.filter(b => b.time > lastHist);
-    bars.length = 0;
-    bars.push(...hist, ...newer);
+    await ensureTable();
+    const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400;
+    const res: any = await db.execute(sql`SELECT time, open, high, low, close, ticks FROM spot_gold_bars WHERE time >= ${cutoff} ORDER BY time DESC LIMIT ${MAX_BARS}`);
+    const rows: any[] = (res?.rows ?? res ?? []).slice().reverse();
+    const saved: SpotBar[] = rows.map(r => ({
+      time: Number(r.time), open: Number(r.open), high: Number(r.high), low: Number(r.low), close: Number(r.close),
+      volume: Number(r.ticks), trades: Number(r.ticks),
+    }));
+    const firstLive = bars.length ? bars[0].time : Infinity;
+    const older = saved.filter(b => b.time < firstLive);
+    bars.unshift(...older);
     if (bars.length > MAX_BARS) bars.splice(0, bars.length - MAX_BARS);
-    if (!lastTick && hist.length) lastTick = { price: hist[hist.length - 1].close, ts: hist[hist.length - 1].time * 1000 };
-    console.log(`[SpotGold] loaded ${hist.length} 1m XAU/USD bars (last ${new Date(lastHist * 1000).toISOString()})`);
-    return true;
+    lastSavedTime = saved.length ? saved[saved.length - 1].time : 0;
+    console.log(`[SpotGold] restored ${older.length} saved 1m OANDA gold bars from the database`);
   } catch (e: any) {
-    console.warn("[SpotGold] history load error:", e?.message || e);
-    return false;
+    console.warn("[SpotGold] could not restore saved bars:", e?.message || e);
   }
 }
 
-// Optional HTTPS proxy support (only when HTTPS_PROXY is set, e.g. sandboxes; Render connects directly)
-let proxyAgent: any = undefined;
-async function resolveProxyAgent() {
-  const proxy = process.env.HTTPS_PROXY || process.env.https_proxy;
-  if (!proxy || proxyAgent !== undefined) return;
+/** Persist closed candles (everything except the forming one) and prune > 7 days. */
+async function saveClosedBars() {
   try {
-    const mod: any = await import("https-proxy-agent");
-    proxyAgent = new mod.HttpsProxyAgent(proxy);
-  } catch { proxyAgent = null; }
-}
-
-async function connect() {
-  if (!spotGoldEnabled()) return;
-  await resolveProxyAgent();
-  try {
-    ws = new WebSocket(`wss://ws.twelvedata.com/v1/quotes/price?apikey=${KEY()}`, proxyAgent ? { agent: proxyAgent } : undefined);
-  } catch (e) {
-    setTimeout(connect, reconnectDelay);
-    return;
+    await ensureTable();
+    const nowOpen = Math.floor(Date.now() / 60000) * 60;
+    const toSave = bars.filter(b => b.time > lastSavedTime && b.time < nowOpen);
+    for (const b of toSave) {
+      await db.execute(sql`INSERT INTO spot_gold_bars (time, open, high, low, close, ticks)
+        VALUES (${b.time}, ${b.open}, ${b.high}, ${b.low}, ${b.close}, ${b.trades})
+        ON CONFLICT (time) DO UPDATE SET open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close, ticks = EXCLUDED.ticks`);
+      lastSavedTime = b.time;
+    }
+    if (toSave.length && Math.random() < 0.02) {
+      await db.execute(sql`DELETE FROM spot_gold_bars WHERE time < ${Math.floor(Date.now() / 1000) - 7 * 86400}`);
+    }
+  } catch (e: any) {
+    console.warn("[SpotGold] save failed:", e?.message || e);
   }
-  ws.on("open", () => {
-    reconnectDelay = 5000;
-    ws?.send(JSON.stringify({ action: "subscribe", params: { symbols: ["XAU/USD", ...OTHER_SYMBOLS].join(",") } }));
-    if (heartbeat) clearInterval(heartbeat);
-    heartbeat = setInterval(() => { try { ws?.send(JSON.stringify({ action: "heartbeat" })); } catch {} }, 10_000);
-    console.log("[SpotGold] TwelveData stream connected (XAU/USD + forex)");
-  });
-  ws.on("message", (raw: WebSocket.RawData) => {
-    try {
-      const msg = JSON.parse(String(raw));
-      if (msg.event !== "price" || !msg.symbol) return;
-      const price = Number(msg.price);
-      if (!isFinite(price) || price <= 0) return;
-      const tsSec = Number(msg.timestamp) || Math.floor(Date.now() / 1000);
-      if (msg.symbol === "XAU/USD") {
-        upsertTick(price, tsSec);
-        lastTick = { price, ts: Date.now() };
-      }
-      for (const fn of listeners) { try { fn(String(msg.symbol), price); } catch {} }
-    } catch {}
-  });
-  ws.on("close", () => {
-    if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
-    ws = null;
-    setTimeout(connect, reconnectDelay);
-    reconnectDelay = Math.min(reconnectDelay * 2, 120_000);
-  });
-  ws.on("error", (e: any) => { console.warn("[SpotGold] stream error:", e?.message || e); });
 }
 
 export function startSpotGoldFeed() {
   if (started || !spotGoldEnabled()) return;
   started = true;
-  loadSpotGoldHistory(true).finally(connect);
-  // Fill gaps after a dropped stream (e.g. reconnect) — at most once per 5 min
-  setInterval(() => {
-    if (lastTick && Date.now() - lastTick.ts > 3 * 60_000 && isFxOpen()) loadSpotGoldHistory();
-  }, 60_000);
+  loadSavedBars();
+  setInterval(saveClosedBars, 60_000);
+  console.log("[SpotGold] real OANDA gold via Finnhub enabled (waiting for history before switching XAUUSD)");
 }
 
 /** FX / spot metals trade Sun 17:00 – Fri 17:00 New York time. */
@@ -155,13 +124,16 @@ export function isFxOpen(now = new Date()): boolean {
   return true;
 }
 
+/** True once XAUUSD should run on spot gold (key set, enough bars, live or market closed). */
 export function spotGoldReady(): boolean {
-  return spotGoldEnabled() && bars.length >= 60;
+  if (!spotGoldEnabled() || bars.length < READY_BARS) return false;
+  if (!isFxOpen()) return true;
+  return Boolean(lastTick && Date.now() - lastTick.ts < 5 * 60_000);
 }
 
-/** Latest spot price if the stream is fresh (or the market is closed and it's the last price). */
-export function getSpotGoldPrice(maxAgeMs = 15_000): number | undefined {
-  if (!lastTick) return undefined;
+/** Latest spot price if fresh (or the last price while the market is closed). */
+export function getSpotGoldPrice(maxAgeMs = 30_000): number | undefined {
+  if (!lastTick) return bars.length ? bars[bars.length - 1].close : undefined;
   if (Date.now() - lastTick.ts <= maxAgeMs || !isFxOpen()) return lastTick.price;
   return undefined;
 }
@@ -169,8 +141,7 @@ export function getSpotGoldPrice(maxAgeMs = 15_000): number | undefined {
 const TF_SECS: Record<string, number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400 };
 
 /**
- * Spot gold candles in the same shape fetchBinanceKlinesFast returns
- * ({time, open, high, low, close, volume, taker_buy_vol, trades}), aggregated from 1m.
+ * Spot gold candles in the shape fetchBinanceKlinesFast returns, aggregated from 1m.
  * volume = tick count (spot FX has no traded volume); taker_buy_vol is unavailable.
  */
 export function getSpotGoldKlines(interval: string, limit: number): any[] | null {
@@ -189,6 +160,21 @@ export function getSpotGoldKlines(interval: string, limit: number): any[] | null
     }
     out = Array.from(agg.values()).slice(-limit);
   }
-  (out as any).source = "twelvedata";
+  (out as any).source = "oanda";
   return out;
+}
+
+/** Optional HTTPS proxy agent for websockets (only when HTTPS_PROXY is set; Render connects directly). */
+let wsProxyAgent: any = undefined;
+export async function getWsProxyAgent(): Promise<any> {
+  const proxy = process.env.HTTPS_PROXY || process.env.https_proxy;
+  if (!proxy) return undefined;
+  if (wsProxyAgent !== undefined) return wsProxyAgent || undefined;
+  try { const mod: any = await import("https-proxy-agent"); wsProxyAgent = new mod.HttpsProxyAgent(proxy); }
+  catch { wsProxyAgent = null; }
+  return wsProxyAgent || undefined;
+}
+
+export function spotGoldStatus() {
+  return { enabled: spotGoldEnabled(), ready: spotGoldReady(), bars: bars.length, needed: READY_BARS, last_tick_age_s: lastTick ? Math.round((Date.now() - lastTick.ts) / 1000) : null };
 }

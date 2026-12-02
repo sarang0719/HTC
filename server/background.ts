@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { setLiveTickPrice, getLiveTickPrice } from "./live-ticks";
-import { onTwelveDataTick, spotGoldEnabled, startSpotGoldFeed } from "./spot-gold";
+import { FINNHUB_GOLD_SYMBOL, getWsProxyAgent, ingestSpotGoldTick, spotGoldReady, startSpotGoldFeed } from "./spot-gold";
 import { storage } from "./storage";
 import { instruments, latestPrices, users } from "@shared/schema";
 import { eq, inArray } from "drizzle-orm";
@@ -305,7 +305,7 @@ export function startBackgroundTasks() {
           if (cryptoMap.has("XAUTUSDT")) targets.push(cryptoMap.get("XAUTUSDT")!);
           if (cryptoMap.has("PAXGUSDT")) targets.push(cryptoMap.get("PAXGUSDT")!);
           // With the spot feed active, XAUUSD/GOLD are priced from real spot gold, not PAXG
-          if (!spotGoldEnabled()) {
+          if (!spotGoldReady()) {
             if (cryptoMap.has("XAUUSD")) targets.push(cryptoMap.get("XAUUSD")!);
             if (cryptoMap.has("GOLD")) targets.push(cryptoMap.get("GOLD")!);
           }
@@ -324,7 +324,7 @@ export function startBackgroundTasks() {
 
             broadcastPriceTick(instrument.symbol, midPrice);
           }
-          if (!spotGoldEnabled()) broadcastPriceTick("XAUUSD", midPrice);
+          if (!spotGoldReady()) broadcastPriceTick("XAUUSD", midPrice);
           return;
         }
 
@@ -400,17 +400,19 @@ export function startBackgroundTasks() {
   }
 
   let isFinnhubRateLimited = false;
-  function setupFinnhubWebsocket() {
+  let goldDayOpen: { day: number; price: number } | null = null;
+  async function setupFinnhubWebsocket() {
     const FINNHUB_API_KEY = (process.env.FINNHUB_API_KEY || "");
     if (!FINNHUB_API_KEY) {
       console.warn("[Finnhub] FINNHUB_API_KEY not set — live forex websocket disabled.");
       return;
     }
-    const ws = new WebSocket(`wss://ws.finnhub.io?token=${FINNHUB_API_KEY}`);
+    const agent = await getWsProxyAgent();
+    const ws = new WebSocket(`wss://ws.finnhub.io?token=${FINNHUB_API_KEY}`, agent ? { agent } : undefined);
 
     ws.on("open", async () => {
       console.log("Connected to live Finnhub WebSocket mirror for Forex & Silver!");
-      const symbolsToSubscribe = ["BINANCE:PAXGUSDT", "OANDA:XAG_USD", "OANDA:EUR_USD", "OANDA:GBP_USD", "OANDA:USD_JPY"];
+      const symbolsToSubscribe = [FINNHUB_GOLD_SYMBOL, "BINANCE:PAXGUSDT", "OANDA:XAG_USD", "OANDA:EUR_USD", "OANDA:GBP_USD", "OANDA:USD_JPY"];
       for (const sym of symbolsToSubscribe) {
         ws.send(JSON.stringify({'type':'subscribe', 'symbol': sym}));
       }
@@ -423,6 +425,25 @@ export function startBackgroundTasks() {
           const allInstruments = await getCachedActiveInstruments();
           for (const trade of msg.data) {
             const sym = trade.s; // e.g. "BINANCE:PAXGUSDT"
+            // Real OANDA gold → spot candles; XAUUSD/GOLD priced from it once the feed is ready
+            if (sym === FINNHUB_GOLD_SYMBOL) {
+              const px = parseFloat(trade.p);
+              ingestSpotGoldTick(px, Number(trade.t));
+              if (spotGoldReady() && isFinite(px) && px > 0) {
+                const day = Math.floor(Date.now() / 86_400_000);
+                if (!goldDayOpen || goldDayOpen.day !== day) goldDayOpen = { day, price: px };
+                const changeAbs = px - goldDayOpen.price;
+                const changePct = goldDayOpen.price > 0 ? (changeAbs / goldDayOpen.price) * 100 : 0;
+                for (const gsym of ["XAUUSD", "GOLD"]) {
+                  const inst = allInstruments.find((i: any) => i.symbol === gsym);
+                  if (!inst) continue;
+                  const sparkline = await updateCachedSparkline(inst, px, changeAbs);
+                  queuePriceUpdate({ instrumentId: inst.id, price: String(px), changeAbs: changeAbs.toFixed(3), changePct: changePct.toFixed(3), sparkline, asOf: new Date(), isOpen: true });
+                  broadcastPriceTick(gsym, px, changeAbs, changePct);
+                }
+              }
+              continue;
+            }
             let dbSym = "";
             if (sym === "BINANCE:PAXGUSDT") dbSym = "PAXGUSDT";
             else if (sym === "OANDA:XAG_USD") dbSym = "XAGUSD";
@@ -482,33 +503,6 @@ export function startBackgroundTasks() {
         console.error("Finnhub WS error:", err?.message || err);
       }
     });
-  }
-
-  // Shared TwelveData stream (server/spot-gold.ts): XAU/USD → XAUUSD & GOLD, plus forex symbols.
-  const tdDayOpen = new Map<string, { day: number; price: number }>();
-  function startTwelveDataStream() {
-    onTwelveDataTick(async (tdSym, price) => {
-      const raw = tdSym.replace("/", "");
-      const appSyms = raw === "XAUUSD" ? ["XAUUSD", "GOLD"] : [raw];
-      const day = Math.floor(Date.now() / 86_400_000);
-      const d = tdDayOpen.get(raw);
-      if (!d || d.day !== day) tdDayOpen.set(raw, { day, price });
-      const base = tdDayOpen.get(raw)!.price;
-      const changeAbs = price - base;
-      const changePct = base > 0 ? (changeAbs / base) * 100 : 0;
-      const all = await getCachedActiveInstruments();
-      for (const sym of appSyms) {
-        const inst = all.find((i: any) => i.symbol === sym);
-        if (!inst) continue;
-        const sparkline = await updateCachedSparkline(inst, price, changeAbs);
-        queuePriceUpdate({
-          instrumentId: inst.id, price: String(price), changeAbs: changeAbs.toFixed(4), changePct: changePct.toFixed(3),
-          sparkline, asOf: new Date(), isOpen: true,
-        });
-        broadcastPriceTick(sym, price, changeAbs, changePct);
-      }
-    });
-    startSpotGoldFeed();
   }
 
   function setupTwelveDataWebsocket() {
@@ -585,10 +579,8 @@ export function startBackgroundTasks() {
   refreshCryptoMap().then(() => {
     setupBinanceWebsocket();
     setupFinnhubWebsocket();
-    // Spot gold stream runs whenever a key is set (the legacy flag below starts as true, which
-    // meant TwelveData never connected at all)
-    if (spotGoldEnabled()) startTwelveDataStream();
-    else if (!isTwelveDataRateLimited) {
+    startSpotGoldFeed(); // real OANDA gold (ticks arrive on the Finnhub socket below)
+    if (!isTwelveDataRateLimited) {
       setupTwelveDataWebsocket();
     }
   });
@@ -614,7 +606,7 @@ export function startBackgroundTasks() {
         let priceData = null;
 
         // XAUUSD/GOLD are priced by the real spot stream when it's active — never overwrite with PAXG
-        if (spotGoldEnabled() && (instrument.symbol === "XAUUSD" || instrument.symbol === "GOLD")) continue;
+        if (spotGoldReady() && (instrument.symbol === "XAUUSD" || instrument.symbol === "GOLD")) continue;
         // Priority 0: Real Spot Gold (XAUUSD / PAXG) fetched ONCE per tick across all Gold aliases
         if (["XAUUSD", "GOLD", "PAXGUSDT", "XAUTUSDC", "XAUTUSDT"].includes(instrument.symbol)) {
           if (tickGoldQuote !== undefined) {
@@ -655,7 +647,7 @@ export function startBackgroundTasks() {
           }
 
           // 2. TwelveData Spot Feed (Only if Binance was down & not rate limited)
-          if (!priceData && shouldFetchTwelveData && TWELVEDATA_API_KEY && !isTwelveDataRateLimited && !spotGoldEnabled()) {
+          if (!priceData && shouldFetchTwelveData && TWELVEDATA_API_KEY && !isTwelveDataRateLimited && !spotGoldReady()) {
             try {
               const tdRes = await fetch(`https://api.twelvedata.com/quote?symbol=XAU/USD&apikey=${TWELVEDATA_API_KEY}`, { signal: AbortSignal.timeout(2500) });
               if (tdRes.ok) {
@@ -734,7 +726,7 @@ export function startBackgroundTasks() {
           const shouldFetch = (bgTick % 30 === 0) && (((bgTick / 30) % 36) === (callCount % 36));
           callCount++;
           
-          if (shouldFetch && !isTwelveDataRateLimited && !spotGoldEnabled()) {
+          if (shouldFetch && !isTwelveDataRateLimited && !spotGoldReady()) {
             try {
               let tdSym = instrument.symbol;
               if (instrument.symbol.length === 6) tdSym = `${instrument.symbol.substring(0,3)}/${instrument.symbol.substring(3,6)}`;
@@ -799,7 +791,7 @@ export function startBackgroundTasks() {
           } catch {}
 
           // Priority 1: TwelveData Paced Fallback (max 1 call per 2.5 min cycle)
-          if (!priceData && shouldFetchTwelveData && !isTwelveDataRateLimited && callCount < 2 && !spotGoldEnabled()) {
+          if (!priceData && shouldFetchTwelveData && !isTwelveDataRateLimited && callCount < 2 && !spotGoldReady()) {
             try {
               callCount++;
               const res = await fetch(`https://api.twelvedata.com/price?symbol=${instrument.symbol}&apikey=${TWELVEDATA_API_KEY}`, { signal: AbortSignal.timeout(2000) });

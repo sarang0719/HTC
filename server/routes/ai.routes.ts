@@ -131,7 +131,7 @@ async function fetchMlBars(binSym: string, maxAgeMs = 2000): Promise<MlBar[] | n
   // The model was trained on Binance taker flow; backup sources lack it → no ML call
   // (spot gold is its own model trained on TwelveData spot bars, so that source is allowed for it)
   const src = (k as any).source;
-  if (src && src !== "binance" && !(binSym === SPOT_GOLD_SYM && src === "twelvedata")) return null;
+  if (src && src !== "binance" && !(binSym === SPOT_GOLD_SYM && src === "oanda")) return null;
   return k.map((x: any) => ({
     ts: Number(x.time) * 1000,
     open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume,

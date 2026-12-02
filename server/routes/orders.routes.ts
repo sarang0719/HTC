@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { latestPrices, instruments } from "@shared/schema";
 import { getLiveTickPrice } from "../live-ticks";
-import { spotGoldEnabled, isFxOpen } from "../spot-gold";
+import { spotGoldReady, isFxOpen } from "../spot-gold";
 
 const router = Router();
 
@@ -83,7 +83,7 @@ router.post(api.timeTrades.create.path, isAuthenticated, async (req: any, res: R
     }
 
     // Spot gold is closed on weekends: its price is frozen, so contracts would only ever tie
-    if (spotGoldEnabled() && !isFxOpen()) {
+    if (spotGoldReady() && !isFxOpen()) {
       const [inst] = await db.select().from(instruments).where(eq(instruments.id, Number(input.instrumentId)));
       const sym = String(inst?.symbol || "").toUpperCase();
       if (sym === "XAUUSD" || sym === "GOLD") {
