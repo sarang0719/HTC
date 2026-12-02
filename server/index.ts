@@ -18,6 +18,10 @@ const httpServer = createServer(app);
 // Security middleware
 app.use(helmet({
   contentSecurityPolicy: false,
+  // helmet's default "no-referrer" hid our domain from embedded widgets; TradingView uses the
+  // embedding origin to serve its real-time feed (otherwise it falls back to "Indicative data"
+  // and its live websocket fails). Browser-standard policy: only the origin is sent cross-site.
+  referrerPolicy: { policy: "strict-origin-when-cross-origin" },
 }));
 
 app.use((_req, res, next) => {

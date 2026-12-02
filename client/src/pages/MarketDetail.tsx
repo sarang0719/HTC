@@ -48,6 +48,9 @@ import {
   QuantEdgeModal
 } from "@/components/market";
 
+// Built-in chart option was removed: clear any saved preference once at load
+try { localStorage.removeItem("htc_chart_engine"); } catch {}
+
 // ── Formatters ─────────────────────────────────────────────────────────────
 
 function fmtUsd(n?: number) {
@@ -93,17 +96,8 @@ export default function MarketDetail() {
   const [chartType, setChartType] = useState<
     "bar" | "candle" | "hollow" | "line" | "stepline" | "area" | "baseline" | "columns" | "heikin"
   >("candle");
-  // Remember the viewer's chart choice (built-in chart avoids TradingView's third-party socket errors)
-  const [chartEngine, setChartEngineState] = useState<"quotex" | "tradingview">(() => {
-    try {
-      const v = localStorage.getItem("htc_chart_engine");
-      return v === "quotex" || v === "tradingview" ? v : "tradingview";
-    } catch { return "tradingview"; }
-  });
-  const setChartEngine = (v: "quotex" | "tradingview") => {
-    setChartEngineState(v);
-    try { localStorage.setItem("htc_chart_engine", v); } catch {}
-  };
+  // TradingView is the only chart engine shown (built-in engine removed from the UI)
+  const chartEngine = "tradingview" as "quotex" | "tradingview";
   const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
   const [activeTool, setActiveTool] = useState<string>("cursor");
   const [flashColor, setFlashColor] = useState<string | null>(null);
@@ -1537,24 +1531,6 @@ export default function MarketDetail() {
 
           {/* ── Live Chart Container ── */}
           <div className="flex-1 min-h-0 w-full relative">
-            {/* Chart engine switch (floating, all screen sizes; choice is remembered) */}
-              <div className="absolute top-12 right-2 z-20 flex items-center rounded-lg border border-white/15 overflow-hidden text-[11px] font-bold bg-black/60 backdrop-blur" data-testid="chart-engine-toggle">
-                <button
-                  type="button"
-                  onClick={() => setChartEngine("tradingview")}
-                  className={cn("px-2 py-1 transition-colors", chartEngine === "tradingview" ? "bg-blue-500/20 text-blue-300" : "text-muted-foreground hover:text-foreground")}
-                >
-                  TradingView
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartEngine("quotex")}
-                  className={cn("px-2 py-1 transition-colors", chartEngine === "quotex" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground hover:text-foreground")}
-                  title="Built-in chart: same live feed as the AI, no third-party connections"
-                >
-                  Built-in
-                </button>
-              </div>
 
 
             {chartEngine === "tradingview" ? (
