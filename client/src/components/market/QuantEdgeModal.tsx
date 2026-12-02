@@ -220,10 +220,10 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               data-testid="live-track-record"
             >
               <div className="flex flex-col">
-                <span className="text-[8px] font-bold uppercase tracking-wider text-muted-foreground">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                   Live track record · {prediction?.timeframe || "1m"}
                 </span>
-                <span className="text-[9px] text-muted-foreground/80">
+                <span className="text-[11px] text-muted-foreground/80">
                   {hasData
                     ? `${n} signals scored on closed candles${typeof recent === "number" ? ` · last ${tr.recent_window}: ${recent}%` : ""}`
                     : `Collecting results… (${n}/10 signals scored)`}
@@ -232,13 +232,13 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               <div className="flex items-center gap-1.5">
                 <span
                   className={cn(
-                    "text-[12px] font-black font-mono",
+                    "text-[14px] font-black font-mono",
                     !hasData ? "text-muted-foreground" : edgeOk ? "text-emerald-400" : "text-rose-400"
                   )}
                 >
                   {hasData ? `${hit}%` : "—"}
                 </span>
-                <span className="text-[8px] font-mono text-muted-foreground border border-white/10 rounded px-1 py-0.5" title="Hit rate needed to break even on an 85% payout contract">
+                <span className="text-[10px] font-mono text-muted-foreground border border-white/10 rounded px-1 py-0.5" title="Hit rate needed to break even on an 85% payout contract">
                   BE {breakeven}%
                 </span>
               </div>
@@ -539,7 +539,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
           const { aggBuyPct, aggSellPct, bookBidPct, bookAskPct, flowDir, flowWindow } = bankerPanel || {};
           const Bar = ({ left, label }: { left: number | null; label: string }) => (
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[8.5px] font-bold uppercase">
+              <div className="flex items-center justify-between text-[10.5px] font-bold uppercase">
                 <span className="text-emerald-400">{label} buy {left === null ? "—" : `${left}%`}</span>
                 <span className="text-rose-400">sell {left === null ? "—" : `${(100 - left).toFixed(1)}%`}</span>
               </div>
@@ -554,15 +554,15 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
                 <div className="flex items-center gap-1.5">
                   <Landmark className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="text-[9px] font-black text-sky-300 uppercase tracking-wider">Order flow (measured)</span>
+                  <span className="text-[11px] font-black text-sky-300 uppercase tracking-wider">Order flow (measured)</span>
                 </div>
-                <span className="text-[8px] font-bold bg-white/5 text-muted-foreground px-1.5 py-0.5 rounded border border-white/10">
+                <span className="text-[10px] font-bold bg-white/5 text-muted-foreground px-1.5 py-0.5 rounded border border-white/10">
                   Binance taker volume · L2 book
                 </span>
               </div>
               <Bar left={typeof aggBuyPct === "number" ? aggBuyPct : null} label={`Aggressive (last ${flowWindow || 20} candles)`} />
               <Bar left={typeof bookBidPct === "number" ? bookBidPct : null} label="Order book (top levels)" />
-              <div className="text-[8px] text-muted-foreground">
+              <div className="text-[10px] text-muted-foreground">
                 {aggBuyPct === null && bookBidPct === null
                   ? "Order-flow data unavailable for this market."
                   : flowDir === "NEUTRAL"
@@ -694,12 +694,12 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                       <div className="font-black text-[11px] tracking-tight text-amber-300">
                         Liquidity sweep: {isSellSide ? "sell-side stops run below" : "buy-side stops run above"} {sw.level}
                       </div>
-                      <div className="text-[9.5px] text-amber-400/90">
+                      <div className="text-[11.5px] text-amber-400/90">
                         Closed back {isSellSide ? "above" : "below"} on {sw.volume_multiple}× volume
                         {typeof sw.historical_reversal_pct === "number" ? ` · historically reversed next candle ${sw.historical_reversal_pct}% (n=${sw.historical_samples})` : ""}
                       </div>
                     </div>
-                    <span className="text-[9px] bg-amber-500/20 text-amber-200 font-bold px-2 py-1 rounded-lg group-hover:bg-amber-500/40 transition-all whitespace-nowrap">
+                    <span className="text-[11px] bg-amber-500/20 text-amber-200 font-bold px-2 py-1 rounded-lg group-hover:bg-amber-500/40 transition-all whitespace-nowrap">
                       Details →
                     </span>
                   </div>
@@ -754,7 +754,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                 if (!lv && !pc && !prediction?.levelStatus) return null;
                 const fmt = (v: number) => (v >= 10 ? v.toFixed(2) : v.toFixed(5));
                 return (
-                  <div className="rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-[9px] text-muted-foreground space-y-0.5" data-testid="level-probabilities">
+                  <div className="rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-[11px] text-muted-foreground space-y-0.5" data-testid="level-probabilities">
                     {typeof lv?.tp1_touch_pct === "number" && (
                       <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
                         <span>TP1 reached <b className="text-emerald-300">{lv.tp1_touch_pct}%</b></span>

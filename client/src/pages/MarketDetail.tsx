@@ -93,7 +93,17 @@ export default function MarketDetail() {
   const [chartType, setChartType] = useState<
     "bar" | "candle" | "hollow" | "line" | "stepline" | "area" | "baseline" | "columns" | "heikin"
   >("candle");
-  const [chartEngine, setChartEngine] = useState<"quotex" | "tradingview">("tradingview");
+  // Remember the viewer's chart choice (built-in chart avoids TradingView's third-party socket errors)
+  const [chartEngine, setChartEngineState] = useState<"quotex" | "tradingview">(() => {
+    try {
+      const v = localStorage.getItem("htc_chart_engine");
+      return v === "quotex" || v === "tradingview" ? v : "tradingview";
+    } catch { return "tradingview"; }
+  });
+  const setChartEngine = (v: "quotex" | "tradingview") => {
+    setChartEngineState(v);
+    try { localStorage.setItem("htc_chart_engine", v); } catch {}
+  };
   const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
   const [activeTool, setActiveTool] = useState<string>("cursor");
   const [flashColor, setFlashColor] = useState<string | null>(null);
