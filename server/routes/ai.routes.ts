@@ -223,13 +223,16 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const lastCandle = candles[candles.length - 1];
     const lastTs = lastCandle ? (lastCandle.time || lastCandle.timestamp || 0) : 0;
     const pxBucket = livePx && livePx > 0 ? Math.round(livePx * (livePx >= 100 ? 10 : 1000)) : 0;
+    const forceRefresh = Boolean(req.body?.force || req.query?.force === "true");
     const cacheKey = `${String(market).toUpperCase()}_${tf}_${lastTs}_${pxBucket}`;
     const now = Date.now();
 
-    // 1. Check in-memory cache
-    const cached = predictionCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      return res.json(cached.data);
+    // 1. Check in-memory cache unless caller explicitly requested uncached pre-close/open refresh
+    if (!forceRefresh) {
+      const cached = predictionCache.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
+        return res.json(cached.data);
+      }
     }
 
     // Check if local Python AI should be queried (skip 127.0.0.1 probe on single-container Render free tier unless PYTHON_AI_URL is configured)
@@ -238,7 +241,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
 
     // 2. In-flight promise deduplication
-    let predictionPromise = skipLocalPyOnRender ? Promise.resolve(null) : inFlightPredictions.get(cacheKey);
+    let predictionPromise = (skipLocalPyOnRender || forceRefresh) ? (forceRefresh ? undefined : Promise.resolve(null)) : inFlightPredictions.get(cacheKey);
     if (!predictionPromise && !skipLocalPyOnRender) {
       predictionPromise = (async () => {
         const pyPort = process.env.PYTHON_PORT || "8008";
@@ -256,7 +259,8 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
               market,
               timeframe: tf,
               ...(livePx ? { currentPrice: livePx } : {}),
-              candles
+              candles,
+              force: forceRefresh
             }),
             signal: controller.signal,
           }).finally(() => clearTimeout(timeout));
@@ -277,17 +281,19 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         inFlightPredictions.delete(cacheKey);
       });
 
-      inFlightPredictions.set(cacheKey, predictionPromise);
+      if (!forceRefresh) {
+        inFlightPredictions.set(cacheKey, predictionPromise);
+      }
     }
 
-    const prediction = await predictionPromise;
+    const prediction = await (predictionPromise ?? Promise.resolve(null));
 
     if (prediction && prediction.signal) {
       return res.json(prediction);
     }
 
     try {
-      const nodePred = await computeNodeQuantPrediction(market, tf, candles, livePx);
+      const nodePred = await computeNodeQuantPrediction(market, tf, candles, livePx, forceRefresh);
       prunePredictionCache();
       predictionCache.set(cacheKey, { data: nodePred, expiresAt: Date.now() + 1500 });
       return res.status(200).json(nodePred);
@@ -346,10 +352,10 @@ const nodeMacroCache = new Map<string, { ts: number; eurRetPct: number; live: bo
 const nodeMtfBarsCache = new Map<string, { ts: number; bars: any[] }>();
 let nodeTpslCalCache: Record<string, any> | null = null;
 
-async function fetchNodeTfBars(binSym: string, interval: string): Promise<any[] | null> {
+async function fetchNodeTfBars(binSym: string, interval: string, forceRefresh = false): Promise<any[] | null> {
   const key = `${binSym}_${interval}`;
   const cached = nodeMtfBarsCache.get(key);
-  if (cached && Date.now() - cached.ts < 6000) return cached.bars;
+  if (!forceRefresh && cached && Date.now() - cached.ts < 6000) return cached.bars;
   try {
     const hit = await fetchBinanceJson(`/api/v3/klines?symbol=${binSym}&interval=${interval}&limit=80`, {}, 1800);
     if (hit && Array.isArray(hit.data) && hit.data.length >= 20) {
@@ -511,8 +517,28 @@ function evalCandleWindowDir(
     }
   }
 
+  // Closing Accuracy Guard 1: Exhaustion Climax Streak (>= 3 consecutive same-side bars + extreme RSI)
+  const tail3 = bars.slice(-3);
+  const all3Green = tail3.length === 3 && tail3.every((b: any) => Number(b.close) > Number(b.open));
+  const all3Red = tail3.length === 3 && tail3.every((b: any) => Number(b.close) < Number(b.open));
+  if (all3Green && rsi >= 70 && bull > bear && leadBull < 4) {
+    bull = Math.max(0, bull - 3.5);
+    bear += 2.0;
+    bearR.push(`Exhaustion climax guard after 3 extended green bars (RSI ${rsi.toFixed(1)})`);
+  } else if (all3Red && rsi <= 30 && bear > bull && leadBear < 4) {
+    bear = Math.max(0, bear - 3.5);
+    bull += 2.0;
+    bullR.push(`Exhaustion climax guard after 3 extended red bars (RSI ${rsi.toFixed(1)})`);
+  }
+
+  const bodyRatio0 = Math.abs(c0 - o0) / rng;
+  const isFlatDoji = bodyRatio0 < 0.14 && upperWick < 0.34 && lowerWick < 0.34;
+
   const signal: "BUY" | "SELL" = bull > bear ? "BUY" : (bear > bull ? "SELL" : (c0 >= ema5 ? "BUY" : "SELL"));
-  const conf = Math.min(82, Math.max(53, 53 + Math.abs(bull - bear) * 2.4));
+  let conf = Math.min(82, Math.max(53, 53 + Math.abs(bull - bear) * 2.4));
+  if (isFlatDoji && leadBull < 4 && leadBear < 4) {
+    conf = Math.max(52, conf - 4.0);
+  }
   const earlyLead: "PRE_MOVE_BUY" | "PRE_MOVE_SELL" | null =
     (signal === "BUY" && leadBull >= 5.5) ? "PRE_MOVE_BUY" : ((signal === "SELL" && leadBear >= 5.5) ? "PRE_MOVE_SELL" : null);
   return { signal, conf: Number(conf.toFixed(1)), regime, reasons: signal === "BUY" ? bullR : bearR, earlyLead };
@@ -537,15 +563,16 @@ function aggregateBars(bars: any[], groupN: number): any[] {
   return out.length >= 4 ? out : bars;
 }
 
-export async function computeNodeQuantPrediction(market: string, tf: string, candles: any[], livePrice?: number) {
+export async function computeNodeQuantPrediction(market: string, tf: string, candles: any[], livePrice?: number, forceRefresh = false) {
   const symUpper = (market || "XAUUSD").toUpperCase();
   const isGold = symUpper.includes("XAU") || symUpper.includes("GOLD") || symUpper.includes("PAXG");
   const isBtc = symUpper.includes("BTC");
   const binSym = isGold ? "PAXGUSDT" : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
 
-  // Fast Live L2 Order Book (depth=500, 1.2s TTL cache for rapid pre-move imbalance reaction)
+  // Fast Live L2 Order Book (1.2s normal / 400ms pre-close force refresh)
+  const obTtl = forceRefresh ? 400 : 1200;
   let ob = nodeOrderBookCache.get(binSym);
-  if (!ob || Date.now() - ob.ts > 1200) {
+  if (!ob || Date.now() - ob.ts > obTtl) {
     let nextOb = {
       ts: Date.now(),
       buyPct: 50,
@@ -596,9 +623,10 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     ob = nextOb;
   }
 
-  // Fast Live EURUSDT DXY-inverse 1m lead-lag check for Gold (5s TTL cache)
+  // Fast Live EURUSDT DXY-inverse 1m lead-lag check for Gold (5s normal / 1.5s force refresh)
+  const macroTtl = forceRefresh ? 1500 : 5000;
   let macro = nodeMacroCache.get(isGold ? "XAU" : symUpper);
-  if (isGold && (!macro || Date.now() - macro.ts > 5000)) {
+  if (isGold && (!macro || Date.now() - macro.ts > macroTtl)) {
     let nextMacro = { ts: Date.now(), eurRetPct: 0, live: false };
     try {
       const hit = await fetchBinanceJson(`/api/v3/klines?symbol=EURUSDT&interval=1m&limit=4`, {}, 1500);
@@ -627,10 +655,10 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const agg1h = tfNorm === "1h" ? candles : null;
 
   const [bars1m, bars5m, bars15m, bars1h] = await Promise.all([
-    tfNorm === "1m" && candles.length >= 25 ? Promise.resolve(candles) : fetchNodeTfBars(binSym, "1m"),
-    agg5 && agg5.length >= 35 ? Promise.resolve(agg5) : fetchNodeTfBars(binSym, "5m"),
-    agg15 && agg15.length >= 35 ? Promise.resolve(agg15) : fetchNodeTfBars(binSym, "15m"),
-    agg1h && agg1h.length >= 35 ? Promise.resolve(agg1h) : fetchNodeTfBars(binSym, "1h"),
+    tfNorm === "1m" && candles.length >= 25 ? Promise.resolve(candles) : fetchNodeTfBars(binSym, "1m", forceRefresh),
+    agg5 && agg5.length >= 35 ? Promise.resolve(agg5) : fetchNodeTfBars(binSym, "5m", forceRefresh),
+    agg15 && agg15.length >= 35 ? Promise.resolve(agg15) : fetchNodeTfBars(binSym, "15m", forceRefresh),
+    agg1h && agg1h.length >= 35 ? Promise.resolve(agg1h) : fetchNodeTfBars(binSym, "1h", forceRefresh),
   ]);
 
   const tf1Eval = bars1m ? evalCandleWindowDir(bars1m, leadCtx) : baseEval;
@@ -673,7 +701,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
 
   const aligned = ["1m", "5m", "15m", "1h"].filter(k => mtfDetails[k].signal === leanDir).length;
 
-  // Stage-2 Chop & Low-Edge Meta-Gate (matches Python FastAPI api.py)
+  // Stage-2 Chop, Raw ATR Spike Shock & Low-Edge Meta-Gate (matches Python FastAPI api.py)
   const tail10 = (candles || []).slice(-10);
   let effSum = 0;
   let volSum = 0;
@@ -687,14 +715,33 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const avgVol10 = tail10.length > 0 ? volSum / tail10.length : 0;
   const volSurge = avgVol10 > 0 ? lastVol / avgVol10 : 1.0;
 
+  let rawAtrShock = 1.0;
+  if (candles && candles.length >= 10) {
+    const tr21: number[] = [];
+    for (let i = Math.max(1, candles.length - 21); i < candles.length; i++) {
+      const h = Number(candles[i].high), l = Number(candles[i].low), pc = Number(candles[i - 1].close);
+      tr21.push(Math.max(0, h - l, Math.abs(h - pc), Math.abs(l - pc)));
+    }
+    const avgTr21 = tr21.reduce((a, b) => a + b, 0) / Math.max(1, tr21.length);
+    const lastTr = tr21[tr21.length - 1] || 0;
+    if (avgTr21 > 0) rawAtrShock = lastTr / avgTr21;
+  }
+
   const isLowEffChop = effRatio < 0.22 && volSurge < 0.70;
+  const isRawVolShock = rawAtrShock >= 2.35;
   const isWeakEdge = conf < 58.0;
   let sig: "BUY" | "SELL" | "NO TRADE" = leanDir;
 
-  if (isLowEffChop || isWeakEdge || (aligned <= 2 && conf < 64.0)) {
+  if (isRawVolShock || isLowEffChop || isWeakEdge || (aligned <= 2 && conf < 64.0)) {
     sig = "NO TRADE";
-    conf = Math.min(62.0, Math.max(50.0, conf - (isLowEffChop ? 3.0 : 0.0)));
-    reasons.unshift(isLowEffChop ? "Stage-2 Chop Filter: Low directional efficiency — wait" : `Stage-2 Gate: Weak edge (${aligned}/4 MTF, ${conf.toFixed(1)}%) — wait for alignment`);
+    conf = Math.min(62.0, Math.max(50.0, conf - (isLowEffChop || isRawVolShock ? 3.5 : 0.0)));
+    reasons.unshift(
+      isRawVolShock
+        ? `Stage-2 Volatility Shock Guard (${rawAtrShock.toFixed(1)}x ATR spike) — wait`
+        : isLowEffChop
+          ? "Stage-2 Chop Filter: Low directional efficiency — wait"
+          : `Stage-2 Gate: Weak edge (${aligned}/4 MTF, ${conf.toFixed(1)}%) — wait for alignment`
+    );
   } else {
     if (aligned >= 4) conf = Math.min(89.5, conf + 5.5);
     else if (aligned === 3) conf = Math.min(85.0, conf + 3.0);

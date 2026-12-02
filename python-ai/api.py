@@ -134,6 +134,7 @@ class PredictionRequest(BaseModel):
     timeframe: str = "5m"
     currentPrice: Optional[float] = None
     candles: List[Dict[str, Any]] = []
+    force: Optional[bool] = False
 
     def get_market(self) -> str:
         return self.market or self.symbol or "BTCUSD"
@@ -394,7 +395,8 @@ def get_dedicated_timeframe_prediction(
     raw_sym: str,
     tf: str,
     direct_candles: Optional[pd.DataFrame] = None,
-    master_direction: Optional[str] = None
+    master_direction: Optional[str] = None,
+    force_refresh: bool = False
 ) -> Dict[str, Any]:
     clean_tf = tf.lower()
     if clean_tf in ["60m", "1h"]: clean_tf = "1h"
@@ -410,7 +412,7 @@ def get_dedicated_timeframe_prediction(
 
     # If no full-history direct candles, check cache or fetch 220 real bars for this timeframe
     if df is None:
-        cached = ISOLATED_TF_PRED_CACHE.get(cache_key)
+        cached = None if force_refresh else ISOLATED_TF_PRED_CACHE.get(cache_key)
         if cached is not None and (now - cached["ts"]) < ttl:
             return cached
 
@@ -596,7 +598,8 @@ def compute_mtf_alignment(
     symbol: str = "BTCUSDT",
     active_tf: str = "1m",
     active_signal: Optional[str] = None,
-    active_conf: float = 85.0
+    active_conf: float = 85.0,
+    force_refresh: bool = False
 ) -> Tuple[Dict[str, str], Dict[str, Any]]:
     """
     Independent 4-Timeframe Simultaneous AI Engine:
@@ -641,7 +644,8 @@ def compute_mtf_alignment(
             raw_sym,
             tf_target,
             direct_candles=target_candles,
-            master_direction=None
+            master_direction=None,
+            force_refresh=force_refresh
         )
         sig = res["signal"]
         color = res["predicted_color"]
@@ -835,10 +839,10 @@ async def get_prediction(req: PredictionRequest):
         mapped_market
     )
 
-    # ── 4. Short 4-second live cache bucket so mid-bar L2 orderflow & reversals update BEFORE candle close ──
+    # ── 4. Short 4-second live cache bucket (bypassed cleanly on pre-close/open force refresh) ──
     live_tick_bucket = int(time.time() // 4)
     prediction_id = f"{mapped_market}_{tf_clean}_{candle_ts_str}_{live_tick_bucket}"
-    if prediction_id in PREDICTION_CACHE:
+    if (not bool(req.force)) and prediction_id in PREDICTION_CACHE:
         cached_resp = dict(PREDICTION_CACHE[prediction_id])
         live_mtf, live_details = compute_mtf_alignment(
             df,
@@ -1027,7 +1031,8 @@ async def get_prediction(req: PredictionRequest):
         symbol=canonical_sym,
         active_tf=tf_clean,
         active_signal=signal,
-        active_conf=conf_val
+        active_conf=conf_val,
+        force_refresh=bool(req.force)
     )
 
     # Authoritative active signal alignment: synchronize directional lean with this timeframe's MTF consensus
