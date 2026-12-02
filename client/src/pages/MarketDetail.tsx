@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { cn, formatPointsAndPips } from "@/lib/utils";
+import { playTradeEntrySound, unlockTradeAudio } from "@/lib/trade-sound";
 import OrderTicketDialog from "@/components/OrderTicketDialog";
 import { useInstruments } from "@/hooks/use-instruments";
 import { useTimeTrades } from "@/hooks/use-time-trades";
@@ -344,10 +345,10 @@ export default function MarketDetail() {
     };
   }, [prediction, hasHighImpactNews, candlesRef.current?.length]);
 
-  // --- Sound Alert ON / OFF Toggle State ---
+  // --- Sound Alert ON / OFF Toggle State (enabled by default for XAUUSD/BTCUSD entry alerts) ---
   const [isSoundEnabled, setIsSoundEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem("quantedge_sound_enabled");
-    return saved !== null ? saved === "true" : false;
+    return saved !== null ? saved === "true" : true;
   });
 
   // --- Real-Time Dual Spike (UP/DOWN) & Imminent Volatility Predictor Engine ---
@@ -394,14 +395,7 @@ export default function MarketDetail() {
 
   // --- Browser Audio Context Auto-Unlock & Test Sound Engine ---
   useEffect(() => {
-    const unlockAudio = () => {
-      try {
-        const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-        if (audioCtx.state === "suspended") {
-          audioCtx.resume();
-        }
-      } catch {}
-    };
+    const unlockAudio = () => unlockTradeAudio();
     window.addEventListener("click", unlockAudio, { once: true });
     window.addEventListener("keydown", unlockAudio, { once: true });
     return () => {
@@ -412,46 +406,12 @@ export default function MarketDetail() {
 
   const handleTestAudioSound = (type: "BUY" | "SELL" = "BUY", force = false) => {
     if (!isSoundEnabled && !force) return;
-    try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      if (audioCtx.state === "suspended") {
-        audioCtx.resume();
-      }
-
-      if (type === "SELL") {
-        // Liquid Water Drop Sound Test
-        const osc1 = audioCtx.createOscillator();
-        const gain1 = audioCtx.createGain();
-        osc1.type = "sine";
-        osc1.frequency.setValueAtTime(320, audioCtx.currentTime);
-        osc1.frequency.exponentialRampToValueAtTime(1450, audioCtx.currentTime + 0.07);
-        osc1.frequency.exponentialRampToValueAtTime(450, audioCtx.currentTime + 0.16);
-        gain1.gain.setValueAtTime(0.01, audioCtx.currentTime);
-        gain1.gain.linearRampToValueAtTime(0.55, audioCtx.currentTime + 0.04);
-        gain1.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.16);
-        osc1.connect(gain1);
-        gain1.connect(audioCtx.destination);
-        osc1.start(audioCtx.currentTime);
-        osc1.stop(audioCtx.currentTime + 0.16);
-      } else {
-        // BUY Cha-Ching Money Sound Test
-        const osc1 = audioCtx.createOscillator();
-        const gain1 = audioCtx.createGain();
-        osc1.type = "sine";
-        osc1.frequency.setValueAtTime(987.77, audioCtx.currentTime);
-        gain1.gain.setValueAtTime(0.4, audioCtx.currentTime);
-        gain1.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
-        osc1.connect(gain1);
-        gain1.connect(audioCtx.destination);
-        osc1.start();
-        osc1.stop(audioCtx.currentTime + 0.5);
-      }
-
+    if (playTradeEntrySound(type)) {
       toast({
         title: `🔊 AUDIO TEST SUCCESSFUL!`,
-        description: `Browser audio unlocked! ${type === "BUY" ? "BUY Money Sound" : "SELL Water Sound"} is active & working.`,
+        description: `Browser audio unlocked! ${type === "BUY" ? "🐱 Cat Sound (BUY Entry)" : "🪙 Coin Sound (SELL Entry)"} is active.`,
       });
-    } catch (err) {
+    } else {
       toast({
         title: "⚠️ Audio Permission Error",
         description: "Click anywhere on screen to enable browser audio permissions.",
@@ -793,96 +753,78 @@ export default function MarketDetail() {
     aiConfluenceState.isBuy
   ]);
 
-  // --- Real-Time Money & Signal Sound Confluence Match Alert Engine ---
+  // --- Real-Time XAUUSD & BTCUSD Entry Profit-Move Alert (Cat = BUY, Coin = SELL) ---
   const lastMoneySoundTimeRef = useRef<number>(0);
+  const lastNotifiedSetupKeyRef = useRef<string>("");
 
   useEffect(() => {
-    if (!mtfConfluence || !prediction || !isSoundEnabled) return;
-    const isMatch = mtfConfluence.alignedCount >= 3 && mtfConfluence.direction === prediction.direction && prediction.action !== "MONITORING" && !prediction.isHighVolatility;
+    const symUpper = (instrument?.symbol || "").toUpperCase();
+    const isTargetAsset = symUpper === "XAUUSD" || symUpper === "BTCUSD";
+    if (!isTargetAsset || !mtfConfluence || !prediction || !isSoundEnabled || displayPrice <= 0) return;
 
-    if (isMatch && Date.now() - lastMoneySoundTimeRef.current > 20000) {
-      lastMoneySoundTimeRef.current = Date.now();
+    const dir = prediction.direction === "SELL" ? "SELL" : (prediction.direction === "BUY" ? "BUY" : null);
+    if (!dir) return;
 
-      const isSellSignal = prediction.direction === "SELL";
+    const isBuyDir = dir === "BUY";
+    const confNum = Number(prediction.probability ?? 50);
+    const isHighConviction =
+      mtfConfluence.alignedCount >= 3 &&
+      mtfConfluence.direction === dir &&
+      prediction.action !== "MONITORING" &&
+      !prediction.isHighVolatility &&
+      confNum >= 62;
 
-      toast({
-        title: isSellSignal 
-          ? `🔻 CONFIRMED SELL SIGNAL! (SELL SOUND ALERT)`
-          : `💰 CONFIRMED BUY SIGNAL! (BUY MONEY SOUND)`,
-        description: isSellSignal
-          ? `All timeframes confirmed in SELL direction! Execute PUT trade now.`
-          : `Both Main Prediction & Multi-Timeframe Card match 100% in BUY direction! High-confluence setup active.`,
-        variant: "default"
-      });
+    if (!isHighConviction) return;
 
-      try {
-        const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const { epVal, tpVal, slVal } = tpSlLevels;
+    if (!(epVal > 0 && tpVal > 0 && slVal > 0)) return;
 
-        if (isSellSignal) {
-          // --- Realistic Liquid Water Drop / Water Bubble Sound Synthesizer ---
-          // Drop 1: Primary Water Drip (Sine pitch envelope: 320Hz -> 1450Hz -> 450Hz)
-          const osc1 = audioCtx.createOscillator();
-          const gain1 = audioCtx.createGain();
-          osc1.type = "sine";
-          osc1.frequency.setValueAtTime(320, audioCtx.currentTime);
-          osc1.frequency.exponentialRampToValueAtTime(1450, audioCtx.currentTime + 0.07);
-          osc1.frequency.exponentialRampToValueAtTime(450, audioCtx.currentTime + 0.16);
-          
-          gain1.gain.setValueAtTime(0.01, audioCtx.currentTime);
-          gain1.gain.linearRampToValueAtTime(0.55, audioCtx.currentTime + 0.04);
-          gain1.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.16);
-          
-          osc1.connect(gain1);
-          gain1.connect(audioCtx.destination);
-          osc1.start(audioCtx.currentTime);
-          osc1.stop(audioCtx.currentTime + 0.16);
+    const validGeometry = isBuyDir ? (tpVal > epVal && epVal > slVal) : (tpVal < epVal && epVal < slVal);
+    if (!validGeometry) return;
 
-          // Drop 2: Echo Water Bubble Plop (Delayed by 0.09s, 400Hz -> 1800Hz -> 600Hz)
-          const osc2 = audioCtx.createOscillator();
-          const gain2 = audioCtx.createGain();
-          osc2.type = "sine";
-          const t2 = audioCtx.currentTime + 0.09;
-          osc2.frequency.setValueAtTime(400, t2);
-          osc2.frequency.exponentialRampToValueAtTime(1800, t2 + 0.06);
-          osc2.frequency.exponentialRampToValueAtTime(600, t2 + 0.15);
-          
-          gain2.gain.setValueAtTime(0.01, t2);
-          gain2.gain.linearRampToValueAtTime(0.45, t2 + 0.03);
-          gain2.gain.exponentialRampToValueAtTime(0.001, t2 + 0.15);
-          
-          osc2.connect(gain2);
-          gain2.connect(audioCtx.destination);
-          osc2.start(t2);
-          osc2.stop(t2 + 0.15);
-        } else {
-          // --- Distinct BUY CONFIRMED Audio Chime (Ascending High Bell Cha-Ching) ---
-          // Note 1: Bright High Bell (987Hz - B5)
-          const osc1 = audioCtx.createOscillator();
-          const gain1 = audioCtx.createGain();
-          osc1.type = "sine";
-          osc1.frequency.setValueAtTime(987.77, audioCtx.currentTime);
-          gain1.gain.setValueAtTime(0.4, audioCtx.currentTime);
-          gain1.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
-          osc1.connect(gain1);
-          gain1.connect(audioCtx.destination);
-          osc1.start();
-          osc1.stop(audioCtx.currentTime + 0.5);
+    const slDist = Math.abs(epVal - slVal);
+    const tpDist = Math.abs(tpVal - epVal);
+    const minConfirmMove = Math.max(slDist * 0.08, symUpper === "XAUUSD" ? 0.12 : 5.0);
+    const isAliveAboveSL = isBuyDir ? displayPrice > slVal : displayPrice < slVal;
+    const isMovingToProfit = isBuyDir
+      ? (displayPrice >= epVal + minConfirmMove && displayPrice <= epVal + tpDist * 0.78)
+      : (displayPrice <= epVal - minConfirmMove && displayPrice >= epVal - tpDist * 0.78);
 
-          // Note 2: Cash Register High Octave Chime (1318.5Hz - E6 delayed 0.08s)
-          const osc2 = audioCtx.createOscillator();
-          const gain2 = audioCtx.createGain();
-          osc2.type = "triangle";
-          osc2.frequency.setValueAtTime(1318.51, audioCtx.currentTime + 0.08);
-          gain2.gain.setValueAtTime(0.5, audioCtx.currentTime + 0.08);
-          gain2.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.65);
-          osc2.connect(gain2);
-          gain2.connect(audioCtx.destination);
-          osc2.start(audioCtx.currentTime + 0.08);
-          osc2.stop(audioCtx.currentTime + 0.65);
-        }
-      } catch {}
-    }
-  }, [mtfConfluence?.alignedCount, mtfConfluence?.direction, prediction?.direction, prediction?.action]);
+    if (!isAliveAboveSL || !isMovingToProfit) return;
+
+    const setupKey = `${symUpper}_${timeframe}_${dir}_${prediction.forCandleAt || epVal.toFixed(2)}`;
+    const nowMs = Date.now();
+    if (lastNotifiedSetupKeyRef.current === setupKey || nowMs - lastMoneySoundTimeRef.current < 25000) return;
+
+    lastNotifiedSetupKeyRef.current = setupKey;
+    lastMoneySoundTimeRef.current = nowMs;
+
+    const profitDelta = Math.abs(displayPrice - epVal);
+    toast({
+      title: isBuyDir
+        ? `🐱 BUY PROFIT ENTRY ACTIVE — ${symUpper} (${confNum.toFixed(1)}%)`
+        : `🪙 SELL PROFIT ENTRY ACTIVE — ${symUpper} (${confNum.toFixed(1)}%)`,
+      description: `Moving toward TP (+${profitDelta.toFixed(2)}) | EP $${epVal.toFixed(2)} → Live $${displayPrice.toFixed(2)} | TP $${tpVal.toFixed(2)} | SL $${slVal.toFixed(2)}`,
+      variant: "default"
+    });
+
+    playTradeEntrySound(dir);
+  }, [
+    displayPrice,
+    instrument?.symbol,
+    timeframe,
+    isSoundEnabled,
+    mtfConfluence?.alignedCount,
+    mtfConfluence?.direction,
+    prediction?.direction,
+    prediction?.action,
+    prediction?.probability,
+    prediction?.isHighVolatility,
+    prediction?.forCandleAt,
+    tpSlLevels.epVal,
+    tpSlLevels.tpVal,
+    tpSlLevels.slVal,
+  ]);
 
   const handleTrainAI = () => {
     const history = candlesRef.current || [];
@@ -1210,6 +1152,7 @@ export default function MarketDetail() {
             next_resistance: aiData.upcoming_candle?.target_price ?? aiData.next_resistance ?? prev?.next_resistance ?? fallbackPred?.next_resistance,
             entryPrice: aiData.entry_price ?? aiData.optimal_entry_price ?? fallbackPred?.entryPrice,
             optimalEntryPrice: aiData.optimal_entry_price,
+            tpScalpPrice: aiData.tp_scalp_price,
             targetPrice: aiData.upcoming_candle?.target_price ?? aiData.target_price ?? fallbackPred?.targetPrice,
             tp1Price: aiData.tp1_price,
             breakevenTrigger: aiData.breakeven_trigger,

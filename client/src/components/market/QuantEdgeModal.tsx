@@ -135,9 +135,9 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
           </button>
           {isSoundEnabled && (
             <button
-              onClick={() => handleTestAudioSound("BUY", true)}
+              onClick={() => handleTestAudioSound(isBuy ? "BUY" : "SELL", true)}
               className="text-[8px] font-mono bg-white/10 text-white hover:bg-white/20 px-1.5 py-0.5 rounded border border-white/20 uppercase font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
-              title="Click to test audio alert sound"
+              title={isBuy ? "Click to test Cat BUY sound" : "Click to test Coin SELL sound"}
             >
               TEST
             </button>
