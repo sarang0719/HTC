@@ -2059,7 +2059,7 @@ export default function MarketDetail() {
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {mobDir === "BUY" ? "AI ▲ UP (BUY)" : "AI ▼ DOWN (SELL)"}{mobNoTrade ? " · WEAK" : " ✓ STRONG"}
+                  {mobDir === "BUY" ? "AI ▲ UP" : "AI ▼ DOWN"}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
@@ -2133,7 +2133,7 @@ export default function MarketDetail() {
                     data-testid="mobile-ai-chip-up"
                     className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-emerald-200 border-emerald-400/60"
                   >
-                    ▲ AI UP{mobNoTrade ? " · WEAK" : " ✓"}
+                    ▲ AI UP
                   </span>
                 )}
               </button>
@@ -2156,7 +2156,7 @@ export default function MarketDetail() {
                     data-testid="mobile-ai-chip-down"
                     className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-rose-200 border-rose-400/60"
                   >
-                    ▼ AI DOWN{mobNoTrade ? " · WEAK" : " ✓"}
+                    ▼ AI DOWN
                   </span>
                 )}
               </button>
