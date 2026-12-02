@@ -7,7 +7,7 @@ const router = Router();
 
 // In-memory caches for high-frequency market data
 export const metalPriceCache = new Map<string, { price: number; time: number; changeAbs?: number; changePct?: number }>();
-import { getSpotGoldKlines, spotGoldReady, getSpotGoldPrice, isFxOpen, spotGoldStatus } from "../spot-gold";
+import { getSpotGoldKlines, spotGoldReady, getSpotGoldPrice, isFxOpen, spotGoldStatus, spotGoldDbInfo } from "../spot-gold";
 export const marketDataCache = new Map<string, { timestamp: number; payload: any }>();
 const inFlightRequests = new Map<string, Promise<any>>();
 
@@ -140,11 +140,12 @@ router.get("/health", (_req: Request, res: Response) => {
 router.get("/ping", (_req: Request, res: Response) => res.send("pong"));
 
 // Which feed prices XAUUSD: real OANDA spot gold (Finnhub) or PAXG fallback. The chart follows this.
-router.get("/api/gold-source", (_req: Request, res: Response) => {
+router.get("/api/gold-source", async (_req: Request, res: Response) => {
   const spot = spotGoldReady();
   res.json({
     source: spot ? "oanda_spot" : "paxg",
     status: spotGoldStatus(),
+    history: await spotGoldDbInfo(),
     market_open: isFxOpen(),
     price: spot ? getSpotGoldPrice() ?? null : null,
     chart_symbol: spot ? "OANDA:XAUUSD" : "BINANCE:PAXGUSDT",

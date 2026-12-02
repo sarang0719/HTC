@@ -25,7 +25,7 @@ interface MlModel {
 }
 
 // Gold's 0.06–0.08 band tested at only ~54.8% (break-even 54.05%) → require a bigger edge there
-const MIN_EDGE_OVERRIDE: Record<string, number> = { XAUUSD: 0.08, BTCUSD: 0.06 };
+const MIN_EDGE_OVERRIDE: Record<string, number> = { XAUUSD: 0.08, BTCUSD: 0.06, XAUUSD_SPOT: 0.06 };
 export const ML_MIN_BARS = 260;
 
 const modelCache = new Map<string, MlModel | null>();

@@ -46,3 +46,15 @@ python3 train_final_btc2.py                       # trains on last 365 days -> s
 | edge >= 0.08 | 62.0%, ~17/day | 60.8%, ~62/day |
 
 New inputs: ETH 1m return/flow, BTC-vs-ETH spread, 4h trend (R240), 60-bar taker flow (cvd60).
+
+## XAUUSD real spot gold (live once the OANDA/Finnhub feed has history)
+
+```bash
+python3 fetch_duka2.py XAUUSD 730 1000 data/XAUUSD_duka_2y.parquet   # Dukascopy, free, no key
+python3 research_gold2.py                                             # 1m / 5m / 15m walk-forward
+python3 train_final_gold_spot.py                                      # -> server/ml-models/XAUUSD_SPOT_1m_lgbm.json
+```
+
+18-month out-of-sample on real spot gold (market hours, close-to-close):
+every candle ~51%; edge >= 0.06 ~55.4% on ~8/day; edge >= 0.08 ~57% on ~2/day.
+5m/15m were no better. EUR/USD inputs added nothing, so the live model uses gold + BTC only.

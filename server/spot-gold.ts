@@ -30,6 +30,8 @@ let lastTick: { price: number; ts: number } | null = null;
 let started = false;
 let lastSavedTime = 0;
 let tableReady = false;
+let lastDbError: string | null = null;
+let restoredCount = 0;
 
 /** Feed one real OANDA gold tick (price, epoch ms). */
 export function ingestSpotGoldTick(price: number, tsMs: number) {
@@ -80,8 +82,10 @@ async function loadSavedBars() {
     bars.unshift(...older);
     if (bars.length > MAX_BARS) bars.splice(0, bars.length - MAX_BARS);
     lastSavedTime = saved.length ? saved[saved.length - 1].time : 0;
+    restoredCount = older.length;
     console.log(`[SpotGold] restored ${older.length} saved 1m OANDA gold bars from the database`);
   } catch (e: any) {
+    lastDbError = `restore: ${e?.message || e}`;
     console.warn("[SpotGold] could not restore saved bars:", e?.message || e);
   }
 }
@@ -102,6 +106,7 @@ async function saveClosedBars() {
       await db.execute(sql`DELETE FROM spot_gold_bars WHERE time < ${Math.floor(Date.now() / 1000) - 7 * 86400}`);
     }
   } catch (e: any) {
+    lastDbError = `save: ${e?.message || e}`;
     console.warn("[SpotGold] save failed:", e?.message || e);
   }
 }
@@ -173,6 +178,19 @@ export async function getWsProxyAgent(): Promise<any> {
   try { const mod: any = await import("https-proxy-agent"); wsProxyAgent = new mod.HttpsProxyAgent(proxy); }
   catch { wsProxyAgent = null; }
   return wsProxyAgent || undefined;
+}
+
+/** Database diagnostics for the spot gold history (which database, how many bars are saved). */
+export async function spotGoldDbInfo() {
+  const url = process.env.DATABASE_URL || "";
+  const database = url && !url.includes("localhost") ? "postgres" : "pglite (temporary, wiped on restart)";
+  let saved: number | null = null;
+  try {
+    await ensureTable();
+    const res: any = await db.execute(sql`SELECT count(*)::int AS n FROM spot_gold_bars`);
+    saved = Number((res?.rows ?? res)?.[0]?.n ?? 0);
+  } catch (e: any) { lastDbError = `count: ${e?.message || e}`; }
+  return { database, saved_bars: saved, restored_at_start: restoredCount, last_saved_bar: lastSavedTime || null, last_error: lastDbError };
 }
 
 export function spotGoldStatus() {
