@@ -219,7 +219,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const tfLower = tf.toLowerCase();
     const bInt = (tfLower === "1h" || tfLower === "60m")
       ? "1h"
-      : (tfLower === "15m" ? "15m" : (tfLower === "5m" ? "5m" : (tfLower === "3m" ? "3m" : (tfLower === "4h" ? "4h" : (tfLower === "1d" ? "1d" : "1m")))));
+      : (tfLower === "30m" ? "30m" : tfLower === "15m" ? "15m" : (tfLower === "5m" ? "5m" : (tfLower === "3m" ? "3m" : (tfLower === "4h" ? "4h" : (tfLower === "1d" ? "1d" : "1m")))));
 
     // Auto-fetch real exchange candles if not supplied by the caller or insufficient for indicator warmup
     if (!Array.isArray(candles) || candles.length < 35) {
@@ -1170,6 +1170,50 @@ const predictLimiter = rateLimit({
   message: { message: "Too many prediction requests — slow down." },
 });
 
+/** Run the normal (locked) pipeline and capture its JSON instead of writing a response. */
+async function runLockedPrediction(market: string, tf: string): Promise<{ status: number; body: any }> {
+  return new Promise((resolve) => {
+    const r: any = { statusCode: 200 };
+    r.status = (c: number) => { r.statusCode = c; return r; };
+    r.json = (b: any) => { resolve({ status: r.statusCode, body: b }); return r; };
+    handleAiPrediction({ body: { market, timeframe: tf }, query: {} } as any, r)
+      .catch((e: any) => resolve({ status: 500, body: { message: e?.message || "failed" } }));
+  });
+}
+
+// ── ALL TIMEFRAMES: the exact locked call each timeframe shows when selected ──
+// Tiles and UP/DOWN indicators read this, so tapping a timeframe never "changes" its call.
+const ALL_TFS = ["1m", "5m", "15m", "30m"];
+router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Response) => {
+  const market = String(req.query.symbol || req.query.market || "XAUUSD").toUpperCase();
+  const results = await Promise.all(ALL_TFS.map(tf => runLockedPrediction(market, tf)));
+  const timeframes: Record<string, any> = {};
+  ALL_TFS.forEach((tf, i) => {
+    const { status, body: p } = results[i];
+    if (status !== 200 || !p?.signal) { timeframes[tf] = { available: false }; return; }
+    const dir = p.constant_direction === "SELL" ? "SELL" : "BUY";
+    timeframes[tf] = {
+      available: true,
+      signal: p.signal,                   // BUY | SELL | NO TRADE
+      direction: dir,                     // lean, always present
+      confidence: p.confidence,
+      probability_up: p.probability_up,
+      probability_down: p.probability_down,
+      validated: Boolean(p.engine_validated),
+      model: p.model_version,
+      candle_open: p.candle_open,
+      candle_close: p.candle_close,
+      seconds_remaining: p.seconds_remaining,
+      entry_price: p.entry_price,
+      tp1_price: p.tp1_price,
+      target_price: p.target_price,
+      stop_loss: p.stop_loss,
+      level_state: p.level_status?.state ?? null,
+    };
+  });
+  res.json({ symbol: market, generated_at: Date.now(), timeframes });
+});
+
 router.get("/api/ai/predict", predictLimiter, handleAiPrediction);
 router.post("/api/ai/predict", predictLimiter, handleAiPrediction);
 router.get("/api/predict", predictLimiter, handleAiPrediction);
@@ -1262,6 +1306,7 @@ const SCHEDULED_TFS: Array<{ tf: string; secs: number }> = [
   { tf: "1m", secs: 60 },
   { tf: "5m", secs: 300 },
   { tf: "15m", secs: 900 },
+  { tf: "30m", secs: 1800 },
 ];
 let candleSchedulerStarted = false;
 

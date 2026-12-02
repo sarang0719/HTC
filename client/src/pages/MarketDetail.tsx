@@ -3,7 +3,7 @@ import { useRoute, Link } from "wouter";
 import AppShell from "@/components/AppShell";
 import Seo from "@/components/Seo";
 import { useInstrumentDetail } from "@/hooks/use-instruments";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -432,33 +432,67 @@ export default function MarketDetail() {
     return scanMultiTimeframeConfluence(baseCandles, instrument?.symbol || "BTCUSD", instrument?.change24h, stableBankDir);
   }, [base1mCandles, chartCandles, instrument?.symbol, instrument?.change24h, stableBankDir]);
 
+  // Locked AI call for EVERY timeframe (same lock the selected timeframe uses), so tiles and
+  // UP/DOWN indicators never show a guess that changes when you tap a timeframe.
+  const { data: allTfPred } = useQuery<any>({
+    queryKey: ["/api/ai/predict-all", instrument?.symbol],
+    queryFn: async () => {
+      const r = await fetch(`/api/ai/predict-all?symbol=${encodeURIComponent(instrument?.symbol || "")}`);
+      if (!r.ok) throw new Error("predict-all failed");
+      return r.json();
+    },
+    enabled: Boolean(instrument?.symbol),
+    refetchInterval: 5000,
+    refetchIntervalInBackground: false,
+    staleTime: 2000,
+  });
+  const allTf: Record<string, any> = (allTfPred?.timeframes as Record<string, any>) || {};
+
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
-    const tfKey = cleanTf === "1h" || cleanTf === "60m" ? "1H" : (cleanTf === "30m" ? "15m" : (cleanTf === "4h" ? "1H" : cleanTf));
+    const tfKey = cleanTf === "1h" || cleanTf === "60m" ? "1H" : (cleanTf === "4h" ? "1H" : cleanTf);
     const activeTfSig: "BUY" | "SELL" | "MONITORING" = (mtfConfluence.tfSignals[tfKey] as any) || (mtfConfluence.tfSignals[timeframe] as any) || "MONITORING";
 
     const pyMtf = (prediction as any)?.mtf;
     const pyMtfDetails = (prediction as any)?.mtf_details;
-    const mtfTfs = ["1m", "5m", "15m", "1H"] as const;
+    const mtfTfs = ["1m", "5m", "15m", "30m"] as const;
+    const fromAll = (k: string): "BUY" | "SELL" | undefined => (allTf?.[k]?.available ? allTf[k].direction : undefined);
 
     // True independent and simultaneous direction for each of the 4 timeframes derived strictly from dedicated AI models
     const displayedTfSigs: Record<string, "BUY" | "SELL"> = {
-      "1m": persistentMtfDetails?.["1m"]?.signal || (pyMtfDetails?.["1m"]?.signal as "BUY" | "SELL") || (pyMtf?.["1m"] as "BUY" | "SELL") || "SELL",
-      "5m": persistentMtfDetails?.["5m"]?.signal || (pyMtfDetails?.["5m"]?.signal as "BUY" | "SELL") || (pyMtf?.["5m"] as "BUY" | "SELL") || "SELL",
-      "15m": persistentMtfDetails?.["15m"]?.signal || (pyMtfDetails?.["15m"]?.signal as "BUY" | "SELL") || (pyMtf?.["15m"] as "BUY" | "SELL") || "SELL",
+      "1m": fromAll("1m") || persistentMtfDetails?.["1m"]?.signal || (pyMtfDetails?.["1m"]?.signal as "BUY" | "SELL") || (pyMtf?.["1m"] as "BUY" | "SELL") || "SELL",
+      "5m": fromAll("5m") || persistentMtfDetails?.["5m"]?.signal || (pyMtfDetails?.["5m"]?.signal as "BUY" | "SELL") || (pyMtf?.["5m"] as "BUY" | "SELL") || "SELL",
+      "15m": fromAll("15m") || persistentMtfDetails?.["15m"]?.signal || (pyMtfDetails?.["15m"]?.signal as "BUY" | "SELL") || (pyMtf?.["15m"] as "BUY" | "SELL") || "SELL",
+      "30m": fromAll("30m") || (allTf?.["30m"]?.direction as "BUY" | "SELL") || "SELL",
       "1H": persistentMtfDetails?.["1h"]?.signal || (pyMtfDetails?.["1h"]?.signal as "BUY" | "SELL") || ((pyMtf?.["1h"] || pyMtf?.["1H"]) as "BUY" | "SELL") || "SELL",
     };
 
-    const displayedTfDetails: Record<string, { signal: "BUY" | "SELL", predicted_color: "GREEN" | "RED", confidence: number }> = {
-      "1m": persistentMtfDetails?.["1m"] || pyMtfDetails?.["1m"] || { signal: displayedTfSigs["1m"], predicted_color: displayedTfSigs["1m"] === "BUY" ? "GREEN" : "RED", confidence: 78 },
-      "5m": persistentMtfDetails?.["5m"] || pyMtfDetails?.["5m"] || { signal: displayedTfSigs["5m"], predicted_color: displayedTfSigs["5m"] === "BUY" ? "GREEN" : "RED", confidence: 77 },
-      "15m": persistentMtfDetails?.["15m"] || pyMtfDetails?.["15m"] || { signal: displayedTfSigs["15m"], predicted_color: displayedTfSigs["15m"] === "BUY" ? "GREEN" : "RED", confidence: 77 },
+    const allDetail = (k: string) => {
+      const a = allTf?.[k];
+      if (!a?.available) return undefined;
+      return {
+        signal: a.direction as "BUY" | "SELL",
+        predicted_color: (a.direction === "BUY" ? "GREEN" : "RED") as "GREEN" | "RED",
+        confidence: Number(a.confidence),
+        validated: Boolean(a.validated),
+        actionable: a.signal === "BUY" || a.signal === "SELL",
+        probability_up: a.probability_up,
+        probability_down: a.probability_down,
+      };
+    };
+    const displayedTfDetails: Record<string, any> = {
+      "30m": allDetail("30m") || { signal: displayedTfSigs["30m"], predicted_color: displayedTfSigs["30m"] === "BUY" ? "GREEN" : "RED", confidence: 0, validated: false, actionable: false },
+      "1m": allDetail("1m") || persistentMtfDetails?.["1m"] || pyMtfDetails?.["1m"] || { signal: displayedTfSigs["1m"], predicted_color: displayedTfSigs["1m"] === "BUY" ? "GREEN" : "RED", confidence: 78 },
+      "5m": allDetail("5m") || persistentMtfDetails?.["5m"] || pyMtfDetails?.["5m"] || { signal: displayedTfSigs["5m"], predicted_color: displayedTfSigs["5m"] === "BUY" ? "GREEN" : "RED", confidence: 77 },
+      "15m": allDetail("15m") || persistentMtfDetails?.["15m"] || pyMtfDetails?.["15m"] || { signal: displayedTfSigs["15m"], predicted_color: displayedTfSigs["15m"] === "BUY" ? "GREEN" : "RED", confidence: 77 },
       "1h": persistentMtfDetails?.["1h"] || pyMtfDetails?.["1h"] || { signal: displayedTfSigs["1H"], predicted_color: displayedTfSigs["1H"] === "BUY" ? "GREEN" : "RED", confidence: 78 },
       "1H": persistentMtfDetails?.["1h"] || pyMtfDetails?.["1h"] || { signal: displayedTfSigs["1H"], predicted_color: displayedTfSigs["1H"] === "BUY" ? "GREEN" : "RED", confidence: 78 },
     };
 
     // Current timeframe direction: derived strictly from the active timeframe's dedicated AI model
-    const currentTfDir: "BUY" | "SELL" = displayedTfSigs[tfKey] || (prediction?.direction as "BUY" | "SELL") || "SELL";
+    // The selected timeframe's own locked call wins (identical to its tile)
+    const predLean = ((prediction as any)?.constant_direction || prediction?.direction) as "BUY" | "SELL" | undefined;
+    const currentTfDir: "BUY" | "SELL" = fromAll(tfKey) || (predLean === "BUY" || predLean === "SELL" ? predLean : undefined) || displayedTfSigs[tfKey] || "SELL";
 
     const mtfBuyCount = mtfTfs.filter(tf => displayedTfSigs[tf] === "BUY").length;
     const mtfSellCount = 4 - mtfBuyCount;
@@ -469,7 +503,10 @@ export default function MarketDetail() {
 
     const isPredTfMatch = Boolean(prediction);
     const isVolShock = Boolean(prediction?.isHighVolatility || hasHighImpactNews);
-    const isNoTrade = isPredTfMatch && ((prediction as any)?.canonicalSignal === "NO TRADE" || prediction?.action === "MONITORING");
+    const curAll = allTf?.[tfKey]?.available ? allTf[tfKey] : null;
+    const isNoTrade = curAll
+      ? curAll.signal === "NO TRADE"
+      : isPredTfMatch && ((prediction as any)?.canonicalSignal === "NO TRADE" || prediction?.action === "MONITORING");
 
     const isMtfConflict = mtfForeCastCount <= 2;
     const isTargetTfOpposed = mtfForeCastCount >= 3 && mtfForeCastDir !== currentTfDir;
@@ -484,7 +521,9 @@ export default function MarketDetail() {
     const isSell = !isVolShock && !isNoTrade && currentTfDir === "SELL";
     const isMonitoring = isVolShock || isNoTrade;
 
-    const conf = (isPredTfMatch && prediction?.probability && prediction.probability > 0) 
+    const conf = curAll && isFinite(Number(curAll.confidence))
+      ? Number(Number(curAll.confidence).toFixed(1))
+      : (isPredTfMatch && prediction?.probability && prediction.probability > 0) 
       ? Number(prediction.probability.toFixed(1)) 
       : (activeTfSig !== "MONITORING" ? (mtfConfluence.boostedConfidence || 85) : (mtfConfluence.boostedConfidence || 80));
     const score  = (isPredTfMatch && typeof (prediction as any)?.confluenceScore === "number") 
@@ -492,8 +531,13 @@ export default function MarketDetail() {
       : Math.round(conf / 100 * 23);
     const msg    = (isPredTfMatch && prediction?.message ? prediction.message : `QUANTEDGE · High conviction ${unifiedSignal} setup on ${timeframe.toUpperCase()} timeframe.`);
 
+    const probUp = curAll && isFinite(Number(curAll.probability_up)) ? Number(curAll.probability_up) : Number((prediction as any)?.probability_up ?? NaN);
+    const probDown = curAll && isFinite(Number(curAll.probability_down)) ? Number(curAll.probability_down) : Number((prediction as any)?.probability_down ?? NaN);
+
     return {
       currentTfDir,
+      probUp: isFinite(probUp) ? probUp : null,
+      probDown: isFinite(probDown) ? probDown : null,
       unifiedSignal,
       isBuy,
       isSell,
@@ -518,6 +562,7 @@ export default function MarketDetail() {
     };
   }, [
     timeframe,
+    allTfPred,
     mtfConfluence,
     prediction?.timeframe,
     (prediction as any)?.canonicalSignal,
@@ -1861,6 +1906,8 @@ export default function MarketDetail() {
             stableBankDir={aiConfluenceState.currentTfDir || stableBankDir}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
+            probUp={aiConfluenceState.probUp}
+            probDown={aiConfluenceState.probDown}
             earlyLead={(prediction as any)?.earlyLead || null}
             prediction={prediction}
             placeTradePending={placeTrade.isPending}
@@ -2024,7 +2071,7 @@ export default function MarketDetail() {
                   <span>{mobDir === "BUY" ? "UP" : "DOWN"} LEAN {mobConf ? `(${mobConf}%)` : ""}</span>
                 ) : (
                   <>
-                    {(["1m", "5m", "15m", "1H"] as const).map(mtfKey => {
+                    {(["1m", "5m", "15m", "30m"] as const).map(mtfKey => {
                       const s = aiConfluenceState.displayedTfSigs[mtfKey];
                       return (
                         <span
@@ -2087,11 +2134,18 @@ export default function MarketDetail() {
                 <div className="flex items-center gap-1.5 text-base leading-none">
                   <TrendingUp className="w-5 h-5" /> UP
                 </div>
-                {!mobNoTrade && mobDir === "BUY" && (
-                  <span className="mt-1 text-[8px] bg-black/50 px-2 py-0.5 rounded-full text-emerald-200 font-black border border-emerald-400/50 animate-pulse">
-                    {mobLead === "PRE_MOVE_BUY" ? "⚡ EARLY LEAD" : "🔥 AI CALL"} {mobConf ? `· ${mobConf}%` : ""}
-                  </span>
-                )}
+                <span
+                  data-testid="mobile-ai-chip-up"
+                  className={cn(
+                    "mt-1 text-[8px] px-2 py-0.5 rounded-full font-black border",
+                    !mobNoTrade && mobDir === "BUY"
+                      ? "bg-black/50 text-emerald-200 border-emerald-400/60"
+                      : "bg-black/30 text-white/70 border-white/20"
+                  )}
+                >
+                  ▲ AI {typeof aiConfluenceState.probUp === "number" ? `${aiConfluenceState.probUp.toFixed(0)}%` : "—"}
+                  {!mobNoTrade && mobDir === "BUY" ? " · CALL" : mobDir === "BUY" && mobNoTrade ? " · WAIT" : ""}
+                </span>
               </button>
               <button
                 id="mobile-btn-down"
@@ -2107,11 +2161,18 @@ export default function MarketDetail() {
                 <div className="flex items-center gap-1.5 text-base leading-none">
                   <TrendingDown className="w-5 h-5" /> DOWN
                 </div>
-                {!mobNoTrade && mobDir === "SELL" && (
-                  <span className="mt-1 text-[8px] bg-black/50 px-2 py-0.5 rounded-full text-rose-200 font-black border border-rose-400/50 animate-pulse">
-                    {mobLead === "PRE_MOVE_SELL" ? "⚡ EARLY LEAD" : "⚡ AI PUT"} {mobConf ? `· ${mobConf}%` : ""}
-                  </span>
-                )}
+                <span
+                  data-testid="mobile-ai-chip-down"
+                  className={cn(
+                    "mt-1 text-[8px] px-2 py-0.5 rounded-full font-black border",
+                    !mobNoTrade && mobDir === "SELL"
+                      ? "bg-black/50 text-rose-200 border-rose-400/60"
+                      : "bg-black/30 text-white/70 border-white/20"
+                  )}
+                >
+                  ▼ AI {typeof aiConfluenceState.probDown === "number" ? `${aiConfluenceState.probDown.toFixed(0)}%` : "—"}
+                  {!mobNoTrade && mobDir === "SELL" ? " · CALL" : mobDir === "SELL" && mobNoTrade ? " · WAIT" : ""}
+                </span>
               </button>
             </div>
           </div>

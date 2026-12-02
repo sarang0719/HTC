@@ -15,11 +15,34 @@ interface TradingOrderPanelProps {
   isNoTrade?: boolean;
   confidence?: number;
   earlyLead?: string | null;
+  probUp?: number | null;
+  probDown?: number | null;
   prediction: any;
   placeTradePending: boolean;
   handlePlaceTrade: (side: "BUY" | "SELL") => void;
   fmtUsd: (n?: number) => string;
 }
+
+/** Small AI indicator inside the UP / DOWN buttons: always shows this side's AI probability. */
+const AiChip: React.FC<{ dir: "BUY" | "SELL"; lean: "BUY" | "SELL"; prob: number | null; isNoTrade: boolean }> = ({ dir, lean, prob, isNoTrade }) => {
+  const favoured = lean === dir;
+  const confirmed = favoured && !isNoTrade;
+  const arrow = dir === "BUY" ? "▲" : "▼";
+  return (
+    <span
+      className={
+        "text-[9px] px-2 py-0.5 rounded-full font-black border flex items-center gap-1 normal-case " +
+        (confirmed
+          ? (dir === "BUY" ? "bg-black/50 text-emerald-200 border-emerald-300/70" : "bg-black/50 text-rose-200 border-rose-300/70")
+          : "bg-black/30 text-white/70 border-white/20")
+      }
+      data-testid={`ai-chip-${dir === "BUY" ? "up" : "down"}`}
+    >
+      {arrow} AI {typeof prob === "number" ? `${prob.toFixed(0)}%` : "—"}
+      {confirmed ? " · CALL" : favoured && isNoTrade ? " · WAIT" : ""}
+    </span>
+  );
+};
 
 export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
   user,
@@ -34,6 +57,8 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
   isNoTrade = false,
   confidence,
   earlyLead = null,
+  probUp = null,
+  probDown = null,
   prediction,
   placeTradePending,
   handlePlaceTrade,
@@ -169,12 +194,8 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
             <div className="flex flex-col items-start">
               <span className="text-lg flex items-center gap-2">
                 Up
-                {!isNoTrade && stableBankDir === "BUY" && (
-                  <span className="text-[9px] bg-black/50 px-2 py-0.5 rounded-full text-emerald-300 font-black border border-emerald-400/50 flex items-center gap-1 animate-pulse">
-                    {earlyLead === "PRE_MOVE_BUY" ? "⚡ EARLY LEAD UP" : "🔥 AI CALL (UP)"}
-                    {confidence ? ` · ${Math.round(confidence)}%` : ""}
-                  </span>
-                )}
+                <AiChip dir="BUY" lean={stableBankDir} prob={probUp} isNoTrade={isNoTrade} />
+
               </span>
             </div>
             <div className="flex flex-col items-end">
@@ -197,12 +218,8 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
             <div className="flex flex-col items-start">
               <span className="text-lg flex items-center gap-2">
                 Down
-                {!isNoTrade && stableBankDir === "SELL" && (
-                  <span className="text-[9px] bg-black/50 px-2 py-0.5 rounded-full text-rose-300 font-black border border-rose-400/50 flex items-center gap-1 animate-pulse">
-                    {earlyLead === "PRE_MOVE_SELL" ? "⚡ EARLY LEAD DOWN" : "⚡ AI PUT (DOWN)"}
-                    {confidence ? ` · ${Math.round(confidence)}%` : ""}
-                  </span>
-                )}
+                <AiChip dir="SELL" lean={stableBankDir} prob={probDown} isNoTrade={isNoTrade} />
+
               </span>
             </div>
             <div className="flex flex-col items-end">

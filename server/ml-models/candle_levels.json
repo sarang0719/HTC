@@ -83,6 +83,34 @@
     "n": 17262,
     "note": "direction-agnostic excursions (engine has no validated edge on this timeframe)"
    }
+  },
+  "30m": {
+   "BTCUSD": {
+    "tp1_atr": 0.35,
+    "tp2_atr": 0.7,
+    "sl_atr": 0.7,
+    "tp1_touch_pct": 51.3,
+    "tp2_touch_pct": 24.4,
+    "sl_touch_pct": 24.4,
+    "median_favourable_atr": 0.361,
+    "median_adverse_atr": 0.361,
+    "median_close_atr": 0.0,
+    "n": 8621,
+    "note": "direction-agnostic excursions (engine has no validated edge on this timeframe)"
+   },
+   "XAUUSD": {
+    "tp1_atr": 0.35,
+    "tp2_atr": 0.7,
+    "sl_atr": 0.7,
+    "tp1_touch_pct": 48.3,
+    "tp2_touch_pct": 25.2,
+    "sl_touch_pct": 25.2,
+    "median_favourable_atr": 0.329,
+    "median_adverse_atr": 0.329,
+    "median_close_atr": 0.0,
+    "n": 8621,
+    "note": "direction-agnostic excursions (engine has no validated edge on this timeframe)"
+   }
   }
  }
 }

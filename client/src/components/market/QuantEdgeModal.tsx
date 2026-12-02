@@ -362,21 +362,16 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
           </div>
 
           <div className="text-[8.5px] font-bold pt-1 border-t border-white/10 flex items-center justify-between opacity-95">
-            <span className="text-white/80">🏦 BANKER & RETAIL FLOW:</span>
+            <span className="text-white/80">ORDER FLOW (MEASURED):</span>
             <span className="font-black uppercase text-amber-200">
-              {prediction?.isHighVolatility || hasHighImpactNews
-                ? "⚡ BANKERS EXECUTING NEWS ORDERS | 👤 RETAIL WHIPSAW RISK"
-                : isBuy
-                ? "🏦 BANK ACCUMULATION CONFIRMED (100% BUY ALIGNED) | 👤 RETAIL TRAPPED SHORTING"
-                : isSell
-                ? "🏦 BANK DISTRIBUTION CONFIRMED (100% SELL ALIGNED) | 👤 RETAIL TRAPPED BUYING"
-                : !dualEngineAgreed && has3PointConfirmation
-                ? `⌛ MTF IS ${mtfDir} — STANDBY UNTIL ML MODEL CONFIRMS ${mtfDir}`
-                : isTargetTfOpposed
-                ? `⌛ MACRO IS ${mtfDir} — WAIT FOR ${timeframe.toUpperCase()} TO TURN ${mtfDir} BEFORE ENTERING`
-                : isMtfConflict
-                ? "🔍 BANKERS COLLECTING STOP LOSS | 👤 RETAIL PANIC SELLING"
-                : "⌛ BANKERS BUILDING POSITION | 👤 RETAIL NOISE"}
+              {(() => {
+                // Real numbers only: taker-volume share over the last 20 closed candles
+                const ab = bankerPanel?.aggBuyPct;
+                if (prediction?.isHighVolatility || hasHighImpactNews) return "⚡ VOLATILITY / NEWS RISK — WAIT FOR STABLE CANDLES";
+                if (typeof ab !== "number") return "FLOW DATA UNAVAILABLE";
+                const side = ab >= 52 ? "BUYERS LEADING" : ab <= 48 ? "SELLERS LEADING" : "BALANCED";
+                return `${side} · BUY ${ab}% / SELL ${(100 - ab).toFixed(1)}%`;
+              })()}
             </span>
           </div>
         </div>
@@ -468,20 +463,18 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
             {mtfTfs.map((tf: string) => {
               const sig = displayedTfSigs[tf];
               const tfKeyLower = tf.toLowerCase();
-              const mtfDetail = persistentMtfDetails?.[tfKeyLower] ||
-                                persistentMtfDetails?.[tf] ||
-                                aiConfluenceState?.displayedTfDetails?.[tf] ||
+              // The timeframe's own locked call (from /api/ai/predict-all) comes first
+              const mtfDetail = aiConfluenceState?.displayedTfDetails?.[tf] ||
                                 aiConfluenceState?.displayedTfDetails?.[tfKeyLower] ||
+                                persistentMtfDetails?.[tfKeyLower] ||
+                                persistentMtfDetails?.[tf] ||
                                 (prediction as any)?.mtf_details?.[tfKeyLower] ||
                                 (prediction as any)?.mtf_details?.[tf];
               const predictedColor = mtfDetail?.predicted_color || (sig === "BUY" ? "GREEN" : "RED");
               const tfConf = mtfDetail?.confidence;
               const isVerified = (mtfDetail as any)?.validated === true;
-              const isActiveTF =
-                timeframe.toLowerCase() === tf.toLowerCase() ||
-                (tf === "15m" && timeframe.toLowerCase() === "30m") ||
-                (tf === "1H" &&
-                  (timeframe.toLowerCase() === "60m" || timeframe.toLowerCase() === "4h"));
+              const isActionable = (mtfDetail as any)?.actionable === true;
+              const isActiveTF = timeframe.toLowerCase() === tf.toLowerCase();
               return (
                 <div
                   key={tf}
@@ -499,7 +492,9 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                 >
                   <span className="text-[8px] font-black uppercase text-muted-foreground">{tf}</span>
                   <span className="text-[9.5px] font-black font-mono">
-                    {sig === "BUY" ? "🟢 BUY" : "🔴 SELL"}
+                    {isActionable
+                      ? (sig === "BUY" ? "▲ BUY" : "▼ SELL")
+                      : <span className="text-amber-300">WAIT {sig === "BUY" ? "▲" : "▼"}</span>}
                   </span>
                   <span
                     className={cn(
@@ -509,7 +504,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                         : "bg-rose-500/25 text-rose-300 border-rose-500/40"
                     )}
                   >
-                    {isVerified ? `${predictedColor} ${tfConf ? `${Math.round(tfConf)}%` : ""}` : "UNVERIFIED"}
+                    {tfConf ? `${Number(tfConf).toFixed(0)}%` : "—"} · {isVerified ? "AI ✓" : "UNVERIFIED"}
                   </span>
                 </div>
               );
@@ -852,7 +847,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
         className="w-full h-8 text-[10px] font-black uppercase mt-4 bg-primary/20 hover:bg-primary/30 text-primary border border-primary/30"
         onClick={() => setShowPaymentModal(true)}
       >
-        Institutional Credits: {totalRemaining} Remaining
+        AI Credits: {totalRemaining} Remaining
       </Button>
     </div>
   );
