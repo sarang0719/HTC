@@ -960,6 +960,8 @@ export default function MarketDetail() {
   const lastSymResetRef = useRef<string>("");
   const lastLivePredictMsRef = useRef<number>(0);
   const lastWsCandleMsRef = useRef<number>(0);
+  const lastPreCloseBucketRef = useRef<number>(0);
+  const lastOpenBucketRef = useRef<number>(0);
 
   // ── Fast Pre-Move & Candle-Sync Predictor Engine ───────────────────────────
   useEffect(() => {
@@ -970,6 +972,8 @@ export default function MarketDetail() {
       lastSymResetRef.current = symbol;
       setPersistentMtfDetails({});
       lastLivePredictMsRef.current = 0;
+      lastPreCloseBucketRef.current = 0;
+      lastOpenBucketRef.current = 0;
     }
 
     const currentKey = `${symbol}_${timeframe}`;
@@ -977,6 +981,8 @@ export default function MarketDetail() {
       lastTfAndSymRef.current = currentKey;
       lastClosedTimeRef.current = 0;
       lastLivePredictMsRef.current = 0;
+      lastPreCloseBucketRef.current = 0;
+      lastOpenBucketRef.current = 0;
     }
 
     // Candle duration in seconds
@@ -991,13 +997,14 @@ export default function MarketDetail() {
       else if (u === "M") candleSecs = v * 2592000;
     }
 
-    const fetchPythonPrediction = async (liveCandles?: any[], fallbackPred?: any) => {
+    const fetchPythonPrediction = async (liveCandles?: any[], fallbackPred?: any, forceFresh = false) => {
       try {
         const freshPx = livePriceLatestRef.current;
         const payload: any = {
           market: symbol || "BTCUSD",
           timeframe: timeframe || "1m",
-          currentPrice: freshPx > 0 ? freshPx : undefined
+          currentPrice: freshPx > 0 ? freshPx : undefined,
+          force: forceFresh
         };
         if (liveCandles && liveCandles.length >= 5) {
           payload.candles = liveCandles.slice(-250).map((c: any) => ({
@@ -1134,7 +1141,7 @@ export default function MarketDetail() {
       }
     };
 
-    const runPredictor = async (candles: any[], force = false) => {
+    const runPredictor = async (candles: any[], force = false, forceFresh = false) => {
       if (!candles || candles.length < 5) return;
       if (isPredictingRef.current && !force) return;
 
@@ -1157,7 +1164,7 @@ export default function MarketDetail() {
 
       try {
         // Send live candles INCLUDING the forming bar so pre-move orderflow & wick rejections fire BEFORE candle close
-        await fetchPythonPrediction(candles);
+        await fetchPythonPrediction(candles, undefined, forceFresh || isNewCandle);
       } catch (e: any) {
         console.error("AI Engine Prediction Error:", e);
       } finally {
@@ -1188,13 +1195,35 @@ export default function MarketDetail() {
         }
       });
 
-    // Fast pre-move monitor: checks every 1s for candle open OR 4s live forming-candle orderflow refresh
+    // Fast synced candle-clock monitor (500ms):
+    // 1) Auto-refreshes uncached AI prediction 2-4s BEFORE the previous candle closes (ready when next candle starts)
+    // 2) Locks the fresh prediction right at new candle open (0-2s)
+    // 3) Keeps 4s live forming-bar pre-move updates running continuously in between
     const v17Monitor = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      if (candlesRef.current && candlesRef.current.length >= 5) {
-        runPredictor(candlesRef.current, !predictionRef.current);
+      const candles = candlesRef.current;
+      if (!candles || candles.length < 5) return;
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const bucketStart = Math.floor(nowSec / candleSecs) * candleSecs;
+      const elapsedInBar = nowSec - bucketStart;
+      const remainingInBar = candleSecs - elapsedInBar;
+      const preCloseLead = Math.min(4, Math.max(2, Math.floor(candleSecs * 0.06)));
+
+      if (remainingInBar <= preCloseLead && remainingInBar >= 1 && lastPreCloseBucketRef.current !== bucketStart) {
+        lastPreCloseBucketRef.current = bucketStart;
+        runPredictor(candles, true, true);
+        return;
       }
-    }, 1000);
+
+      if (elapsedInBar <= 2 && lastOpenBucketRef.current !== bucketStart) {
+        lastOpenBucketRef.current = bucketStart;
+        runPredictor(candles, true, true);
+        return;
+      }
+
+      runPredictor(candles, !predictionRef.current, false);
+    }, 500);
 
     // Fallback history refresh only when WebSocket stream has been silent >= 7s (avoids duplicate HTTP churn)
     let isPySyncRunning = false;
