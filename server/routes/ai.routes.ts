@@ -155,15 +155,31 @@ async function getMlPrediction(market: string, tf: string, candleOpenSec: number
  * high/low/last from the shared 2s kline cache (no extra load). Lets late viewers see
  * that a level was already touched or that the entry has moved.
  */
-async function levelStatus(pred: any, binSym: string, bInt: string, candleOpenSec: number) {
+// Intra-candle extremes of the live order-book MID (what EP and settlement use). Needed because
+// thin markets like PAXG trade rarely: trade-built candles can sit frozen while the book moves.
+const midExtremes = new Map<string, { hi: number; lo: number }>();
+
+async function levelStatus(pred: any, binSym: string, bInt: string, candleOpenSec: number, market?: string) {
   try {
     const dir = pred?.constant_direction;
     const ep = Number(pred?.entry_price), tp1 = Number(pred?.tp1_price), tp2 = Number(pred?.target_price), sl = Number(pred?.stop_loss);
     if ((dir !== "BUY" && dir !== "SELL") || !(ep > 0)) return null;
-    const k = await fetchBinanceKlinesFast(binSym, bInt, 3);
+    const [k, mid] = await Promise.all([
+      fetchBinanceKlinesFast(binSym, bInt, 3),
+      resolveLiveExecutionPrice(market || binSym, binSym),
+    ]);
     const bar = Array.isArray(k) ? k.find((x: any) => Number(x.time) === candleOpenSec) : null;
-    if (!bar) return null;
-    const hi = Number(bar.high), lo = Number(bar.low), last = Number(bar.close);
+    const exKey = `${binSym}|${bInt}|${candleOpenSec}`;
+    let ex = midExtremes.get(exKey);
+    if (mid && mid > 0) {
+      ex = ex ? { hi: Math.max(ex.hi, mid), lo: Math.min(ex.lo, mid) } : { hi: Math.max(mid, ep), lo: Math.min(mid, ep) };
+      if (midExtremes.size > 200) { const f = midExtremes.keys().next().value; if (f) midExtremes.delete(f); }
+      midExtremes.set(exKey, ex);
+    }
+    if (!bar && !ex) return null;
+    const hi = Math.max(bar ? Number(bar.high) : -Infinity, ex ? ex.hi : -Infinity);
+    const lo = Math.min(bar ? Number(bar.low) : Infinity, ex ? ex.lo : Infinity);
+    const last = mid && mid > 0 ? mid : Number(bar.close);
     const buy = dir === "BUY";
     const touched = (lvl: number, fav: boolean) => (lvl > 0 ? (buy === fav ? hi >= lvl : lo <= lvl) : false);
     const tp1Hit = touched(tp1, true), tp2Hit = touched(tp2, true), slHit = touched(sl, false);
@@ -179,6 +195,7 @@ async function levelStatus(pred: any, binSym: string, bInt: string, candleOpenSe
       state,
       tp1_hit: tp1Hit, tp2_hit: tp2Hit, sl_hit: slHit,
       candle_high: Number(hi.toFixed(dec)), candle_low: Number(lo.toFixed(dec)), last_price: Number(last.toFixed(dec)),
+      price_basis: "order-book mid + traded high/low",
       move_from_entry_atr: Number(moveAtr.toFixed(2)),
       // A fresh entry now is only sensible near EP and before any level was touched
       entry_still_valid: state === "OPEN" && Math.abs(moveAtr) <= 0.25,
@@ -278,7 +295,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       candle_close: win.closeSec,
       seconds_remaining: Math.max(0, win.closeSec - Math.floor(Date.now() / 1000)),
       live_track_record: getTrackRecord(market, tf),
-      level_status: await levelStatus(data, binSym, bInt, win.openSec),
+      level_status: await levelStatus(data, binSym, bInt, win.openSec, market),
     });
 
     const locked = getLock(key);
