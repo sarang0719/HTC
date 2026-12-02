@@ -323,9 +323,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
         <div
           className={cn(
             "p-2.5 rounded-xl border flex flex-col gap-1.5 font-mono transition-all shadow-md",
-            isVolShock || isNoTrade
-              ? "bg-amber-500/20 border-amber-500/50 text-amber-300"
-              : isBuy
+            currentTfDir === "BUY"
               ? "bg-emerald-500/25 border-emerald-500/50 text-emerald-300 shadow-[0_0_15px_rgba(52,211,153,0.2)]"
               : "bg-rose-500/25 border-rose-500/50 text-rose-300 shadow-[0_0_15px_rgba(244,63,94,0.25)]"
           )}
@@ -335,9 +333,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               <span
                 className={cn(
                   "w-2.5 h-2.5 rounded-full",
-                  isVolShock || isNoTrade
-                    ? "bg-amber-400 animate-ping"
-                    : isBuy
+                  currentTfDir === "BUY"
                     ? "bg-emerald-400 animate-ping"
                     : "bg-rose-400 animate-ping"
                 )}
@@ -347,17 +343,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               </span>
             </div>
             <span className="text-[11px] font-black uppercase tracking-tight">
-              {isVolShock
-                ? `🔴 DO NOT TRADE (VOLATILITY SPIKE ACTIVE)`
-                : isNoTrade
-                ? `⏸ WAIT / LOW-EDGE CHOP (${currentTfDir} LEAN)`
-                : isBuy
-                ? has3PointConfirmation
-                  ? "🟢 CALL / BUY NOW (DUAL-ENGINE HIGH CONFLUENCE)"
-                  : "🟢 CALL / BUY SIGNAL (ACTIVE MOMENTUM)"
-                : has3PointConfirmation
-                ? "🔻 PUT / SELL NOW (DUAL-ENGINE HIGH CONFLUENCE)"
-                : "🔻 PUT / SELL SIGNAL (ACTIVE MOMENTUM)"}
+              {currentTfDir === "BUY" ? "▲ BUY (UP)" : "▼ SELL (DOWN)"}
             </span>
           </div>
 
@@ -375,61 +361,6 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
             </span>
           </div>
         </div>
-
-        {/* Institutional Sniper Confluence & Profit Sizing Gate */}
-        {(() => {
-          const isSniper = !isNoTrade && conf >= 68 && mtfForeCastCount >= 3 && !isVolShock;
-          const isModerate = !isNoTrade && conf >= 60 && mtfForeCastCount >= 2 && !isVolShock;
-          return (
-            <div
-              className={cn(
-                "p-2 rounded-xl border flex items-center justify-between font-mono shadow-sm transition-all",
-                isSniper
-                  ? "bg-gradient-to-r from-emerald-500/20 via-teal-500/15 to-emerald-500/20 border-emerald-400/60 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.25)]"
-                  : isModerate
-                  ? "bg-sky-500/15 border-sky-400/40 text-sky-300"
-                  : "bg-slate-800/80 border-slate-700/60 text-amber-300"
-              )}
-            >
-              <div className="flex items-center gap-1.5">
-                <span className={cn("w-2 h-2 rounded-full", isSniper ? "bg-emerald-400 animate-ping" : isModerate ? "bg-sky-400" : "bg-amber-400")} />
-                <div className="flex flex-col">
-                  <span className="text-[8.5px] font-black uppercase tracking-wider">
-                    {isSniper
-                      ? "🎯 HIGH-PROFIT SNIPER SETUP"
-                      : isModerate
-                      ? "⚡ SELECTIVE MOMENTUM SETUP"
-                      : "🛡️ CHOP FILTER ACTIVE (PRESERVE CAPITAL)"}
-                  </span>
-                  <span className="text-[7.5px] text-muted-foreground">
-                    {isSniper
-                      ? "Deep Bi-LSTM + 3/4 MTF Confluence · High Probability"
-                      : isModerate
-                      ? "Moderate Confluence · Trade cautiously"
-                      : "Consolidation or conflicting timeframes · Stand aside"}
-                  </span>
-                </div>
-              </div>
-              <div className="text-right">
-                <span className="text-[7.5px] font-bold uppercase block text-muted-foreground">
-                  REC. RISK
-                </span>
-                <span
-                  className={cn(
-                    "text-[10px] font-black px-1.5 py-0.5 rounded border inline-block",
-                    isSniper
-                      ? "bg-emerald-500/30 text-emerald-200 border-emerald-400"
-                      : isModerate
-                      ? "bg-sky-500/20 text-sky-200 border-sky-400/40"
-                      : "bg-amber-500/20 text-amber-200 border-amber-400/40"
-                  )}
-                >
-                  {isSniper ? "2.5% BALANCE" : isModerate ? "1.0% BALANCE" : "0% (WAIT)"}
-                </span>
-              </div>
-            </div>
-          );
-        })()}
 
         {/* 4-Timeframe AI Candle Direction Matrix Card */}
         <div className="bg-slate-900/90 border border-slate-700/60 p-2.5 rounded-xl space-y-2 shadow-md">
@@ -484,7 +415,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                     isActiveTF
                       ? "ring-2 ring-sky-400 font-bold scale-[1.03] shadow-md shadow-sky-500/20"
                       : "opacity-85 hover:opacity-100 hover:scale-[1.01]",
-                    !isVerified && "opacity-60",
+
                     predictedColor === "GREEN"
                       ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                       : "bg-rose-500/15 border-rose-500/40 text-rose-300"
@@ -492,20 +423,9 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                 >
                   <span className="text-[8px] font-black uppercase text-muted-foreground">{tf}</span>
                   <span className="text-[9.5px] font-black font-mono">
-                    {isActionable
-                      ? (sig === "BUY" ? "▲ BUY" : "▼ SELL")
-                      : <span className="text-amber-300">WAIT {sig === "BUY" ? "▲" : "▼"}</span>}
+                    {sig === "BUY" ? "▲ BUY" : "▼ SELL"}
                   </span>
-                  <span
-                    className={cn(
-                      "text-[7px] font-black uppercase tracking-tight px-1 py-0.5 rounded border leading-none",
-                      predictedColor === "GREEN"
-                        ? "bg-emerald-500/25 text-emerald-300 border-emerald-500/40"
-                        : "bg-rose-500/25 text-rose-300 border-rose-500/40"
-                    )}
-                  >
-                    {tfConf ? `${Number(tfConf).toFixed(0)}%` : "—"} · {isVerified ? "AI ✓" : "UNVERIFIED"}
-                  </span>
+
                 </div>
               );
             })}

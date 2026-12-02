@@ -23,23 +23,18 @@ interface TradingOrderPanelProps {
   fmtUsd: (n?: number) => string;
 }
 
-/** Small AI indicator inside the UP / DOWN buttons: always shows this side's AI probability. */
-const AiChip: React.FC<{ dir: "BUY" | "SELL"; lean: "BUY" | "SELL"; prob: number | null; isNoTrade: boolean }> = ({ dir, lean, prob, isNoTrade }) => {
-  const favoured = lean === dir;
-  const confirmed = favoured && !isNoTrade;
-  const arrow = dir === "BUY" ? "▲" : "▼";
+/** Small AI indicator inside the UP / DOWN buttons: shown only on the side the AI points to. */
+const AiChip: React.FC<{ dir: "BUY" | "SELL"; lean: "BUY" | "SELL"; prob?: number | null; isNoTrade?: boolean }> = ({ dir, lean }) => {
+  if (lean !== dir) return null;
   return (
     <span
       className={
-        "text-[9px] px-2 py-0.5 rounded-full font-black border flex items-center gap-1 normal-case " +
-        (confirmed
-          ? (dir === "BUY" ? "bg-black/50 text-emerald-200 border-emerald-300/70" : "bg-black/50 text-rose-200 border-rose-300/70")
-          : "bg-black/30 text-white/70 border-white/20")
+        "text-[10px] px-2 py-0.5 rounded-full font-black border normal-case bg-black/50 " +
+        (dir === "BUY" ? "text-emerald-200 border-emerald-300/70" : "text-rose-200 border-rose-300/70")
       }
       data-testid={`ai-chip-${dir === "BUY" ? "up" : "down"}`}
     >
-      {arrow} AI {typeof prob === "number" ? `${prob.toFixed(0)}%` : "—"}
-      {confirmed ? " · CALL" : favoured && isNoTrade ? " · WAIT" : ""}
+      {dir === "BUY" ? "▲ AI UP" : "▼ AI DOWN"}
     </span>
   );
 };
@@ -165,27 +160,26 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
       </div>
 
       {/* BIG UP / DOWN BUTTONS WITH AI RECOMMENDATIONS */}
-      {isNoTrade && (
-        <div className="mb-2 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300 flex items-center justify-between">
-          <span>
-            {String(prediction?.message || "").toLowerCase().includes("shock")
-              ? "⏸ AI WAIT · VOLATILITY SHOCK"
-              : String(prediction?.message || "").toLowerCase().includes("chop")
-                ? "⏸ AI WAIT · CHOP FILTER"
-                : "⏸ AI WAIT · LOW EDGE"}
-          </span>
-          <span>
-            {stableBankDir === "BUY" ? "UP" : "DOWN"} LEAN {confidence ? `(${Math.round(confidence)}%)` : ""}
-          </span>
-        </div>
-      )}
+      {/* AI direction for this candle: always a clear UP (BUY) or DOWN (SELL) */}
+      <div
+        className={
+          "mb-2 px-2.5 py-1.5 rounded-lg border text-[12px] font-mono font-black flex items-center justify-between " +
+          (stableBankDir === "BUY"
+            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+            : "bg-rose-500/15 border-rose-500/40 text-rose-300")
+        }
+        data-testid="ai-direction-banner"
+      >
+        <span>AI DIRECTION · {timeframe}</span>
+        <span>{stableBankDir === "BUY" ? "▲ UP (BUY)" : "▼ DOWN (SELL)"}</span>
+      </div>
       <div className="flex flex-col gap-2 relative">
         <button
           disabled={placeTradePending}
           onClick={() => handlePlaceTrade("BUY")}
           className={cn(
             "group relative h-14 rounded-xl font-bold text-white uppercase overflow-hidden transition-all",
-            !isNoTrade && stableBankDir === "BUY"
+            stableBankDir === "BUY"
               ? "bg-[#0eb977] hover:bg-[#12c481] shadow-[0_0_25px_rgba(16,185,129,0.4)] ring-2 ring-emerald-400 ring-offset-2 ring-offset-background"
               : "bg-[#0eb977]/60 hover:bg-[#0eb977] opacity-80"
           )}
@@ -209,7 +203,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
           onClick={() => handlePlaceTrade("SELL")}
           className={cn(
             "group relative h-14 rounded-xl font-bold text-white uppercase overflow-hidden transition-all",
-            !isNoTrade && stableBankDir === "SELL"
+            stableBankDir === "SELL"
               ? "bg-[#f43f5e] hover:bg-[#fb4b68] shadow-[0_0_25px_rgba(244,63,94,0.4)] ring-2 ring-rose-400 ring-offset-2 ring-offset-background"
               : "bg-[#f43f5e]/60 hover:bg-[#f43f5e] opacity-80"
           )}

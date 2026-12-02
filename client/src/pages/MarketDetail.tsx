@@ -1030,7 +1030,7 @@ export default function MarketDetail() {
             probability: confidence,
             strength: aiData.strength || fallbackPred?.strength || "HIGH CONFLUENCE",
             message: isNoTrade
-              ? `⏸ WAIT / LOW EDGE (${trueDir} LEAN) · ${aiData.explanation?.[0] || aiData.reason?.[0] || 'Choppy range — stand aside'}`
+              ? `🔮 AI DIRECTION ${trueDir === 'BUY' ? '▲ UP (BUY)' : '▼ DOWN (SELL)'}`
               : `${aiData.early_lead ? "⚡ EARLY PRE-MOVE " : "🔮 QUANTEDGE "}${trueDir === 'BUY' ? 'GREEN / CALL (UP)' : 'RED / PUT (DOWN)'} · Prob: ${confidence}% | ${aiData.reason?.slice(0, 2).join(', ') || 'High Confluence'}`,
             forCandleAt: lastCandleTime + candleSecs,
             isConfirmed: !isNoTrade,
@@ -2051,31 +2051,19 @@ export default function MarketDetail() {
               onClick={handleOpenBotPopup}
               className={cn(
                 "px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-bold flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all",
-                mobNoTrade
-                  ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                  : mobDir === "BUY"
-                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                    : "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                mobDir === "BUY"
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                  : "bg-rose-500/15 border-rose-500/35 text-rose-300"
               )}
             >
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {mobNoTrade
-                    ? mobWaitText
-                    : mobLead === "PRE_MOVE_BUY"
-                      ? `⚡ EARLY LEAD UP · ${mobConf}%`
-                      : mobLead === "PRE_MOVE_SELL"
-                        ? `⚡ EARLY LEAD DOWN · ${mobConf}%`
-                        : mobDir === "BUY"
-                          ? `🔥 AI CALL (UP) · ${mobConf}%`
-                          : `⚡ AI PUT (DOWN) · ${mobConf}%`}
+                  {mobDir === "BUY" ? "AI DIRECTION ▲ UP (BUY)" : "AI DIRECTION ▼ DOWN (SELL)"}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
-                {mobNoTrade ? (
-                  <span>{mobDir === "BUY" ? "UP" : "DOWN"} LEAN {mobConf ? `(${mobConf}%)` : ""}</span>
-                ) : (
+                {(
                   <>
                     {(["1m", "5m", "15m", "30m"] as const).map(mtfKey => {
                       const s = aiConfluenceState.displayedTfSigs[mtfKey];
@@ -2132,7 +2120,7 @@ export default function MarketDetail() {
                 onClick={() => handlePlaceTrade("BUY")}
                 className={cn(
                   "flex-1 h-14 text-white flex flex-col items-center justify-center rounded-2xl font-black transition-all active:scale-95",
-                  !mobNoTrade && mobDir === "BUY"
+                  mobDir === "BUY"
                     ? "bg-[#0eb977] hover:bg-[#12c481] shadow-[0_0_22px_rgba(14,185,119,0.45)] ring-2 ring-emerald-300 ring-offset-1 ring-offset-background"
                     : "bg-[#0eb977]/65 hover:bg-[#0eb977] opacity-80"
                 )}
@@ -2140,18 +2128,14 @@ export default function MarketDetail() {
                 <div className="flex items-center gap-1.5 text-base leading-none">
                   <TrendingUp className="w-5 h-5" /> UP
                 </div>
-                <span
-                  data-testid="mobile-ai-chip-up"
-                  className={cn(
-                    "mt-1 text-[8px] px-2 py-0.5 rounded-full font-black border",
-                    !mobNoTrade && mobDir === "BUY"
-                      ? "bg-black/50 text-emerald-200 border-emerald-400/60"
-                      : "bg-black/30 text-white/70 border-white/20"
-                  )}
-                >
-                  ▲ AI {typeof aiConfluenceState.probUp === "number" ? `${aiConfluenceState.probUp.toFixed(0)}%` : "—"}
-                  {!mobNoTrade && mobDir === "BUY" ? " · CALL" : mobDir === "BUY" && mobNoTrade ? " · WAIT" : ""}
-                </span>
+                {mobDir === "BUY" && (
+                  <span
+                    data-testid="mobile-ai-chip-up"
+                    className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-emerald-200 border-emerald-400/60"
+                  >
+                    ▲ AI UP
+                  </span>
+                )}
               </button>
               <button
                 id="mobile-btn-down"
@@ -2159,7 +2143,7 @@ export default function MarketDetail() {
                 onClick={() => handlePlaceTrade("SELL")}
                 className={cn(
                   "flex-1 h-14 text-white flex flex-col items-center justify-center rounded-2xl font-black transition-all active:scale-95",
-                  !mobNoTrade && mobDir === "SELL"
+                  mobDir === "SELL"
                     ? "bg-[#f43f5e] hover:bg-[#fb4b68] shadow-[0_0_22px_rgba(244,63,94,0.45)] ring-2 ring-rose-300 ring-offset-1 ring-offset-background"
                     : "bg-[#f43f5e]/65 hover:bg-[#f43f5e] opacity-80"
                 )}
@@ -2167,18 +2151,14 @@ export default function MarketDetail() {
                 <div className="flex items-center gap-1.5 text-base leading-none">
                   <TrendingDown className="w-5 h-5" /> DOWN
                 </div>
-                <span
-                  data-testid="mobile-ai-chip-down"
-                  className={cn(
-                    "mt-1 text-[8px] px-2 py-0.5 rounded-full font-black border",
-                    !mobNoTrade && mobDir === "SELL"
-                      ? "bg-black/50 text-rose-200 border-rose-400/60"
-                      : "bg-black/30 text-white/70 border-white/20"
-                  )}
-                >
-                  ▼ AI {typeof aiConfluenceState.probDown === "number" ? `${aiConfluenceState.probDown.toFixed(0)}%` : "—"}
-                  {!mobNoTrade && mobDir === "SELL" ? " · CALL" : mobDir === "SELL" && mobNoTrade ? " · WAIT" : ""}
-                </span>
+                {mobDir === "SELL" && (
+                  <span
+                    data-testid="mobile-ai-chip-down"
+                    className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-rose-200 border-rose-400/60"
+                  >
+                    ▼ AI DOWN
+                  </span>
+                )}
               </button>
             </div>
           </div>
