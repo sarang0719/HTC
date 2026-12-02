@@ -339,7 +339,35 @@ function detectNodeClusteredWall(levels: [number, number][], midPrice: number, b
   return bestQty >= avgQ * 1.55 ? bestPx : null;
 }
 const nodeMacroCache = new Map<string, { ts: number; eurRetPct: number; live: boolean }>();
+const nodeMtfBarsCache = new Map<string, { ts: number; bars: any[] }>();
 let nodeTpslCalCache: Record<string, any> | null = null;
+
+async function fetchNodeTfBars(binSym: string, interval: string): Promise<any[] | null> {
+  const key = `${binSym}_${interval}`;
+  const cached = nodeMtfBarsCache.get(key);
+  if (cached && Date.now() - cached.ts < 20000) return cached.bars;
+  try {
+    const hit = await fetchBinanceJson(`/api/v3/klines?symbol=${binSym}&interval=${interval}&limit=80`, {}, 1800);
+    if (hit && Array.isArray(hit.data) && hit.data.length >= 20) {
+      const bars = hit.data.map((k: any) => ({
+        timestamp: Math.floor(Number(k[0]) / 1000),
+        open: parseFloat(k[1]),
+        high: parseFloat(k[2]),
+        low: parseFloat(k[3]),
+        close: parseFloat(k[4]),
+        volume: parseFloat(k[5]),
+        taker_buy_vol: parseFloat(k[9]),
+      }));
+      if (nodeMtfBarsCache.size > 80) {
+        const firstKey = nodeMtfBarsCache.keys().next().value;
+        if (firstKey) nodeMtfBarsCache.delete(firstKey);
+      }
+      nodeMtfBarsCache.set(key, { ts: Date.now(), bars });
+      return bars;
+    }
+  } catch {}
+  return null;
+}
 
 function getNodeTpslCal(isGold: boolean, tfNorm: string, isTrend: boolean): { slMult: number; tpRr: number } {
   if (nodeTpslCalCache === null) {
@@ -541,41 +569,85 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
 
   const tfNorm = (tf || "1m").toLowerCase() === "60m" ? "1h" : (tf || "1m").toLowerCase();
   const baseEval = evalCandleWindowDir(candles);
-  const tf5Eval = evalCandleWindowDir(aggregateBars(candles, tfNorm === "1m" ? 5 : 1));
-  const tf15Eval = evalCandleWindowDir(aggregateBars(candles, tfNorm === "1m" ? 15 : 3));
-  const tf1hEval = evalCandleWindowDir(aggregateBars(candles, tfNorm === "1m" ? 60 : 12));
+
+  // Fetch genuine per-timeframe history when direct aggregation would produce < 35 bars
+  const agg5 = tfNorm === "1m" ? aggregateBars(candles, 5) : (tfNorm === "5m" ? candles : null);
+  const agg15 = tfNorm === "1m" ? aggregateBars(candles, 15) : (tfNorm === "5m" ? aggregateBars(candles, 3) : (tfNorm === "15m" ? candles : null));
+  const agg1h = tfNorm === "1h" ? candles : null;
+
+  const [bars1m, bars5m, bars15m, bars1h] = await Promise.all([
+    tfNorm === "1m" && candles.length >= 25 ? Promise.resolve(candles) : fetchNodeTfBars(binSym, "1m"),
+    agg5 && agg5.length >= 35 ? Promise.resolve(agg5) : fetchNodeTfBars(binSym, "5m"),
+    agg15 && agg15.length >= 35 ? Promise.resolve(agg15) : fetchNodeTfBars(binSym, "15m"),
+    agg1h && agg1h.length >= 35 ? Promise.resolve(agg1h) : fetchNodeTfBars(binSym, "1h"),
+  ]);
+
+  const tf1Eval = bars1m ? evalCandleWindowDir(bars1m) : baseEval;
+  const tf5Eval = bars5m ? evalCandleWindowDir(bars5m) : baseEval;
+  const tf15Eval = bars15m ? evalCandleWindowDir(bars15m) : baseEval;
+  const tf1hEval = bars1h ? evalCandleWindowDir(bars1h) : baseEval;
 
   const mtfDetails: Record<string, any> = {
-    "1m": { signal: tfNorm === "1m" ? baseEval.signal : baseEval.signal, predicted_color: baseEval.signal === "BUY" ? "GREEN" : "RED", confidence: baseEval.conf },
+    "1m": { signal: tf1Eval.signal, predicted_color: tf1Eval.signal === "BUY" ? "GREEN" : "RED", confidence: tf1Eval.conf },
     "5m": { signal: tf5Eval.signal, predicted_color: tf5Eval.signal === "BUY" ? "GREEN" : "RED", confidence: tf5Eval.conf },
     "15m": { signal: tf15Eval.signal, predicted_color: tf15Eval.signal === "BUY" ? "GREEN" : "RED", confidence: tf15Eval.conf },
     "1h": { signal: tf1hEval.signal, predicted_color: tf1hEval.signal === "BUY" ? "GREEN" : "RED", confidence: tf1hEval.conf }
   };
 
-  let sig = baseEval.signal;
-  let conf = baseEval.conf;
-  const reasons = [...baseEval.reasons];
+  const activeEval = tfNorm === "1m" ? tf1Eval : (tfNorm === "5m" ? tf5Eval : (tfNorm === "15m" ? tf15Eval : (tfNorm === "1h" ? tf1hEval : baseEval)));
+  const leanDir = activeEval.signal;
+  let conf = activeEval.conf;
+  const reasons = [...activeEval.reasons];
 
+  // Asset-adaptive weights (BTC weights L2 orderbook higher; Gold weights DXY inverse higher)
   if (ob.live && Math.abs(ob.imb) >= 0.08) {
-    if ((sig === "BUY" && ob.imb > 0) || (sig === "SELL" && ob.imb < 0)) {
-      conf = Math.min(88, conf + 4.5);
-      reasons.push(`Live L2 Order Book confirms ${sig} (${ob.buyPct}% Bids)`);
-    } else if (Math.abs(ob.imb) >= 0.25) {
-      conf = Math.max(52, conf - 5.0);
+    const obBonus = isBtc ? 5.5 : 3.5;
+    const obPenalty = isBtc ? 6.0 : 4.5;
+    if ((leanDir === "BUY" && ob.imb > 0) || (leanDir === "SELL" && ob.imb < 0)) {
+      conf = Math.min(86, conf + obBonus);
+      reasons.push(`Live L2 Order Book confirms ${leanDir} (${ob.buyPct}% Bids)`);
+    } else if (Math.abs(ob.imb) >= 0.22) {
+      conf = Math.max(50, conf - obPenalty);
     }
   }
   if (isGold && macro?.live && Math.abs(macro.eurRetPct) >= 0.04) {
     const macroDir = macro.eurRetPct > 0 ? "BUY" : "SELL";
-    if (macroDir === sig) {
-      conf = Math.min(88, conf + 3.5);
-      reasons.push(`Macro EUR/USD inverse DXY flow (${macro.eurRetPct > 0 ? "+" : ""}${macro.eurRetPct}%) confirms ${sig}`);
+    if (macroDir === leanDir) {
+      conf = Math.min(86, conf + 4.0);
+      reasons.push(`Macro EUR/USD inverse DXY flow (${macro.eurRetPct > 0 ? "+" : ""}${macro.eurRetPct}%) confirms ${leanDir}`);
+    } else if (Math.abs(macro.eurRetPct) >= 0.12) {
+      conf = Math.max(50, conf - 4.0);
     }
   }
 
-  const aligned = ["1m", "5m", "15m", "1h"].filter(k => mtfDetails[k].signal === sig).length;
-  if (aligned >= 4) conf = Math.min(90, conf + 8.0);
-  else if (aligned === 3) conf = Math.min(86, conf + 4.5);
-  else if (aligned <= 1) conf = Math.max(51, conf - 4.0);
+  const aligned = ["1m", "5m", "15m", "1h"].filter(k => mtfDetails[k].signal === leanDir).length;
+
+  // Stage-2 Chop & Low-Edge Meta-Gate (matches Python FastAPI api.py)
+  const tail10 = (candles || []).slice(-10);
+  let effSum = 0;
+  let volSum = 0;
+  for (const b of tail10) {
+    const r = Math.max(1e-8, Number(b.high) - Number(b.low));
+    effSum += Math.abs(Number(b.close) - Number(b.open)) / r;
+    volSum += Number(b.volume || 0);
+  }
+  const effRatio = tail10.length > 0 ? effSum / tail10.length : 0.35;
+  const lastVol = tail10.length > 0 ? Number(tail10[tail10.length - 1].volume || 0) : 0;
+  const avgVol10 = tail10.length > 0 ? volSum / tail10.length : 0;
+  const volSurge = avgVol10 > 0 ? lastVol / avgVol10 : 1.0;
+
+  const isLowEffChop = effRatio < 0.22 && volSurge < 0.70;
+  const isWeakEdge = conf < 58.0;
+  let sig: "BUY" | "SELL" | "NO TRADE" = leanDir;
+
+  if (isLowEffChop || isWeakEdge || (aligned <= 2 && conf < 64.0)) {
+    sig = "NO TRADE";
+    conf = Math.min(62.0, Math.max(50.0, conf - (isLowEffChop ? 3.0 : 0.0)));
+    reasons.unshift(isLowEffChop ? "Stage-2 Chop Filter: Low directional efficiency — wait" : `Stage-2 Gate: Weak edge (${aligned}/4 MTF, ${conf.toFixed(1)}%) — wait for alignment`);
+  } else {
+    if (aligned >= 4) conf = Math.min(89.5, conf + 5.5);
+    else if (aligned === 3) conf = Math.min(85.0, conf + 3.0);
+  }
   conf = Number(conf.toFixed(1));
 
   // Structural Dual-ATR, Basis-Rebased Structure, MFE/MAE Calibration, L2 Walls, Round Handles & Dual Targets
@@ -585,7 +657,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   let entryPx = (rawAnchorPx > 0 && closePx > 0 && Math.abs(rawAnchorPx - closePx) / closePx <= 0.025) ? rawAnchorPx : closePx;
   const basisOffset = (closePx > 0 && Math.abs(entryPx - closePx) / closePx <= 0.025) ? (entryPx - closePx) : 0;
 
-  const isBuy = sig === "BUY";
+  const isBuy = leanDir === "BUY";
   let obSpread = 0;
   let bidWallPx: number | null = null;
   let askWallPx: number | null = null;
@@ -730,31 +802,35 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const slOut = Number((isBuy ? entryPx - slDist : entryPx + slDist).toFixed(dec));
   const col = isBuy ? "GREEN" : "RED";
 
+  const isActionable = sig !== "NO TRADE";
+  const buyProbPct = Number((isBuy ? conf : (100 - conf)).toFixed(1));
+  const sellProbPct = Number((isBuy ? (100 - conf) : conf).toFixed(1));
+
   return {
     symbol: symUpper,
     market: symUpper,
     timeframe: tfNorm,
     candle_timestamp: new Date().toISOString(),
     signal: sig,
-    constant_direction: sig,
+    constant_direction: leanDir,
     trend_bias: isBuy ? "BULLISH" : "BEARISH",
     directional_tenure_bars: 1,
     is_reversal: false,
-    probabilities: { buy: isBuy ? Number((conf / 100).toFixed(3)) : Number(((100 - conf) / 100).toFixed(3)), sell: isBuy ? Number(((100 - conf) / 100).toFixed(3)) : Number((conf / 100).toFixed(3)), no_trade: 0.0 },
+    probabilities: { buy: Number((buyProbPct / 100).toFixed(3)), sell: Number((sellProbPct / 100).toFixed(3)), no_trade: isActionable ? 0.0 : 0.5 },
     model_probability: Number((conf / 100).toFixed(3)),
     model_version: "quantedge_node_v4",
-    regime: baseEval.regime,
+    regime: activeEval.regime,
     mtf: { "1m": mtfDetails["1m"].signal, "5m": mtfDetails["5m"].signal, "15m": mtfDetails["15m"].signal, "1h": mtfDetails["1h"].signal, "1H": mtfDetails["1h"].signal },
     mtf_details: mtfDetails,
     mtf_alignment: `${aligned}/4`,
-    signal_quality: conf >= 68 ? "HIGH" : (conf >= 58 ? "MODERATE" : "NEUTRAL"),
+    signal_quality: !isActionable ? "LOW_EDGE_WAIT" : (conf >= 65 ? "HIGH" : (conf >= 58 ? "MODERATE" : "NEUTRAL")),
     confidence: conf,
-    probability_up: isBuy ? conf : Number((100 - conf).toFixed(1)),
-    probability_down: isBuy ? Number((100 - conf).toFixed(1)) : conf,
-    probability_no_trade: 0.0,
+    probability_up: buyProbPct,
+    probability_down: sellProbPct,
+    probability_no_trade: isActionable ? 0.0 : 50.0,
     trend: isBuy ? "Bullish" : "Bearish",
-    strength: `${conf >= 68 ? "HIGH" : "MODERATE"} CONFLUENCE`,
-    risk: conf >= 70 ? "Low" : "Medium",
+    strength: !isActionable ? "LOW EDGE WAIT" : `${conf >= 65 ? "HIGH" : "MODERATE"} CONFLUENCE`,
+    risk: !isActionable ? "High" : (conf >= 70 ? "Low" : "Medium"),
     reason: reasons.length > 0 ? reasons : [`${sig} QuantEdge institutional confluence setup`],
     explanation: reasons,
     score: Math.min(23, Math.max(1, Math.round((conf / 100) * 23))),
@@ -777,7 +853,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     },
     direction: sig,
     predicted_candle_color: col,
-    isConfirmed: true,
+    isConfirmed: isActionable,
     entry_price: epOut,
     optimal_entry_price: optEpOut,
     tp_scalp_price: tpScalpOut,
