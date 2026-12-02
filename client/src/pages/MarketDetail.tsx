@@ -565,73 +565,27 @@ export default function MarketDetail() {
     return { macroTrend, microTrend };
   }, [mtfConfluence.tfSignals, aiConfluenceState.unifiedSignal, aiConfluenceState.displayedTfSigs, lastClosedBarTime]);
 
+  // Measured order flow (server: Binance taker volume on closed candles + live L2 book).
+  // Replaces the old panel whose "bank %" was a fixed 78/82/88 and whose headlines restated the AI direction.
   const bankerPanel = useMemo(() => {
-    const candles = candlesRef.current || [];
-    const closedCandles = candles.length > 1 ? candles.slice(0, -1) : candles;
-    const c = closedCandles.length > 0 ? closedCandles[closedCandles.length - 1] : null;
-    const high = c?.high ?? 0;
-    const low = c?.low ?? 0;
-    const open = c?.open ?? 0;
-    const close = c?.close ?? 0;
-    const range = (high > low) ? (high - low) : (displayPrice > 0 ? displayPrice * 0.001 : 1);
-    const lowerWick = c ? Math.max(0, Math.min(open, close) - low) : 0;
-    const upperWick = c ? Math.max(0, high - Math.max(open, close)) : 0;
-
-    const isBankSweep = c ? ((lowerWick / range) > 0.32 || (upperWick / range) > 0.32) : false;
-    const isHighVol = Boolean(liveVolatility?.isHigh);
-    const bankerDir: "BUY" | "SELL" = aiConfluenceState.currentTfDir;
-
-    let calculatedBankPct = 78;
-    if (mtfConfluence?.alignedCount === 4) {
-      calculatedBankPct = 88;
-    } else if (mtfConfluence?.alignedCount === 3) {
-      calculatedBankPct = 82;
-    } else if (isHighVol) {
-      calculatedBankPct = 80;
-    }
-
-    const bankPct = isNaN(calculatedBankPct) || !isFinite(calculatedBankPct) ? 78 : Math.min(95, Math.max(50, calculatedBankPct));
-    const retailPct = 100 - bankPct;
-
-    let bankStatus = "🏦 BANKERS DISTRIBUTING (SELL ORDER FLOW)";
-    let retailStatus = "👤 RETAIL TRADERS TRAPPED";
-    let detail = "Smart Money Distributing Positions · Retail Liquidity Absorbed at Resistance";
-    let actionCardClass = "bg-rose-500/15 border-rose-500/40 text-rose-300";
-
-    if (bankerDir === "SELL") {
-      actionCardClass = "bg-rose-500/15 border border-rose-500/40 text-rose-300";
-      if (upperWick > lowerWick && isBankSweep) {
-        bankStatus = "🏦 BANKERS SELLING AT RESISTANCE (BUY-STOP SWEEP)";
-        retailStatus = "👤 RETAIL BREAKOUT BUYERS TRAPPED";
-        detail = "Retail Buy Stops Swept at Resistance · Institutions Executing Massive Sell Flow";
-      } else if (isHighVol) {
-        bankStatus = "⚡ BANKERS EXECUTING AGGRESSIVE MARKET SELL ORDERS";
-        retailStatus = "👤 RETAIL TRAPPED BUYING INTO RESISTANCE";
-        detail = "High-Volume Bank Distribution Expansion";
-      } else {
-        bankStatus = "🏦 BANKERS DISTRIBUTING (SELL ORDER FLOW)";
-        retailStatus = "👤 RETAIL BUYERS TRAPPED AGAINST TREND";
-        detail = "Smart Money Distributing Positions · 100% Aligned Bearish Flow";
-      }
-    } else {
-      actionCardClass = "bg-emerald-500/15 border border-emerald-500/40 text-emerald-300";
-      if (lowerWick > upperWick && isBankSweep) {
-        bankStatus = "🏦 BANKERS BUYING THE DIP (LIQUIDITY SWEEP)";
-        retailStatus = "👤 RETAIL STOP LOSS LIQUIDITY SWEPT";
-        detail = "Retail Stop Loss Liquidity Swept below Support · Institutions Filling Long Orders";
-      } else if (isHighVol) {
-        bankStatus = "⚡ BANKERS EXECUTING AGGRESSIVE MARKET BUY ORDERS";
-        retailStatus = "👤 RETAIL TRAPPED SHORTING INTO SUPPORT";
-        detail = "High-Volume Bank Accumulation Expansion";
-      } else {
-        bankStatus = "🏦 BANKERS ACCUMULATING (BUY ORDER FLOW)";
-        retailStatus = "👤 RETAIL SELLERS TRAPPED AGAINST TREND";
-        detail = "Smart Money Accumulating Positions · 100% Aligned Bullish Flow";
-      }
-    }
-
-    return { bankerDir, bankPct, retailPct, bankStatus, retailStatus, detail, actionCardClass };
-  }, [lastClosedBarTime, aiConfluenceState.currentTfDir, mtfConfluence?.alignedCount, liveVolatility?.isHigh, displayPrice]);
+    const mf = (prediction as any)?.marketFlow || null;
+    const aggBuy: number | null = typeof mf?.aggressive_buy_pct === "number" ? mf.aggressive_buy_pct : null;
+    const bookBid: number | null = typeof mf?.book_bid_pct === "number" ? mf.book_bid_pct : null;
+    const flowDir: "BUY" | "SELL" | "NEUTRAL" = aggBuy === null ? "NEUTRAL" : aggBuy >= 52 ? "BUY" : aggBuy <= 48 ? "SELL" : "NEUTRAL";
+    return {
+      marketFlow: mf,
+      aggBuyPct: aggBuy,
+      aggSellPct: aggBuy === null ? null : Number((100 - aggBuy).toFixed(1)),
+      bookBidPct: bookBid,
+      bookAskPct: bookBid === null ? null : 100 - bookBid,
+      flowDir,
+      flowWindow: mf?.flow_window_candles ?? 0,
+      sweep: mf?.sweep ?? null,
+      // legacy keys kept for any older consumer
+      bankerDir: flowDir === "SELL" ? "SELL" : "BUY",
+      bankPct: aggBuy ?? 50,
+    };
+  }, [(prediction as any)?.marketFlow]);
 
   const tpSlLevels = useMemo(() => {
     const is3to1 = (instrument?.symbol?.toUpperCase().includes("XAU") || instrument?.symbol?.toUpperCase().includes("BTC")) && (timeframe === "15m" || timeframe === "30m" || timeframe === "1H" || timeframe === "4H");
@@ -968,8 +922,9 @@ export default function MarketDetail() {
             next[normTfKey] = {
               signal: trueDir,
               predicted_color: directColor,
-              confidence: directConf
-            };
+              confidence: directConf,
+              validated: Boolean(aiData.engine_validated)
+            } as any;
             if (normTfKey === "1h") next["1H"] = next["1h"];
 
             if (aiData.mtf_details) {
@@ -979,8 +934,9 @@ export default function MarketDetail() {
                   next[kClean] = {
                     signal: v.signal,
                     predicted_color: v.predicted_color,
-                    confidence: v.confidence
-                  };
+                    confidence: v.confidence,
+                    validated: Boolean(v.validated)
+                  } as any;
                   if (kClean === "1h") next["1H"] = next["1h"];
                 }
               }
@@ -1016,6 +972,8 @@ export default function MarketDetail() {
             modelVersion: aiData.model_version || "v3",
             liveTrackRecord: aiData.live_track_record,
             levels: aiData.levels,
+            marketFlow: aiData.market_flow,
+            levelStatus: aiData.level_status,
             predictedCandle: aiData.predicted_candle,
             secondsRemaining: aiData.seconds_remaining,
             rawConfidence: aiData.raw_confidence,
@@ -2170,7 +2128,7 @@ export default function MarketDetail() {
           if (bankSweepDetails && instrument) {
             placeTrade.mutate({
               instrumentId: instrument.id,
-              side: bankSweepDetails.direction,
+              side: bankSweepDetails.aiSignal === "SELL" ? "SELL" : "BUY",
               amount: String(tradeAmount),
               strikePrice: String(displayPrice),
               durationSeconds: tradeDuration,
@@ -2178,8 +2136,8 @@ export default function MarketDetail() {
             }, {
               onSuccess: () => {
                 toast({
-                  title: "⚡ Trade Followed Bank Sweep Signal!",
-                  description: `Placed ${bankSweepDetails.direction} trade @ $${displayPrice.toFixed(2)}`,
+                  title: "Trade placed on the AI call",
+                  description: `Placed ${bankSweepDetails.aiSignal} trade @ $${displayPrice.toFixed(2)}`,
                 });
               }
             });

@@ -8,7 +8,7 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
-import { applyCandleLevels, applyConfirmationGate, candleWindow, closedBarsOnly, getLock, lockKey, setLock } from "../candle-signal";
+import { applyCandleLevels, applyConfirmationGate, computeMarketFlow, candleWindow, closedBarsOnly, getLock, lockKey, setLock } from "../candle-signal";
 
 const router = Router();
 
@@ -103,6 +103,9 @@ async function resolveLiveExecutionPrice(market: string, binSym: string, explici
   return undefined;
 }
 
+// Rule-engine walk-forward backtest (5,000 bars per market/timeframe): 49.5–52.1% next-candle hit rate
+const UNVERIFIED_BACKTEST_HIT_PCT = 52;
+
 /** App symbol that has a trained 1m LightGBM model, or null. */
 function mlAppSymbol(market: string): { app: string; bin: string; other: string } | null {
   const m = market.toUpperCase();
@@ -115,6 +118,8 @@ async function fetchMlBars(binSym: string, maxAgeMs = 2000): Promise<MlBar[] | n
   // limit 400 = Binance weight 2; cached 2s and shared by every viewer
   const k = await fetchBinanceKlinesFast(binSym, "1m", 400, maxAgeMs);
   if (!k || k.length < 270) return null;
+  // The model was trained on Binance taker flow; backup sources lack it → no ML call
+  if ((k as any).source && (k as any).source !== "binance") return null;
   return k.map((x: any) => ({
     ts: Number(x.time) * 1000,
     open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume,
@@ -141,6 +146,44 @@ async function getMlPrediction(market: string, tf: string, candleOpenSec: number
     return ml && ml.target_candle_open === candleOpenSec ? ml : null;
   } catch (e) {
     console.error("[ML] prediction failed", e);
+    return null;
+  }
+}
+
+/**
+ * Where is the market vs the locked EP/TP/SL right now? Uses the CURRENT candle's real
+ * high/low/last from the shared 2s kline cache (no extra load). Lets late viewers see
+ * that a level was already touched or that the entry has moved.
+ */
+async function levelStatus(pred: any, binSym: string, bInt: string, candleOpenSec: number) {
+  try {
+    const dir = pred?.constant_direction;
+    const ep = Number(pred?.entry_price), tp1 = Number(pred?.tp1_price), tp2 = Number(pred?.target_price), sl = Number(pred?.stop_loss);
+    if ((dir !== "BUY" && dir !== "SELL") || !(ep > 0)) return null;
+    const k = await fetchBinanceKlinesFast(binSym, bInt, 3);
+    const bar = Array.isArray(k) ? k.find((x: any) => Number(x.time) === candleOpenSec) : null;
+    if (!bar) return null;
+    const hi = Number(bar.high), lo = Number(bar.low), last = Number(bar.close);
+    const buy = dir === "BUY";
+    const touched = (lvl: number, fav: boolean) => (lvl > 0 ? (buy === fav ? hi >= lvl : lo <= lvl) : false);
+    const tp1Hit = touched(tp1, true), tp2Hit = touched(tp2, true), slHit = touched(sl, false);
+    const atr = Number(pred?.levels?.atr) || 0;
+    const moveAtr = atr > 0 ? ((last - ep) / atr) * (buy ? 1 : -1) : 0;
+    let state = "OPEN";
+    if (slHit && (tp1Hit || tp2Hit)) state = "BOTH_TOUCHED";
+    else if (slHit) state = "SL_HIT";
+    else if (tp2Hit) state = "TP2_HIT";
+    else if (tp1Hit) state = "TP1_HIT";
+    const dec = ep >= 10 ? 2 : 5;
+    return {
+      state,
+      tp1_hit: tp1Hit, tp2_hit: tp2Hit, sl_hit: slHit,
+      candle_high: Number(hi.toFixed(dec)), candle_low: Number(lo.toFixed(dec)), last_price: Number(last.toFixed(dec)),
+      move_from_entry_atr: Number(moveAtr.toFixed(2)),
+      // A fresh entry now is only sensible near EP and before any level was touched
+      entry_still_valid: state === "OPEN" && Math.abs(moveAtr) <= 0.25,
+    };
+  } catch {
     return null;
   }
 }
@@ -175,6 +218,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             volume: k.volume ?? 0,
             ...(typeof k.taker_buy_vol === "number" ? { taker_buy_vol: k.taker_buy_vol } : {})
           }));
+          (candles as any).source = (klines as any).source || "binance";
         }
       } catch (err) {
         // Fall through
@@ -227,13 +271,14 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     // Re-polls (every few seconds from every viewer) return the same locked call → no mid-candle flips.
     const win = candleWindow(tf);
     const key = lockKey(market, tf, win.openSec);
-    const respond = (data: any) => res.json({
+    const respond = async (data: any) => res.json({
       ...data,
       locked_for_candle: true,
       candle_open: win.openSec,
       candle_close: win.closeSec,
       seconds_remaining: Math.max(0, win.closeSec - Math.floor(Date.now() / 1000)),
       live_track_record: getTrackRecord(market, tf),
+      level_status: await levelStatus(data, binSym, bInt, win.openSec),
     });
 
     const locked = getLock(key);
@@ -247,7 +292,9 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     // Check if local Python AI should be queried (skip 127.0.0.1 probe on single-container Render free tier unless PYTHON_AI_URL is configured)
     const configuredPyUrl = process.env.PYTHON_AI_URL || "";
     const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
-    const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;
+    // Legacy Python engine: queried only when a remote PYTHON_AI_URL or ENABLE_LOCAL_PYTHON is set
+    const wantLocalPy = process.env.ENABLE_LOCAL_PYTHON === "true" || process.env.ENABLE_LOCAL_PYTHON_ON_RENDER === "true";
+    const skipLocalPyOnRender = !isRemotePy && !wantLocalPy;
 
     // In-flight deduplication: concurrent first requests in a candle share ONE computation
     let predictionPromise = inFlightPredictions.get(key);
@@ -296,8 +343,29 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         // The call is FOR the candle that is starting now
         data.target_candle_open = win.openSec;
         data = applyLiveTrackRecord(data, market, tf, lastTs);
+        // Unverified engines show their TESTED accuracy, not their internal score (the rule engine
+        // printed 70–89% "confidence" but backtested ~50–52%). Live results replace it after 30 calls.
+        if (!data.ml_model) {
+          const tr = data.live_track_record;
+          const live = tr && tr.actionable_signals >= 30 && typeof tr.actionable_hit_rate_pct === "number" ? tr.actionable_hit_rate_pct : null;
+          const honest = live ?? UNVERIFIED_BACKTEST_HIT_PCT;
+          if (typeof data.raw_confidence !== "number") data.raw_confidence = data.confidence;
+          data.confidence = honest;
+          data.model_probability = Number((honest / 100).toFixed(3));
+          if (data.constant_direction === "BUY") { data.probability_up = honest; data.probability_down = Number((100 - honest).toFixed(1)); }
+          else if (data.constant_direction === "SELL") { data.probability_down = honest; data.probability_up = Number((100 - honest).toFixed(1)); }
+        }
         data = applyConfirmationGate(data);
+        {
+          // Single source of truth for the probability object after all adjustments
+          const up = Number(data.probability_up);
+          if (isFinite(up)) {
+            const nt = data.signal === "NO TRADE" ? 0.5 : 0;
+            data.probabilities = { buy: Number(((up / 100) * (1 - nt)).toFixed(3)), sell: Number(((1 - up / 100) * (1 - nt)).toFixed(3)), no_trade: nt };
+          }
+        }
         data = applyCandleLevels(data, market, tf, closed);
+        data.market_flow = computeMarketFlow(closed, data, market, tf);
         // Keep the active timeframe's MTF entry consistent with the final call
         const tfKey = tf.toLowerCase() === "60m" ? "1h" : tf.toLowerCase();
         if (data.mtf_details?.[tfKey] && (data.constant_direction === "BUY" || data.constant_direction === "SELL")) {
@@ -308,6 +376,21 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             confidence: data.confidence,
           };
           if (data.mtf) data.mtf[tfKey] = data.constant_direction;
+        }
+
+        // Validation labels: only the walk-forward-tested LightGBM 1m model is "validated".
+        // The rule engine (5m/15m/1h, other markets) tested ~50–52% → shown as unverified context.
+        const mlValidated = Boolean(data.ml_model);
+        if (data.mtf_details && typeof data.mtf_details === "object") {
+          for (const k of Object.keys(data.mtf_details)) {
+            data.mtf_details[k] = { ...data.mtf_details[k], validated: mlValidated && k === tfKey };
+          }
+        }
+        data.engine_validated = mlValidated;
+        data.data_source = (candles as any)?.source || "client";
+        if (!mlValidated) {
+          const note = "Unverified engine on this market/timeframe (backtest ~50–52%) — context only";
+          if (Array.isArray(data.reason)) data.reason = [...data.reason, note];
         }
 
         setLock(key, data, win.closeSec);
@@ -1018,8 +1101,9 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
     explanation: reasons,
     score: Math.min(23, Math.max(1, Math.round((conf / 100) * 23))),
     candle_volume: Number(lastBar.volume || 1000),
-    buy_pressure_pct: ob.live ? ob.buyPct : (isBuy ? 62 : 38),
-    sell_pressure_pct: ob.live ? (100 - ob.buyPct) : (isBuy ? 38 : 62),
+    // null when the live book is unavailable (was a made-up 62/38)
+    buy_pressure_pct: ob.live ? ob.buyPct : null,
+    sell_pressure_pct: ob.live ? (100 - ob.buyPct) : null,
     upcoming_candle: {
       predicted_color: col,
       candle_type: isBuy ? "BULLISH_EXPANSION" : "BEARISH_EXPANSION",
@@ -1148,3 +1232,47 @@ router.get("/api/ai/train-4tf-status", checkAdmin, async (req: Request, res: Res
 });
 
 export default router;
+
+/**
+ * Candle-open scheduler: makes the locked call at second ~1 of every candle for the core
+ * markets, whether or not anyone is watching. Before this, the call was made by the first
+ * viewer's request — possibly 40s into the candle with a stale entry. Running the normal
+ * pipeline also scores every closed candle for the live track record.
+ * Cost: one shared computation per market/timeframe per candle (klines are cached).
+ */
+const SCHEDULED_MARKETS = ["BTCUSD", "XAUUSD"];
+const SCHEDULED_TFS: Array<{ tf: string; secs: number }> = [
+  { tf: "1m", secs: 60 },
+  { tf: "5m", secs: 300 },
+  { tf: "15m", secs: 900 },
+];
+let candleSchedulerStarted = false;
+
+export function startCandleOpenScheduler() {
+  if (candleSchedulerStarted) return;
+  candleSchedulerStarted = true;
+  const lastRun = new Map<string, number>();
+  const fakeRes = () => {
+    const r: any = { statusCode: 200 };
+    r.status = (c: number) => { r.statusCode = c; return r; };
+    r.json = (_: any) => r;
+    return r;
+  };
+  setInterval(() => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const { tf, secs } of SCHEDULED_TFS) {
+      const open = Math.floor(nowSec / secs) * secs;
+      const elapsed = nowSec - open;
+      // second 1-8 of the candle: Binance has closed the previous kline
+      if (elapsed < 1 || elapsed > 8) continue;
+      for (const market of SCHEDULED_MARKETS) {
+        const key = `${market}|${tf}`;
+        if (lastRun.get(key) === open) continue;
+        lastRun.set(key, open);
+        const req: any = { body: { market, timeframe: tf }, query: {} };
+        handleAiPrediction(req, fakeRes()).catch(err => console.error("[CandleScheduler]", key, err?.message || err));
+      }
+    }
+  }, 1000);
+  console.log("[CandleScheduler] locked calls computed at every candle open for", SCHEDULED_MARKETS.join(", "));
+}

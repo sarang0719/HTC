@@ -1,6 +1,7 @@
 // Dynamic DST-Aware 24-Hour Forex & Metals Session Schedule (IST / Asia-Kolkata)
 // + Real-Time Current Session OHLCV Analyzer.
-// Static baseline stats derived empirically from 30 days of 15m Binance candles (2,880 bars/asset);
+// Slot stats measured on 180 days of Binance candles (Jun–Dec 2026): avg |15m move|, volume vs daily mean,
+// and the 1m AI model's out-of-sample win rate on actionable calls in each slot;
 // live session metrics are computed directly from the active chart candles.
 
 export type SessionGrade = "BEST" | "GREAT" | "GOOD" | "CAUTION" | "AVOID";
@@ -19,6 +20,8 @@ export interface ForexSessionSlot {
   btcMove15m: string;
   btcVolMult: string;
   strategy: string;
+  aiHitGold?: number | null; // 1m AI model out-of-sample win rate on actionable calls in this slot
+  aiHitBtc?: number | null;
 }
 
 export interface LiveSessionCandleMetrics {
@@ -209,11 +212,13 @@ export function buildDynamicIstSlots(now: Date = new Date()): {
       statusLabel: "GOOD TO TRADE",
       grade: "GOOD",
       bestTimeframes: "1m, 5m",
-      goldMove15m: "0.24%",
-      goldVolMult: "1.07x",
-      btcMove15m: "0.40%",
-      btcVolMult: "1.04x",
+      goldMove15m: "0.09%",
+      goldVolMult: "0.97x",
+      btcMove15m: "0.14%",
+      btcVolMult: "0.91x",
       strategy: "Asian Morning Impulse: Fast 1m scalps with strict MTF alignment.",
+      aiHitGold: 61.0,
+      aiHitBtc: 56.9,
     },
     {
       id: "tokyo_hk_peak",
@@ -224,11 +229,13 @@ export function buildDynamicIstSlots(now: Date = new Date()): {
       statusLabel: "STEADY RANGE",
       grade: "GOOD",
       bestTimeframes: "1m, 5m",
-      goldMove15m: "0.17%",
-      goldVolMult: "0.91x",
-      btcMove15m: "0.33%",
-      btcVolMult: "0.92x",
+      goldMove15m: "0.07%",
+      goldVolMult: "0.81x",
+      btcMove15m: "0.12%",
+      btcVolMult: "0.85x",
       strategy: "Pre-London Range: Respect S/R order blocks & fast 0.35 ATR TP_SCALP.",
+      aiHitGold: 56.1,
+      aiHitBtc: 58.9,
     },
     {
       id: "london_open",
@@ -239,11 +246,13 @@ export function buildDynamicIstSlots(now: Date = new Date()): {
       statusLabel: "GREAT TO TRADE",
       grade: "GREAT",
       bestTimeframes: "5m, 15m",
-      goldMove15m: "0.15%",
-      goldVolMult: "0.81x",
-      btcMove15m: "0.34%",
-      btcVolMult: "1.01x",
+      goldMove15m: "0.07%",
+      goldVolMult: "0.94x",
+      btcMove15m: "0.13%",
+      btcVolMult: "1.13x",
       strategy: "Breakout Window: Watch Asia high/low liquidity sweeps & BOS confirmation.",
+      aiHitGold: 56.8,
+      aiHitBtc: 58.2,
     },
     {
       id: "london_peak",
@@ -254,11 +263,13 @@ export function buildDynamicIstSlots(now: Date = new Date()): {
       statusLabel: "GREAT TO TRADE",
       grade: "GREAT",
       bestTimeframes: "5m, 15m",
-      goldMove15m: "0.14%",
-      goldVolMult: "0.65x",
-      btcMove15m: "0.29%",
-      btcVolMult: "0.73x",
+      goldMove15m: "0.06%",
+      goldVolMult: "0.83x",
+      btcMove15m: "0.11%",
+      btcVolMult: "0.84x",
       strategy: "Clean Directional Flow: High Gold candle efficiency (55.9%) pre-NY.",
+      aiHitGold: 57.8,
+      aiHitBtc: 59.0,
     },
     {
       id: "london_ny_overlap",
@@ -269,11 +280,13 @@ export function buildDynamicIstSlots(now: Date = new Date()): {
       statusLabel: "BEST TIME (A+)",
       grade: "BEST",
       bestTimeframes: "1m, 5m, 15m",
-      goldMove15m: "0.25%",
-      goldVolMult: "1.65x",
-      btcMove15m: "0.57%",
-      btcVolMult: "1.56x",
+      goldMove15m: "0.11%",
+      goldVolMult: "1.70x",
+      btcMove15m: "0.20%",
+      btcVolMult: "1.59x",
       strategy: "Prime Liquidity Window: Peak institutional volume (~1.6x) & cleanest TP fills.",
+      aiHitGold: 59.4,
+      aiHitBtc: 56.8,
     },
     {
       id: "wall_street_ny",
@@ -284,11 +297,13 @@ export function buildDynamicIstSlots(now: Date = new Date()): {
       statusLabel: "TRADE CAUTIOUSLY",
       grade: "CAUTION",
       bestTimeframes: "5m, 15m",
-      goldMove15m: "0.15%",
-      goldVolMult: "0.88x",
-      btcMove15m: "0.37%",
-      btcVolMult: "0.85x",
+      goldMove15m: "0.07%",
+      goldVolMult: "0.94x",
+      btcMove15m: "0.14%",
+      btcVolMult: "0.99x",
       strategy: "Late NY Momentum: Post-London slowdown; use strict ATR + trailing BE.",
+      aiHitGold: 61.4,
+      aiHitBtc: 57.3,
     },
     {
       id: "late_us_rollover",
@@ -296,14 +311,16 @@ export function buildDynamicIstSlots(now: Date = new Date()): {
       startIstMin: rolloverStart,
       endIstMin: tokyoStart,
       sessionName: "Late NY / Rollover",
-      statusLabel: "DO NOT TRADE",
-      grade: "AVOID",
-      bestTimeframes: "OFF / REST",
-      goldMove15m: "0.15%",
-      goldVolMult: "0.80x",
-      btcMove15m: "0.35%",
-      btcVolMult: "0.79x",
-      strategy: "Low-Liquidity Chop & Spread Rollover: Stand aside until Tokyo open.",
+      statusLabel: "LOW LIQUIDITY",
+      grade: "CAUTION",
+      bestTimeframes: "1m (smaller size)",
+      goldMove15m: "0.06%",
+      goldVolMult: "0.73x",
+      btcMove15m: "0.12%",
+      btcVolMult: "0.73x",
+      strategy: "Thin liquidity & wider spreads around rollover: AI calls still tested well here, but use smaller size.",
+      aiHitGold: 58.6,
+      aiHitBtc: 59.5,
     },
   ];
 
@@ -474,8 +491,14 @@ export function getLiveForexSessionAssessment(
   const utcDay = now.getUTCDay();
   const utcHour = now.getUTCHours();
 
-  // Traditional FX / Spot Metals close Friday 22:00 UTC -> Sunday 22:00 UTC
-  const isFxWeekend = utcDay === 6 || (utcDay === 5 && utcHour >= 22) || (utcDay === 0 && utcHour < 22);
+  // FX / spot metals close Fri 17:00 New York and reopen Sun 17:00 New York (21:00 UTC summer, 22:00 UTC winter)
+  void utcDay; void utcHour;
+  const isFxWeekend = ny.weekday === 6 || (ny.weekday === 5 && ny.hour >= 17) || (ny.weekday === 0 && ny.hour < 17);
+  const reopenIstMin = normalizeMin(17 * 60 - ny.offsetMin + IST_OFFSET_MIN); // Sun 17:00 NY in IST (next day)
+  const reopenText = `Mon ${formatIstMin(reopenIstMin)} IST`;
+  // Minutes until Friday's FX close (only relevant on Friday NY time)
+  const minsToFxClose = ny.weekday === 5 ? Math.max(0, 17 * 60 - (ny.hour * 60 + ny.minute)) : Infinity;
+  const afterWeekend = (mins: number) => !isCrypto && mins > minsToFxClose;
   const isFxMarketOpen = !isFxWeekend;
   const isWeekend = !isCrypto && isFxWeekend;
 
@@ -497,16 +520,18 @@ export function getLiveForexSessionAssessment(
   // Accurate next-prime countdown using today's live DST-adjusted open/close minutes
   let nextPrimeText = "";
   if (isWeekend) {
-    nextPrimeText = "Spot FX/Gold Weekend Closed · Reopens Mon 03:30 AM IST (BTC 24/7 Active)";
+    nextPrimeText = `Spot FX/Gold Weekend Closed · Reopens ${reopenText} (BTC 24/7 Active)`;
   } else if (isFxWeekend && isCrypto) {
-    nextPrimeText = "Weekend Crypto Market (FX/Gold Institutional Desks Closed until Mon 03:30 AM IST)";
+    nextPrimeText = `Weekend Crypto Market (FX/Gold desks closed until ${reopenText})`;
   } else if (overlapActive || activeSlot.id === "london_ny_overlap") {
     const minsLeft = (londonCloseIstMin - istMin + 1440) % 1440;
     nextPrimeText = `London+NY Overlap ACTIVE (${formatWindow(nyOpenIstMin, londonCloseIstMin)} IST) · ${formatDurationMinutes(minsLeft)} left`;
   } else {
     const minsToPrime = (nyOpenIstMin - istMin + 1440) % 1440;
     const minsToLondon = (londonOpenIstMin - istMin + 1440) % 1440;
-    if (minsToLondon > 0 && minsToLondon < minsToPrime) {
+    if (afterWeekend(Math.min(minsToLondon || Infinity, minsToPrime))) {
+      nextPrimeText = `FX closes for the weekend in ${formatDurationMinutes(minsToFxClose)} · next London open Mon ${formatIstMin(londonOpenIstMin)} IST`;
+    } else if (minsToLondon > 0 && minsToLondon < minsToPrime) {
       nextPrimeText = `Next Breakout (London Open): in ${formatDurationMinutes(minsToLondon)} (${formatIstMin(londonOpenIstMin)} IST) · Overlap in ${formatDurationMinutes(minsToPrime)}`;
     } else {
       nextPrimeText = `Next Prime A+ Overlap: ${formatWindow(nyOpenIstMin, londonCloseIstMin)} IST (in ${formatDurationMinutes(minsToPrime)})`;
@@ -536,7 +561,7 @@ export function getLiveForexSessionAssessment(
   } else if (activeSlot.grade === "AVOID" && isFxMarketOpen) {
     verdictCode = "AVOID_WINDOW";
     verdictLabel = "OFF-HOURS · AVOID";
-    entryRecommendation = `Rollover chop window (${activeSlot.istWindow} IST). Better liquidity returns at 05:30 AM IST.`;
+    entryRecommendation = `Rollover window (${activeSlot.istWindow} IST). Better liquidity returns at 05:30 AM IST.`;
   } else if (liveMetrics && liveMetrics.liveBodyEffPct < 40) {
     verdictCode = "WAIT_CHOP";
     verdictLabel = "WICK CHOP · WAIT";

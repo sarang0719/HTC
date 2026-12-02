@@ -92,8 +92,14 @@ export function applyCandleLevels(pred: any, market: string, tf: string, closedB
   if (!dir || !isFinite(entry) || entry <= 0 || !(atr > 0)) return pred;
 
   const table = levelsTable();
-  const mult = table?.multipliers || { tp1_atr: 0.35, tp2_atr: 1.0, sl_atr: 0.6 };
-  const stats = tf.toLowerCase() === "1m" ? table?.[appSymbol(market)] : undefined;
+  const tfl = tf.toLowerCase();
+  const app = appSymbol(market);
+  // 1m: validated-model levels; 5m/15m: measured per-timeframe excursions; else generic multiples
+  const tfEntry = tfl !== "1m" ? table?.by_timeframe?.[tfl]?.[app] : undefined;
+  const mult = tfEntry
+    ? { tp1_atr: tfEntry.tp1_atr, tp2_atr: tfEntry.tp2_atr, sl_atr: tfEntry.sl_atr }
+    : (table?.multipliers || { tp1_atr: 0.35, tp2_atr: 1.0, sl_atr: 0.6 });
+  const stats = tfl === "1m" ? table?.[app] : tfEntry;
   const spread = Number(pred?.spread) || 0;
   const s = dir === "BUY" ? 1 : -1;
   const dec = entry >= 10 ? 2 : 5;
@@ -134,8 +140,9 @@ export function applyCandleLevels(pred: any, market: string, tf: string, closedB
         tp1_touch_pct: stats.tp1_touch_pct,
         tp2_touch_pct: stats.tp2_touch_pct,
         sl_touch_pct: stats.sl_touch_pct,
-        expectancy_atr: stats.expectancy_atr,
+        ...(typeof stats.expectancy_atr === "number" ? { expectancy_atr: stats.expectancy_atr } : {}),
         sample_signals: stats.n,
+        ...(stats.note ? { note: stats.note } : {}),
       } : {}),
     },
   });
@@ -163,4 +170,67 @@ export function applyConfirmationGate(pred: any): any {
     if (Array.isArray(pred.explanation)) pred.explanation = [msg, ...pred.explanation];
   }
   return pred;
+}
+
+// ── Measured order flow + liquidity sweep (replaces the invented "bank %" panel) ──────
+// Next-candle "reversal" rate after a sweep, measured Jun–Dec 2026 (20-bar high/low run,
+// close back inside, volume >= 1.5x). ~50% everywhere → a sweep is an EVENT, not a signal.
+const SWEEP_FOLLOW_THROUGH: Record<string, Record<string, { sellSide: [number, number]; buySide: [number, number] }>> = {
+  BTCUSD: { "1m": { sellSide: [50.7, 3153], buySide: [53.0, 2909] }, "5m": { sellSide: [50.6, 863], buySide: [50.0, 732] }, "15m": { sellSide: [49.7, 326], buySide: [49.5, 281] } },
+  XAUUSD: { "1m": { sellSide: [45.1, 2089], buySide: [46.4, 1974] }, "5m": { sellSide: [48.8, 752], buySide: [47.6, 668] }, "15m": { sellSide: [49.2, 323], buySide: [44.9, 267] } },
+};
+
+export function computeMarketFlow(closedBars: any[], pred: any, market: string, tf: string) {
+  const bars = Array.isArray(closedBars) ? closedBars : [];
+  const tail = bars.slice(-20);
+  let vol = 0, buy = 0, hasTaker = 0;
+  for (const b of tail) {
+    const v = Number(b.volume), t = Number(b.taker_buy_vol);
+    if (isFinite(v) && v > 0 && isFinite(t)) { vol += v; buy += t; hasTaker++; }
+  }
+  const aggressiveBuyPct = hasTaker >= 10 && vol > 0 ? Number(((buy / vol) * 100).toFixed(1)) : null;
+
+  // Liquidity sweep in the last 2 closed candles
+  let sweep: any = null;
+  for (let k = bars.length - 1; k >= Math.max(21, bars.length - 2); k--) {
+    const prior = bars.slice(k - 20, k);
+    const b = bars[k];
+    const lo = Math.min(...prior.map((x: any) => Number(x.low)));
+    const hi = Math.max(...prior.map((x: any) => Number(x.high)));
+    const avgV = prior.reduce((a: number, x: any) => a + Number(x.volume || 0), 0) / prior.length;
+    const vx = avgV > 0 ? Number(b.volume || 0) / avgV : 0;
+    const raw = Number(b.timestamp ?? b.time ?? 0);
+    const ts = raw > 1e11 ? Math.floor(raw / 1000) : Math.floor(raw);
+    let type: "SELL_SIDE" | "BUY_SIDE" | null = null, level = 0;
+    if (Number(b.low) < lo && Number(b.close) > lo && vx >= 1.5) { type = "SELL_SIDE"; level = lo; }
+    else if (Number(b.high) > hi && Number(b.close) < hi && vx >= 1.5) { type = "BUY_SIDE"; level = hi; }
+    if (type) {
+      const st = SWEEP_FOLLOW_THROUGH[appSymbol(market)]?.[tf.toLowerCase()];
+      const ft = st ? (type === "SELL_SIDE" ? st.sellSide : st.buySide) : null;
+      sweep = {
+        type,
+        description: type === "SELL_SIDE"
+          ? "Price ran below the 20-candle low (where sell stops sit) and closed back above it"
+          : "Price ran above the 20-candle high (where buy stops sit) and closed back below it",
+        level: Number(level.toFixed(level >= 10 ? 2 : 5)),
+        candle_time: ts,
+        volume_multiple: Number(vx.toFixed(2)),
+        historical_reversal_pct: ft ? ft[0] : null,
+        historical_samples: ft ? ft[1] : null,
+        edge_note: "Measured follow-through is ~50%: a sweep alone is not a buy/sell signal.",
+      };
+      break;
+    }
+  }
+
+  const bookLive = typeof pred?.buy_pressure_pct === "number";
+  return {
+    aggressive_buy_pct: aggressiveBuyPct,
+    aggressive_sell_pct: aggressiveBuyPct === null ? null : Number((100 - aggressiveBuyPct).toFixed(1)),
+    flow_window_candles: tail.length,
+    book_bid_pct: bookLive ? pred.buy_pressure_pct : null,
+    book_ask_pct: bookLive ? pred.sell_pressure_pct : null,
+    sweep,
+    source: "Binance taker volume (closed candles) + live L2 order book",
+  };
 }

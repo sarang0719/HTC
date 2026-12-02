@@ -229,8 +229,12 @@ export const ForexSessionBox: React.FC<ForexSessionBoxProps> = ({
           ) : null}
         </span>
         <span>
-          30d 15m Avg: <strong className="text-white">{sessionInfo.assetAvgMove}</strong> · Vol:{" "}
+          180d 15m Avg: <strong className="text-white">{sessionInfo.assetAvgMove}</strong> · Vol:{" "}
           <strong className="text-emerald-300">{sessionInfo.assetVolMult}</strong>
+          {(() => {
+            const h = isBtcAsset ? sessionInfo.activeSlot.aiHitBtc : sessionInfo.activeSlot.aiHitGold;
+            return typeof h === "number" ? <> · AI 1m win: <strong className="text-sky-300">{h}%</strong></> : null;
+          })()}
         </span>
       </div>
 
@@ -254,6 +258,7 @@ export const ForexSessionBox: React.FC<ForexSessionBoxProps> = ({
               const isCurrent = slot.id === sessionInfo.activeSlot.id;
               const move = isBtcAsset ? slot.btcMove15m : slot.goldMove15m;
               const vol = isBtcAsset ? slot.btcVolMult : slot.goldVolMult;
+              const aiHit = isBtcAsset ? slot.aiHitBtc : slot.aiHitGold;
               return (
                 <div
                   key={slot.id}
@@ -273,7 +278,7 @@ export const ForexSessionBox: React.FC<ForexSessionBoxProps> = ({
                       {slot.sessionName} {isCurrent ? "(NOW)" : ""}
                     </span>
                     <span className="font-mono text-slate-400">
-                      TF: {slot.bestTimeframes} · {move} · {vol}
+                      TF: {slot.bestTimeframes} · {move} · {vol}{typeof aiHit === "number" ? ` · AI ${aiHit}%` : ""}
                     </span>
                   </div>
                 </div>

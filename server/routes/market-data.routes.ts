@@ -54,6 +54,40 @@ export async function fetchBinanceJson(
   return null;
 }
 
+// ── Backup candle source (Kraken public OHLC; reachable from US hosts) ─────────────
+// Used only when every Binance host fails. Kraken has no taker-buy volume, so results are
+// tagged source="kraken" and the ML model (which needs taker flow) switches itself off.
+const KRAKEN_PAIRS: Record<string, string> = { BTCUSDT: "XBTUSDT", PAXGUSDT: "PAXGUSD", ETHUSDT: "ETHUSDT", SOLUSDT: "SOLUSDT" };
+const KRAKEN_INTERVALS: Record<string, number> = { "1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440 };
+
+export function parseKrakenOhlc(json: any, limit: number): any[] | null {
+  const result = json?.result;
+  if (!result || (Array.isArray(json?.error) && json.error.length > 0)) return null;
+  const key = Object.keys(result).find(k => k !== "last");
+  const rows = key ? result[key] : null;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return rows.slice(-limit).map((r: any[]) => ({
+    time: Number(r[0]),
+    open: parseFloat(r[1]), high: parseFloat(r[2]), low: parseFloat(r[3]), close: parseFloat(r[4]),
+    volume: parseFloat(r[6] || 0),
+    taker_buy_vol: undefined,
+    trades: Number(r[7]),
+  }));
+}
+
+async function fetchKrakenKlines(binSymbol: string, bInt: string, limit: number): Promise<any[] | null> {
+  const pair = KRAKEN_PAIRS[binSymbol];
+  const interval = KRAKEN_INTERVALS[bInt];
+  if (!pair || !interval) return null;
+  try {
+    const res = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${interval}`, { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) return null;
+    return parseKrakenOhlc(await res.json(), limit);
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, limit = 500, maxAgeMs = 2000) {
   const cKey = `${binSymbol}_${bInt}_${limit}`;
   const cached = klineFastCache.get(cKey);
@@ -77,8 +111,16 @@ export async function fetchBinanceKlinesFast(binSymbol: string, bInt: string, li
       const oldest = klineFastCache.keys().next().value;
       if (oldest) klineFastCache.delete(oldest);
     }
+    (parsed as any).source = "binance";
     klineFastCache.set(cKey, { ts: Date.now(), data: parsed });
     return parsed;
+  }
+  // Binance unreachable → serve fresh backup candles rather than stale cache or nothing
+  const backup = await fetchKrakenKlines(binSymbol, bInt, limit);
+  if (backup && backup.length > 0) {
+    (backup as any).source = "kraken";
+    klineFastCache.set(cKey, { ts: Date.now(), data: backup });
+    return backup;
   }
   return cached ? cached.data : null;
 }

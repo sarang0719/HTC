@@ -26,5 +26,63 @@
   "median_close_atr": 0.087,
   "win_pct": 59.1,
   "n": 2576
+ },
+ "by_timeframe": {
+  "5m": {
+   "BTCUSD": {
+    "tp1_atr": 0.35,
+    "tp2_atr": 0.7,
+    "sl_atr": 0.7,
+    "tp1_touch_pct": 50.3,
+    "tp2_touch_pct": 25.9,
+    "sl_touch_pct": 25.9,
+    "median_favourable_atr": 0.354,
+    "median_adverse_atr": 0.354,
+    "median_close_atr": 0.0,
+    "n": 51822,
+    "note": "direction-agnostic excursions (engine has no validated edge on this timeframe)"
+   },
+   "XAUUSD": {
+    "tp1_atr": 0.25,
+    "tp2_atr": 0.7,
+    "sl_atr": 0.7,
+    "tp1_touch_pct": 49.6,
+    "tp2_touch_pct": 24.5,
+    "sl_touch_pct": 24.5,
+    "median_favourable_atr": 0.244,
+    "median_adverse_atr": 0.244,
+    "median_close_atr": 0.0,
+    "n": 51822,
+    "note": "direction-agnostic excursions (engine has no validated edge on this timeframe)"
+   }
+  },
+  "15m": {
+   "BTCUSD": {
+    "tp1_atr": 0.35,
+    "tp2_atr": 0.7,
+    "sl_atr": 0.7,
+    "tp1_touch_pct": 51.6,
+    "tp2_touch_pct": 24.9,
+    "sl_touch_pct": 24.9,
+    "median_favourable_atr": 0.366,
+    "median_adverse_atr": 0.366,
+    "median_close_atr": 0.0,
+    "n": 17261,
+    "note": "direction-agnostic excursions (engine has no validated edge on this timeframe)"
+   },
+   "XAUUSD": {
+    "tp1_atr": 0.3,
+    "tp2_atr": 0.7,
+    "sl_atr": 0.7,
+    "tp1_touch_pct": 51.0,
+    "tp2_touch_pct": 25.3,
+    "sl_touch_pct": 25.3,
+    "median_favourable_atr": 0.312,
+    "median_adverse_atr": 0.312,
+    "median_close_atr": 0.0,
+    "n": 17262,
+    "note": "direction-agnostic excursions (engine has no validated edge on this timeframe)"
+   }
+  }
  }
 }

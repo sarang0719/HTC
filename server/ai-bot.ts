@@ -49,6 +49,8 @@ export function startAiBotEngine() {
         let tpScalpTarget = 0;
         let reason = "";
 
+        // Legacy Python bot endpoint only exists when the Python service is explicitly enabled
+        if (!process.env.PYTHON_AI_URL && process.env.ENABLE_LOCAL_PYTHON !== "true") continue;
         try {
           const pyUrl = process.env.PYTHON_AI_URL || "http://127.0.0.1:8008";
           const resp = await fetch(`${pyUrl}/api/ai-bot/predict`, {

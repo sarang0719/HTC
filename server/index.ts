@@ -157,6 +157,10 @@ export const initAppPromise = (async () => {
         await storage.seed();
         startBackgroundTasks();
         startAiBotEngine();
+        if (!process.env.VERCEL) {
+          const { startCandleOpenScheduler } = await import("./routes/ai.routes");
+          startCandleOpenScheduler();
+        }
 
          // Auto-start Python AI engine if available on localhost
          try {
@@ -165,9 +169,11 @@ export const initAppPromise = (async () => {
            const path = await import("path");
            const configuredPyUrl = process.env.PYTHON_AI_URL || "";
            const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
-           const skipInRenderContainer = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true";
+           // Legacy Python service is retired from the live path (the validated model runs in TypeScript).
+           // It only starts when explicitly requested, never by default.
+           const wantLocalPython = process.env.ENABLE_LOCAL_PYTHON === "true" || process.env.ENABLE_LOCAL_PYTHON_ON_RENDER === "true";
 
-           if (!isRemotePy && !skipInRenderContainer) {
+           if (!isRemotePy && wantLocalPython) {
              let pythonBin = process.env.PYTHON_BIN;
              if (!pythonBin) {
                const localVenv = path.resolve(process.cwd(), "python-ai/venv/bin/python");

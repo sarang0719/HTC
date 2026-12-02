@@ -13,6 +13,31 @@ import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { BankLiquidityPopUp, type BankLiquiditySweepData } from "./BankLiquidityPopUp";
+
+/** Build factual sweep details from a strategy-engine signal (no "bank" claims). */
+function toSweepData(symbol: string, sig: any): BankLiquiditySweepData {
+  const sellSide = Boolean(sig.sweptLo);
+  return {
+    symbol,
+    sweep: {
+      type: sellSide ? "SELL_SIDE" : "BUY_SIDE",
+      description: sellSide
+        ? "Price ran below recent support (where sell stops sit) and closed back above it"
+        : "Price ran above recent resistance (where buy stops sit) and closed back below it",
+      level: Number(sellSide ? sig.supLevel : sig.resLevel) || 0,
+      candle_time: Number(sig.time) || 0,
+      volume_multiple: null,
+      historical_reversal_pct: null,
+      historical_samples: null,
+      edge_note: "Measured on 6 months of BTC/gold data, sweeps reversed the next candle only ~45–53% of the time: context, not a signal on their own.",
+    },
+    aiSignal: sig.direction === "BUY" || sig.direction === "SELL" ? sig.direction : "NO TRADE",
+    direction: sig.direction === "SELL" ? "SELL" : "BUY",
+    entryPrice: sig.entryPrice,
+    stopLoss: sig.stopLoss,
+    takeProfit: sig.takeProfit,
+  };
+}
 import { ForexSessionBox } from "./market/ForexSessionBox";
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -199,21 +224,7 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
         if (currentSignal && (currentSignal.sweptLo || currentSignal.sweptHi)) {
           const sweepKey = `${symUpper}-${currentSignal.time}-${currentSignal.sweptLo ? "LO" : "HI"}`;
           
-          const sweepData: BankLiquiditySweepData = {
-            symbol: symUpper,
-            direction: currentSignal.direction as "BUY" | "SELL",
-            entryPrice: currentSignal.entryPrice,
-            stopLoss: currentSignal.stopLoss,
-            takeProfit: currentSignal.takeProfit,
-            supLevel: currentSignal.supLevel,
-            resLevel: currentSignal.resLevel,
-            sweptLo: currentSignal.sweptLo,
-            sweptHi: currentSignal.sweptHi,
-            time: currentSignal.time,
-            bankZoneTop: currentSignal.bankZoneTop,
-            bankZoneBottom: currentSignal.bankZoneBottom,
-            sweepTypeDetail: currentSignal.sweepTypeDetail,
-          };
+          const sweepData: BankLiquiditySweepData = toSweepData(symUpper, currentSignal);
           setActiveSweepData(sweepData);
 
           if (lastSweepKeyRef.current !== sweepKey) {
@@ -224,8 +235,8 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
             const { ptsStr, pipsStr } = formatPointsAndPips(symUpper, slDiff);
 
             toast({
-              title: `⚡ BANK LIQUIDITY SWEEP DETECTED! (${ptsStr} / ${pipsStr})`,
-              description: `Institutional stop-hunt collected retail stop-losses before directional reversal. Click details to view full breakdown.`,
+              title: `Liquidity sweep detected (SL ${ptsStr} / ${pipsStr})`,
+              description: `Price ran recent stops and closed back inside. Historically ~50% follow-through — check the strategy signal before trading.`,
               className: "border-2 border-amber-500/80 bg-zinc-950/95 text-amber-300 shadow-2xl shadow-amber-500/20 backdrop-blur-md rounded-xl p-4",
               duration: 8000,
             });
@@ -580,18 +591,7 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
                   <div
                     onClick={() => {
                       if (signal) {
-                        setActiveSweepData({
-                          symbol: symbol.toUpperCase(),
-                          direction: signal.direction as "BUY" | "SELL",
-                          entryPrice: signal.entryPrice,
-                          stopLoss: signal.stopLoss,
-                          takeProfit: signal.takeProfit,
-                          supLevel: signal.supLevel,
-                          resLevel: signal.resLevel,
-                          sweptLo: signal.sweptLo,
-                          sweptHi: signal.sweptHi,
-                          time: signal.time,
-                        });
+                        setActiveSweepData(toSweepData(symbol.toUpperCase(), signal));
                         setSweepPopUpOpen(true);
                       }
                     }}
@@ -599,7 +599,7 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
                   >
                     <div className="flex items-center gap-2">
                       <span className="animate-pulse flex h-2 w-2 rounded-full bg-amber-400" />
-                      <span className="font-bold group-hover:underline">⚡ Bank Stop-Loss Collection Active</span>
+                      <span className="font-bold group-hover:underline">Liquidity sweep detected</span>
                     </div>
                     <div className="text-[11px] font-mono bg-amber-500/20 group-hover:bg-amber-500/30 px-2.5 py-0.5 rounded text-amber-300 flex items-center gap-1">
                       {sweepType} · {slPointsStr} ({slPipsStr}) <span className="text-[10px] text-amber-400 font-bold">→ View Pop-Up</span>

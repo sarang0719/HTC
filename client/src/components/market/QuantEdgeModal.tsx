@@ -476,6 +476,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                                 (prediction as any)?.mtf_details?.[tf];
               const predictedColor = mtfDetail?.predicted_color || (sig === "BUY" ? "GREEN" : "RED");
               const tfConf = mtfDetail?.confidence;
+              const isVerified = (mtfDetail as any)?.validated === true;
               const isActiveTF =
                 timeframe.toLowerCase() === tf.toLowerCase() ||
                 (tf === "15m" && timeframe.toLowerCase() === "30m") ||
@@ -490,6 +491,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                     isActiveTF
                       ? "ring-2 ring-sky-400 font-bold scale-[1.03] shadow-md shadow-sky-500/20"
                       : "opacity-85 hover:opacity-100 hover:scale-[1.01]",
+                    !isVerified && "opacity-60",
                     predictedColor === "GREEN"
                       ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                       : "bg-rose-500/15 border-rose-500/40 text-rose-300"
@@ -507,7 +509,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                         : "bg-rose-500/25 text-rose-300 border-rose-500/40"
                     )}
                   >
-                    {predictedColor} CANDLE {tfConf ? `${Math.round(tfConf)}%` : ""}
+                    {isVerified ? `${predictedColor} ${tfConf ? `${Math.round(tfConf)}%` : ""}` : "UNVERIFIED"}
                   </span>
                 </div>
               );
@@ -537,50 +539,41 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
           </div>
         </div>
 
-        {/* Banker vs Retailer Order Flow Panel */}
+        {/* Measured Order Flow Panel (real taker volume + live order book; no invented percentages) */}
         {(() => {
-          const { bankerDir, bankPct, retailPct, bankStatus, detail, actionCardClass } = bankerPanel;
+          const { aggBuyPct, aggSellPct, bookBidPct, bookAskPct, flowDir, flowWindow } = bankerPanel || {};
+          const Bar = ({ left, label }: { left: number | null; label: string }) => (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[8.5px] font-bold uppercase">
+                <span className="text-emerald-400">{label} buy {left === null ? "—" : `${left}%`}</span>
+                <span className="text-rose-400">sell {left === null ? "—" : `${(100 - left).toFixed(1)}%`}</span>
+              </div>
+              <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden flex border border-white/10">
+                <div className="h-full bg-emerald-500/80 transition-all duration-500" style={{ width: `${left ?? 50}%` }} />
+                <div className="h-full bg-rose-500/70 transition-all duration-500" style={{ width: `${left === null ? 50 : 100 - left}%` }} />
+              </div>
+            </div>
+          );
           return (
-            <div className="bg-slate-900/90 border border-amber-500/40 p-3 rounded-xl space-y-2.5 shadow-md font-mono">
+            <div className="bg-slate-900/90 border border-white/10 p-3 rounded-xl space-y-2 shadow-md font-mono" data-testid="order-flow-panel">
               <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
                 <div className="flex items-center gap-1.5">
-                  <Landmark className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="text-[9px] font-black text-amber-300 uppercase tracking-wider">
-                    BANKER VS RETAILER PANEL
-                  </span>
+                  <Landmark className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="text-[9px] font-black text-sky-300 uppercase tracking-wider">Order flow (measured)</span>
                 </div>
-                <span className="text-[8px] font-bold bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/30">
-                  LIVE ORDER FLOW
+                <span className="text-[8px] font-bold bg-white/5 text-muted-foreground px-1.5 py-0.5 rounded border border-white/10">
+                  Binance taker volume · L2 book
                 </span>
               </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[8.5px] font-black uppercase">
-                  <span className={bankerDir === "SELL" ? "text-rose-400" : "text-emerald-400"}>
-                    🏦 BANKERS / INSTITUTIONS: {bankPct}%
-                  </span>
-                  <span className="text-sky-400">👤 RETAILERS: {retailPct}%</span>
-                </div>
-                <div className="h-2.5 w-full bg-slate-800 rounded-full overflow-hidden flex p-0.5 border border-white/10 shadow-inner">
-                  <div
-                    className={cn(
-                      "h-full rounded-l-full transition-all duration-500",
-                      bankerDir === "SELL"
-                        ? "bg-gradient-to-r from-rose-500 to-amber-500"
-                        : "bg-gradient-to-r from-emerald-500 to-amber-400"
-                    )}
-                    style={{ width: `${bankPct}%` }}
-                  />
-                  <div
-                    className="h-full bg-sky-500/70 rounded-r-full transition-all duration-500"
-                    style={{ width: `${retailPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className={cn("p-2 rounded-lg space-y-0.5 shadow-sm", actionCardClass)}>
-                <div className="text-[8.5px] font-black uppercase">{bankStatus}</div>
-                <div className="text-[8px] opacity-90 font-medium">{detail}</div>
+              <Bar left={typeof aggBuyPct === "number" ? aggBuyPct : null} label={`Aggressive (last ${flowWindow || 20} candles)`} />
+              <Bar left={typeof bookBidPct === "number" ? bookBidPct : null} label="Order book (top levels)" />
+              <div className="text-[8px] text-muted-foreground">
+                {aggBuyPct === null && bookBidPct === null
+                  ? "Order-flow data unavailable for this market."
+                  : flowDir === "NEUTRAL"
+                    ? "Buyers and sellers roughly balanced."
+                    : `Aggressive ${flowDir === "BUY" ? "buyers" : "sellers"} dominating recent candles${typeof aggSellPct === "number" ? "" : ""}.`}
+                {typeof bookAskPct === "number" ? "" : ""} Context only — the AI call above already uses this flow.
               </div>
             </div>
           );
@@ -679,91 +672,44 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
           const { symUpper, epVal, tpVal, slVal, slPtsStr, slPipsStr, tpPtsStr, tpPipsStr } = tpSlLevels;
           return (
             <div className="space-y-2">
-              <div
-                onClick={() => {
-                  const tradeDir = isBuy ? "BUY" : "SELL";
-                  const tfSigValues = displayedTfSigs
-                    ? Object.values(displayedTfSigs)
-                    : (persistentMtfDetails ? Object.values(persistentMtfDetails).map((d) => d.signal) : []);
-                  const totalTfs = tfSigValues.length || 4;
-                  const alignedCount = tfSigValues.length > 0
-                    ? tfSigValues.filter((sig) => sig === tradeDir).length
-                    : (parseInt(String(prediction?.mtfAlignment || "3").charAt(0), 10) || 3);
-                  const mtfAlignmentStr = `${alignedCount}/${totalTfs}`;
-                  const rawWinRate = Number(prediction?.probability ?? conf ?? 58);
-                  const estWinRate = Number(Math.min(95, Math.max(45, isFinite(rawWinRate) ? rawWinRate : 58)).toFixed(1));
-                  const bankPct = bankerPanel?.bankPct || Math.min(95, Math.max(55, 68 + alignedCount * 5));
-
-                  const rawObBottom = prediction?.orderBlock?.bottom;
-                  const rawObTop = prediction?.orderBlock?.top;
-                  const safeSupLevel = (typeof rawObBottom === "number" && isFinite(rawObBottom) && rawObBottom > 0 && rawObBottom < epVal)
-                    ? rawObBottom
-                    : (isBuy ? slVal : tpVal);
-                  const safeResLevel = (typeof rawObTop === "number" && isFinite(rawObTop) && rawObTop > 0 && rawObTop > epVal)
-                    ? rawObTop
-                    : (isBuy ? tpVal : slVal);
-
-                  const defenseAnchor = isBuy ? safeSupLevel : safeResLevel;
-                  const defenseHalfSpread = epVal > 0 ? Math.abs(epVal - slVal) * 0.35 : 0;
-                  const zoneLo = Math.min(defenseAnchor, isBuy ? Math.min(epVal, defenseAnchor + defenseHalfSpread) : Math.max(epVal, defenseAnchor - defenseHalfSpread));
-                  const zoneHi = Math.max(defenseAnchor, isBuy ? Math.min(epVal, defenseAnchor + defenseHalfSpread) : Math.max(epVal, defenseAnchor - defenseHalfSpread));
-                  const rrRatio = Math.abs(epVal - slVal) > 0
-                    ? Number((Math.abs(tpVal - epVal) / Math.abs(epVal - slVal)).toFixed(2))
-                    : 2.0;
-
-                  setBankSweepDetails({
-                    symbol: symUpper,
-                    direction: tradeDir,
-                    entryPrice: epVal,
-                    stopLoss: slVal,
-                    takeProfit: tpVal,
-                    supLevel: safeSupLevel,
-                    resLevel: safeResLevel,
-                    sweptLo: isBuy,
-                    sweptHi: !isBuy,
-                    time: Math.floor(Date.now() / 1000),
-                    bankZoneTop: Number(zoneHi.toFixed(4)),
-                    bankZoneBottom: Number(zoneLo.toFixed(4)),
-                    sweepTypeDetail: isBuy ? "Sell-Side Liquidity (SSL) Hunt & Accumulation Reversal" : "Buy-Side Liquidity (BSL) Hunt & Distribution Reversal",
-                    winRate: estWinRate,
-                    mtfAlignment: mtfAlignmentStr,
-                    bankVolumePct: bankPct,
-                    confluenceScore: prediction?.confluenceScore ?? score ?? 15,
-                    riskRewardRatio: rrRatio,
-                    marketRegime: prediction?.marketRegime ?? "TREND"
-                  });
-                  setBankPopUpOpen(true);
-                }}
-                className="bg-gradient-to-r from-amber-500/25 via-zinc-950 to-amber-500/15 border-2 border-amber-500/50 hover:border-amber-400 cursor-pointer transition-all rounded-xl p-3 flex flex-col sm:flex-row items-center justify-between gap-2 text-amber-300 shadow-xl shadow-amber-500/10 group"
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="relative flex h-3 w-3">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-80" />
-                    <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500" />
-                  </span>
-                  <div>
-                    <div className="font-black text-xs tracking-tight flex items-center gap-1.5 text-amber-300 group-hover:text-amber-200">
-                      ⚡ LIVE ALERT: BANK ENTERING TO COLLECT STOP-LOSS
+              {/* Liquidity sweep alert: shown ONLY when a real sweep happened in the last 2 closed candles */}
+              {bankerPanel?.sweep && (() => {
+                const sw = bankerPanel.sweep;
+                const isSellSide = sw.type === "SELL_SIDE";
+                return (
+                  <div
+                    onClick={() => {
+                      setBankSweepDetails({
+                        symbol: symUpper,
+                        sweep: sw,
+                        aiSignal: prediction?.canonicalSignal || prediction?.action || "NO TRADE",
+                        direction: isBuy ? "BUY" : "SELL",
+                        entryPrice: epVal,
+                        stopLoss: slVal,
+                        takeProfit: tpVal,
+                        tp1: prediction?.tp1Price,
+                        confidence: prediction?.probability,
+                      });
+                      setBankPopUpOpen(true);
+                    }}
+                    className="bg-amber-500/10 border border-amber-500/40 hover:border-amber-400 cursor-pointer transition-all rounded-xl p-2.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-amber-300 group"
+                    data-testid="liquidity-sweep-alert"
+                  >
+                    <div>
+                      <div className="font-black text-[11px] tracking-tight text-amber-300">
+                        Liquidity sweep: {isSellSide ? "sell-side stops run below" : "buy-side stops run above"} {sw.level}
+                      </div>
+                      <div className="text-[9.5px] text-amber-400/90">
+                        Closed back {isSellSide ? "above" : "below"} on {sw.volume_multiple}× volume
+                        {typeof sw.historical_reversal_pct === "number" ? ` · historically reversed next candle ${sw.historical_reversal_pct}% (n=${sw.historical_samples})` : ""}
+                      </div>
                     </div>
-                    <div className="text-[10px] text-amber-400/90 font-medium">
-                      Institutional Entry:{" "}
-                      <span className="font-mono font-bold text-amber-200">${epVal.toLocaleString()}</span> · Bias:{" "}
-                      <span className={cn("font-bold", isBuy ? "text-emerald-300" : "text-rose-400")}>
-                        {isBuy ? "BUY (UP)" : "SELL (DOWN)"}
-                      </span>
-                    </div>
+                    <span className="text-[9px] bg-amber-500/20 text-amber-200 font-bold px-2 py-1 rounded-lg group-hover:bg-amber-500/40 transition-all whitespace-nowrap">
+                      Details →
+                    </span>
                   </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="text-[10px] font-mono font-black bg-amber-500/20 text-amber-200 px-2.5 py-1 rounded-lg border border-amber-500/40">
-                    Collected: -{slPtsStr} ({slPipsStr})
-                  </div>
-                  <span className="text-[9px] bg-amber-500/30 text-amber-300 font-bold px-2 py-1 rounded-lg group-hover:bg-amber-500/50 transition-all">
-                    Breakdown →
-                  </span>
-                </div>
-              </div>
+                );
+              })()}
 
               <div className="grid grid-cols-3 gap-1.5">
                 <div className="bg-sky-500/10 border border-sky-500/20 p-2 rounded-xl text-center">
@@ -810,7 +756,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               {(() => {
                 const lv = prediction?.levels;
                 const pc = prediction?.predictedCandle;
-                if (!lv && !pc) return null;
+                if (!lv && !pc && !prediction?.levelStatus) return null;
                 const fmt = (v: number) => (v >= 10 ? v.toFixed(2) : v.toFixed(5));
                 return (
                   <div className="rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-[9px] text-muted-foreground space-y-0.5" data-testid="level-probabilities">
@@ -822,11 +768,31 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                         <span>in-candle · n={lv.sample_signals}</span>
                       </div>
                     )}
+                    {lv?.note && <div className="text-amber-300/80">Levels sized from typical candle range; {lv.note}.</div>}
                     {pc && (
                       <div className="font-mono">
                         Expected candle: O {fmt(pc.open)} · H {fmt(pc.high)} · L {fmt(pc.low)} · C {fmt(pc.close)}
                       </div>
                     )}
+                    {prediction?.levelStatus && (() => {
+                      const st = prediction.levelStatus;
+                      const label: Record<string, string> = {
+                        OPEN: "Open — no level touched yet",
+                        TP1_HIT: "TP1 reached ✓",
+                        TP2_HIT: "TP2 reached ✓",
+                        SL_HIT: "Stop-loss hit ✕",
+                        BOTH_TOUCHED: "TP and SL both touched this candle",
+                      };
+                      const color = st.state === "SL_HIT" ? "text-rose-300" : st.state === "OPEN" ? "text-sky-300" : st.state === "BOTH_TOUCHED" ? "text-amber-300" : "text-emerald-300";
+                      return (
+                        <div className="font-mono">
+                          Now: <b className={color}>{label[st.state] || st.state}</b> · last {fmt(st.last_price)} · H {fmt(st.candle_high)} L {fmt(st.candle_low)}
+                          {st.state === "OPEN" && !st.entry_still_valid && (
+                            <span className="text-amber-300"> · price moved {st.move_from_entry_atr} ATR from EP — don't chase</span>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div>Call locked for this candle{typeof prediction?.secondsRemaining === "number" ? ` · ${prediction.secondsRemaining}s left at last update` : ""}. Unfilled trades exit at candle close.</div>
                   </div>
                 );
