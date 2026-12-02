@@ -1,21 +1,20 @@
-import { useState, useMemo, useEffect, useRef, lazy, Suspense, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { useRoute, Link } from "wouter";
 import AppShell from "@/components/AppShell";
 import Seo from "@/components/Seo";
 import { useInstrumentDetail } from "@/hooks/use-instruments";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   ChevronDown, BarChart2, TrendingUp, Activity,
-  Plus, History, Settings, AlignLeft, BarChart,
+  History, AlignLeft, BarChart,
   MousePointer2, Crosshair, Minus, Pencil, Type, Square,
-  Bell, Clock, PlusCircle, MinusCircle, CheckCircle,
-  XCircle, BrainCircuit, Zap, TrendingDown, ChevronRight,
-  Lock, RefreshCw, Maximize, Sparkles, Landmark, Volume2, VolumeX,
-  X, ArrowLeftRight
+  Bell, Clock, CheckCircle,
+  BrainCircuit, Zap, TrendingDown,
+  Lock, RefreshCw, X, ArrowLeftRight
 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent,
@@ -23,17 +22,18 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { cn, formatPointsAndPips } from "@/lib/utils";
-import { playTradeEntrySound, unlockTradeAudio } from "@/lib/trade-sound";
-import OrderTicketDialog from "@/components/OrderTicketDialog";
-import { useInstruments } from "@/hooks/use-instruments";
+import {
+  playTradeEntrySound,
+  unlockTradeAudio,
+  createTpAlertTrackerState,
+  evaluateTpHitAlert,
+} from "@/lib/trade-sound";
 import { useTimeTrades } from "@/hooks/use-time-trades";
-import { calculatePnL } from "@/lib/pnl";
 import { predictNextCandle, CandlePrediction, scanMultiTimeframeConfluence } from "@/lib/candle-predictor";
 import { useAiCredits } from "@/hooks/useAiCredits";
 import { AiPaymentModal } from "@/components/AiPaymentModal";
 import { useAuth } from "@/hooks/use-auth";
 import { useMarketNews } from "@/hooks/use-market";
-import StrategyPanel from "@/components/StrategyPanel";
 import { isGlobalMarketOpen } from "@shared/market-hours";
 import LiveTradingChart from "@/components/LiveTradingChart";
 import type { PriceLevel } from "@/components/LiveTradingChart";
@@ -42,8 +42,6 @@ import { BankLiquidityPopUp, type BankLiquiditySweepData } from "@/components/Ba
 import {
   CommissionModal,
   CandleTimer,
-  ActiveTradeTimer,
-  ActiveTradeHistory,
   ActiveTradesList,
   TradeHistoryList,
   TradingOrderPanel,
@@ -63,27 +61,6 @@ function fmtUsd(n?: number) {
 function fmtPct(n?: number) {
   if (typeof n !== "number" || Number.isNaN(n)) return "—";
   return `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
-}
-
-// ── Timeframe Map ──────────────────────────────────────────────────────────
-
-const TF_MAP: Record<string, string> = {
-  "1m": "1m", "2m": "2m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m",
-  "1H": "1h", "4H": "4h", "1D": "1d", "1W": "1w", "1M": "1M"
-};
-
-export interface SignalHistoryItem {
-  id: string;
-  time: number;
-  symbol: string;
-  type: "AI_PREDICTION" | "USER_UP" | "USER_DOWN";
-  direction: "BUY" | "SELL";
-  entryPrice?: number;
-  probability?: number;
-  strength?: string;
-  targetCandleTime?: number;
-  status: "OPEN" | "WIN" | "LOSS";
-  message?: string;
 }
 
 // ── Component ──────────────────────────────────────────────────────────────
@@ -111,7 +88,6 @@ export default function MarketDetail() {
     });
   }, [newsQuery.data]);
 
-  const [ticketOpen, setTicketOpen] = useState(false);
   const [timeframe, setTimeframe] = useState("1m");
   const [activeRange, setActiveRange] = useState("1D");
   const [chartType, setChartType] = useState<
@@ -232,28 +208,12 @@ export default function MarketDetail() {
 
   // AI Credits system
   const { credits, fetchCredits, usePrediction } = useAiCredits();
-  const isAdminUser = credits?.isAdmin ?? false;
   const isUnlimited = credits?.unlimited ?? false;
   const freeRemaining = credits ? Math.max(0, credits.freePredictionsLimit - credits.freePredictionsUsed) : 6;
   const totalRemaining = credits ? freeRemaining + credits.paidCredits : 6;
   const canUseAi = isUnlimited || (credits ? credits.canUse : true); // admins always true
 
   const queryClient = useQueryClient();
-  const mutation = useMutation({
-    mutationFn: async (vars: { enabled: boolean, amount?: string }) => {
-       const res = await fetch("/api/settings/ai-trade", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(vars)
-       });
-       if (!res.ok) throw new Error("Sync failed");
-       return res.json();
-    },
-    onSuccess: (data) => {
-       queryClient.invalidateQueries({ queryKey: ["/api/user"] });
-       toast({ title: "AI Synchronized", description: data.autoTradeEnabled ? "Engine Active (Background Scanning)" : "Engine Paused (Standby)" });
-    }
-  });
 
   const [prediction, _setPrediction] = useState<CandlePrediction | null>(null);
   const predictionRef = useRef<CandlePrediction | null>(null);
@@ -269,13 +229,9 @@ export default function MarketDetail() {
       return next;
     });
   }, []);
-  const [signalHistory, setSignalHistory] = useState<SignalHistoryItem[]>([]);
-  const lastCandleTimeRef = useRef<number>(0);
-  const lastAiTimeRef = useRef<number>(0);
   const lastClosedTimeRef = useRef<number>(0);
   const lastTfAndSymRef = useRef<string>("");
   const lastTradedBarTimeRef = useRef<number>(0);
-  const lastPyFetchTimeRef = useRef<number>(0);
   const serverTimeOffsetRef = useRef<number>(0);
   const runPredictorRef = useRef<((candles: any[], force?: boolean) => Promise<void>) | null>(null);
   const isPredictingRef = useRef(false);
@@ -523,7 +479,6 @@ export default function MarketDetail() {
     // Current timeframe direction: derived strictly from the active timeframe's dedicated AI model
     const currentTfDir: "BUY" | "SELL" = displayedTfSigs[tfKey] || (prediction?.direction as "BUY" | "SELL") || "SELL";
 
-    const mtfMasterDir: "BUY" | "SELL" = currentTfDir;
     const mtfDir = mtfConfluence.direction || currentTfDir;
 
     const isTargetTfOpposed = false;
@@ -757,73 +712,50 @@ export default function MarketDetail() {
     aiConfluenceState.isBuy
   ]);
 
-  // --- Real-Time XAUUSD & BTCUSD Entry Profit-Move Alert (Cat = BUY, Coin = SELL) ---
-  const lastMoneySoundTimeRef = useRef<number>(0);
-  const lastNotifiedSetupKeyRef = useRef<string>("");
+  // --- Real-Time XAUUSD & BTCUSD TP-Hit Indication (Soft Cat = BUY, Soft Coin = SELL) ---
+  // Triggers strictly when real market price reaches the calculated TP target (without SL breach first).
+  const tpAlertTrackerRef = useRef(createTpAlertTrackerState());
 
   useEffect(() => {
+    const dir =
+      prediction?.direction === "SELL"
+        ? "SELL"
+        : prediction?.direction === "BUY"
+          ? "BUY"
+          : null;
+    const result = evaluateTpHitAlert({
+      symbol: instrument?.symbol || "",
+      timeframe,
+      direction: dir,
+      livePrice: displayPrice,
+      epVal: tpSlLevels.epVal,
+      tpVal: tpSlLevels.tpVal,
+      slVal: tpSlLevels.slVal,
+      candleAnchor: prediction?.forCandleAt,
+      enabled: isEntryVoiceEnabled,
+      state: tpAlertTrackerRef.current,
+    });
+    if (!result) return;
+
     const symUpper = (instrument?.symbol || "").toUpperCase();
-    const isTargetAsset = symUpper === "XAUUSD" || symUpper === "BTCUSD";
-    if (!isTargetAsset || !mtfConfluence || !prediction || !isEntryVoiceEnabled || displayPrice <= 0) return;
-
-    const dir = prediction.direction === "SELL" ? "SELL" : (prediction.direction === "BUY" ? "BUY" : null);
-    if (!dir) return;
-
-    const isBuyDir = dir === "BUY";
-    const confNum = Number(prediction.probability ?? 50);
-    const isHighConviction =
-      mtfConfluence.alignedCount >= 3 &&
-      mtfConfluence.direction === dir &&
-      prediction.action !== "MONITORING" &&
-      !prediction.isHighVolatility &&
-      confNum >= 62;
-
-    if (!isHighConviction) return;
-
-    const { epVal, tpVal, slVal } = tpSlLevels;
-    if (!(epVal > 0 && tpVal > 0 && slVal > 0)) return;
-
-    const validGeometry = isBuyDir ? (tpVal > epVal && epVal > slVal) : (tpVal < epVal && epVal < slVal);
-    if (!validGeometry) return;
-
-    const slDist = Math.abs(epVal - slVal);
-    const tpDist = Math.abs(tpVal - epVal);
-    const minConfirmMove = Math.max(slDist * 0.08, symUpper === "XAUUSD" ? 0.12 : 5.0);
-    const isAliveAboveSL = isBuyDir ? displayPrice > slVal : displayPrice < slVal;
-    const isMovingToProfit = isBuyDir
-      ? (displayPrice >= epVal + minConfirmMove && displayPrice <= epVal + tpDist * 0.78)
-      : (displayPrice <= epVal - minConfirmMove && displayPrice >= epVal - tpDist * 0.78);
-
-    if (!isAliveAboveSL || !isMovingToProfit) return;
-
-    const setupKey = `${symUpper}_${timeframe}_${dir}_${prediction.forCandleAt || epVal.toFixed(2)}`;
-    const nowMs = Date.now();
-    if (lastNotifiedSetupKeyRef.current === setupKey || nowMs - lastMoneySoundTimeRef.current < 25000) return;
-
-    lastNotifiedSetupKeyRef.current = setupKey;
-    lastMoneySoundTimeRef.current = nowMs;
-
-    const profitDelta = Math.abs(displayPrice - epVal);
+    const confNum = Number(prediction?.probability ?? 50);
+    const isBuyDir = result.dir === "BUY";
     toast({
       title: isBuyDir
-        ? `🐱 BUY PROFIT ENTRY ACTIVE — ${symUpper} (${confNum.toFixed(1)}%)`
-        : `🪙 SELL PROFIT ENTRY ACTIVE — ${symUpper} (${confNum.toFixed(1)}%)`,
-      description: `Moving toward TP (+${profitDelta.toFixed(2)}) | EP $${epVal.toFixed(2)} → Live $${displayPrice.toFixed(2)} | TP $${tpVal.toFixed(2)} | SL $${slVal.toFixed(2)}`,
-      variant: "default"
+        ? `🐱 BUY TP HIT — ${symUpper} (${confNum.toFixed(1)}%)`
+        : `🪙 SELL TP HIT — ${symUpper} (${confNum.toFixed(1)}%)`,
+      description: `Accurate TP Target Reached (+$${result.profitDelta.toFixed(2)}) | EP $${tpSlLevels.epVal.toFixed(2)} → TP $${tpSlLevels.tpVal.toFixed(2)} (Live $${displayPrice.toFixed(2)}) | SL $${tpSlLevels.slVal.toFixed(2)}`,
+      variant: "default",
     });
 
-    playTradeEntrySound(dir);
+    playTradeEntrySound(result.dir);
   }, [
     displayPrice,
     instrument?.symbol,
     timeframe,
     isEntryVoiceEnabled,
-    mtfConfluence?.alignedCount,
-    mtfConfluence?.direction,
     prediction?.direction,
-    prediction?.action,
     prediction?.probability,
-    prediction?.isHighVolatility,
     prediction?.forCandleAt,
     tpSlLevels.epVal,
     tpSlLevels.tpVal,
@@ -831,7 +763,6 @@ export default function MarketDetail() {
   ]);
 
   const handleTrainAI = () => {
-    const history = candlesRef.current || [];
     setIsTraining(true);
     setTrainingProgress(0);
 
@@ -1224,41 +1155,6 @@ export default function MarketDetail() {
 
         // Fetch Python AI authoritative prediction (single finalization per candle close)
         await fetchPythonPrediction(closedCandles);
-
-        const nowSec = Math.floor((Date.now() + serverTimeOffsetRef.current) / 1000);
-        const entryP = lastClosed.close;
-
-        setSignalHistory(prev => {
-          const updated = prev.map(item => {
-            if (item.status === "OPEN" && item.targetCandleTime && item.targetCandleTime <= nowSec) {
-              const outcomeDir = lastClosed.close >= (item.entryPrice || 0) ? "BUY" : "SELL";
-              const isWin = item.direction === outcomeDir;
-              return { ...item, status: isWin ? "WIN" : "LOSS" as any };
-            }
-            return item;
-          });
-
-          const currentPred = predictionRef.current;
-          const targetTime = currentPred ? (currentPred.forCandleAt + candleSecs) : (lastClosed.time + candleSecs);
-          const hasThisPred = updated.some(item => item.targetCandleTime === targetTime);
-          if (!hasThisPred && currentPred && currentPred.probability > 50) {
-            const newItem: SignalHistoryItem = {
-              id: `ai-${Date.now()}`,
-              time: Date.now(),
-              symbol: symbol || "BTCUSD",
-              type: "AI_PREDICTION",
-              direction: currentPred.direction,
-              entryPrice: entryP,
-              probability: currentPred.probability,
-              strength: currentPred.strength,
-              targetCandleTime: targetTime,
-              status: "OPEN",
-              message: currentPred.message
-            };
-            return [newItem, ...updated.slice(0, 29)];
-          }
-          return updated;
-        });
       } catch (e: any) {
         console.error("AI Engine Prediction Error:", e);
       } finally {
@@ -1433,24 +1329,6 @@ export default function MarketDetail() {
           title: autoTradeActive ? "🎯 Sniper AI Order Placed" : "Trade Placed",
           description: `Opened a ${dur}s ${side} order on ${instrument?.symbol || 'BTCUSD'} (synchronized to candle close).`
         });
-
-        // Record UP/DOWN signal in Signal History
-        setSignalHistory(prev => [
-          {
-            id: `usr-${Date.now()}`,
-            time: Date.now(),
-            symbol: instrument?.symbol || 'BTCUSD',
-            type: side === "BUY" ? "USER_UP" : "USER_DOWN",
-            direction: side,
-            entryPrice: displayPrice || 0,
-            probability: prediction?.probability || 50,
-            strength: "STRONG",
-            targetCandleTime: Math.floor(Date.now() / 1000) + dur,
-            status: "OPEN",
-            message: `⚡ AI SNIPER: ${side === "BUY" ? "UP (CALL)" : "DOWN (PUT)"} @ $${displayPrice} for ${dur}s`
-          },
-          ...prev.slice(0, 29)
-        ]);
       },
       onError: (err: any) => {
         toast({ variant: "destructive", title: "Trade Rejected", description: err.message });

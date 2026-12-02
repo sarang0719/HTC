@@ -1,10 +1,10 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { runEngine, backtest, type Candle, type StrategySignal, type BacktestResult, type EngineConfig } from "@/lib/strategy-engine";
 import { cn, formatPointsAndPips } from "@/lib/utils";
 import {
   TrendingUp, TrendingDown, Minus, RefreshCw, Target, ShieldCheck,
   Zap, BarChart2, Activity, AlertTriangle, Clock, ChevronDown, ChevronUp,
-  Info, CheckCircle2, XCircle, Gauge, Layers, List, Bot
+  Info, CheckCircle2, XCircle, Layers, List, Bot
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useInstruments } from "@/hooks/use-instruments";
@@ -28,10 +28,9 @@ interface Props {
 
 function ConfidenceMeter({ value }: { value: number }) {
   const color = value >= 75 ? "#22c55e" : value >= 55 ? "#f59e0b" : "#ef4444";
-  const r = 52, cx = 60, cy = 60;
+  const r = 52;
   const circum = 2 * Math.PI * r;
   const half   = circum / 2;
-  const offset = half - (value / 100) * half;
   return (
     <div className="flex flex-col items-center">
       <svg width={120} height={72} viewBox="0 0 120 72">

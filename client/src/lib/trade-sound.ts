@@ -1,12 +1,14 @@
-// Shared Web Audio API synthesizer for XAUUSD & BTCUSD trade entry indications:
-// BUY -> Realistic Cat "Meow" formant glide
-// SELL -> Crisp Metallic Double Coin "Ding-Ping"
+// Soft & sweet Web Audio API sound effects for XAUUSD & BTCUSD TP-hit confirmations:
+// BUY  -> Warm, gentle Cat "Meee-oww" (rounded sine + triangle dual-formant glide)
+// SELL -> Soft, sweet crystalline Double Coin chime (pure sine B5 -> E6 + delicate sparkle)
 
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
-  const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const AudioCtor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtor) return null;
   if (!sharedAudioCtx) {
     sharedAudioCtx = new AudioCtor();
@@ -22,7 +24,7 @@ export function unlockTradeAudio(): void {
 }
 
 /**
- * Plays Cat sound ("Meow") for BUY or Metallic Coin sound for SELL.
+ * Plays a soft & sweet Cat "Meow" (BUY) or soft crystalline Coin chime (SELL).
  */
 export function playTradeEntrySound(type: "BUY" | "SELL"): boolean {
   try {
@@ -31,99 +33,235 @@ export function playTradeEntrySound(type: "BUY" | "SELL"): boolean {
     const now = ctx.currentTime;
 
     if (type === "BUY") {
-      // Realistic Cat "Meow": dual sawtooth/triangle harmonics shaped through moving vowel formant filter
-      const carrier = ctx.createOscillator();
-      const overtone = ctx.createOscillator();
+      // Soft & Sweet Real Kitten "Meee-oww"
+      // Warm fundamental + octave harmonic shaped through dual vocal formant + lowpass velvet smoothing
+      const fundamental = ctx.createOscillator();
+      const warmHarmonic = ctx.createOscillator();
+      const gentleSub = ctx.createOscillator();
       const vibrato = ctx.createOscillator();
       const vibGain = ctx.createGain();
-      const formant = ctx.createBiquadFilter();
-      const env = ctx.createGain();
 
-      carrier.type = "sawtooth";
-      overtone.type = "triangle";
+      const formantVowel = ctx.createBiquadFilter();
+      const velvetLowpass = ctx.createBiquadFilter();
+      const fundGain = ctx.createGain();
+      const harmGain = ctx.createGain();
+      const subGain = ctx.createGain();
+      const masterEnv = ctx.createGain();
 
-      // Pitch contour: smooth upward inflection ("me-") then falling ("-ow")
-      carrier.frequency.setValueAtTime(490, now);
-      carrier.frequency.exponentialRampToValueAtTime(840, now + 0.16);
-      carrier.frequency.exponentialRampToValueAtTime(420, now + 0.62);
+      fundamental.type = "triangle";
+      warmHarmonic.type = "sine";
+      gentleSub.type = "sine";
 
-      overtone.frequency.setValueAtTime(980, now);
-      overtone.frequency.exponentialRampToValueAtTime(1680, now + 0.16);
-      overtone.frequency.exponentialRampToValueAtTime(840, now + 0.62);
+      // Natural kitten vocal pitch arc: soft start -> gentle upward inflection ("Mee-") -> falling purr ("-oww")
+      fundamental.frequency.setValueAtTime(470, now);
+      fundamental.frequency.exponentialRampToValueAtTime(710, now + 0.16);
+      fundamental.frequency.exponentialRampToValueAtTime(435, now + 0.68);
 
-      // Subtle natural vocal cord vibrato
-      vibrato.frequency.setValueAtTime(6.5, now);
-      vibGain.gain.setValueAtTime(10, now);
+      warmHarmonic.frequency.setValueAtTime(940, now);
+      warmHarmonic.frequency.exponentialRampToValueAtTime(1420, now + 0.16);
+      warmHarmonic.frequency.exponentialRampToValueAtTime(870, now + 0.68);
+
+      gentleSub.frequency.setValueAtTime(235, now);
+      gentleSub.frequency.exponentialRampToValueAtTime(355, now + 0.16);
+      gentleSub.frequency.exponentialRampToValueAtTime(218, now + 0.68);
+
+      // Gentle organic vocal cord vibrato
+      vibrato.frequency.setValueAtTime(5.4, now);
+      vibGain.gain.setValueAtTime(5.5, now);
       vibrato.connect(vibGain);
-      vibGain.connect(carrier.frequency);
+      vibGain.connect(fundamental.frequency);
 
-      // Vowel formant sweep ("ee" ~1400Hz -> "aa" ~1900Hz -> "ow" ~780Hz)
-      formant.type = "bandpass";
-      formant.Q.setValueAtTime(3.2, now);
-      formant.frequency.setValueAtTime(1350, now);
-      formant.frequency.exponentialRampToValueAtTime(1950, now + 0.18);
-      formant.frequency.exponentialRampToValueAtTime(760, now + 0.62);
+      // Soft rounded vowel formant ("ee" -> "aa" -> "oo")
+      formantVowel.type = "bandpass";
+      formantVowel.Q.setValueAtTime(1.65, now);
+      formantVowel.frequency.setValueAtTime(1020, now);
+      formantVowel.frequency.exponentialRampToValueAtTime(1460, now + 0.18);
+      formantVowel.frequency.exponentialRampToValueAtTime(740, now + 0.68);
 
-      env.gain.setValueAtTime(0.001, now);
-      env.gain.linearRampToValueAtTime(0.45, now + 0.08);
-      env.gain.setValueAtTime(0.42, now + 0.25);
-      env.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+      // Velvet lowpass strips away any harshness
+      velvetLowpass.type = "lowpass";
+      velvetLowpass.frequency.setValueAtTime(2100, now);
+      velvetLowpass.Q.setValueAtTime(0.7, now);
 
-      carrier.connect(formant);
-      overtone.connect(formant);
-      formant.connect(env);
-      env.connect(ctx.destination);
+      fundGain.gain.setValueAtTime(0.72, now);
+      harmGain.gain.setValueAtTime(0.32, now);
+      subGain.gain.setValueAtTime(0.28, now);
+
+      // Silky attack & sweet fade tail
+      masterEnv.gain.setValueAtTime(0.0001, now);
+      masterEnv.gain.linearRampToValueAtTime(0.24, now + 0.09);
+      masterEnv.gain.setValueAtTime(0.22, now + 0.24);
+      masterEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+
+      fundamental.connect(fundGain);
+      warmHarmonic.connect(harmGain);
+      gentleSub.connect(subGain);
+
+      fundGain.connect(formantVowel);
+      harmGain.connect(formantVowel);
+      subGain.connect(velvetLowpass);
+      formantVowel.connect(velvetLowpass);
+      velvetLowpass.connect(masterEnv);
+      masterEnv.connect(ctx.destination);
 
       vibrato.start(now);
-      carrier.start(now);
-      overtone.start(now);
-      vibrato.stop(now + 0.66);
-      carrier.stop(now + 0.66);
-      overtone.stop(now + 0.66);
+      fundamental.start(now);
+      warmHarmonic.start(now);
+      gentleSub.start(now);
+
+      vibrato.stop(now + 0.74);
+      fundamental.stop(now + 0.74);
+      warmHarmonic.stop(now + 0.74);
+      gentleSub.stop(now + 0.74);
     } else {
-      // Crisp Coin Sound ("Ping-Ring"): classic dual-tone metallic coin strike (B5 -> E6 + octave sparkle)
-      const osc1 = ctx.createOscillator();
+      // Soft & Sweet Crystalline Coin Chime (warm lowpass-filtered pure sine notes: B5 -> E6 + soft shimmer)
+      const warmthFilter = ctx.createBiquadFilter();
+      warmthFilter.type = "lowpass";
+      warmthFilter.frequency.setValueAtTime(3600, now);
+      warmthFilter.Q.setValueAtTime(0.6, now);
+      warmthFilter.connect(ctx.destination);
+
+      // First soft chime: B5 (987.77 Hz)
+      const note1 = ctx.createOscillator();
       const gain1 = ctx.createGain();
-      osc1.type = "sine";
-      osc1.frequency.setValueAtTime(987.77, now); // B5
-      gain1.gain.setValueAtTime(0.001, now);
-      gain1.gain.linearRampToValueAtTime(0.45, now + 0.01);
-      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      osc1.connect(gain1);
-      gain1.connect(ctx.destination);
-      osc1.start(now);
-      osc1.stop(now + 0.14);
+      note1.type = "sine";
+      note1.frequency.setValueAtTime(987.77, now);
+      gain1.gain.setValueAtTime(0.0001, now);
+      gain1.gain.linearRampToValueAtTime(0.18, now + 0.016);
+      gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.20);
+      note1.connect(gain1);
+      gain1.connect(warmthFilter);
+      note1.start(now);
+      note1.stop(now + 0.21);
 
-      const osc2 = ctx.createOscillator();
-      const oscHarm = ctx.createOscillator();
+      // Second main sweet chime: E6 (1318.51 Hz) + delicate E7 (2637.02 Hz) & G#6 (1661.22 Hz) sparkle
+      const t2 = now + 0.085;
+      const note2 = ctx.createOscillator();
+      const shimmerHigh = ctx.createOscillator();
+      const shimmerThird = ctx.createOscillator();
       const gain2 = ctx.createGain();
-      const gainHarm = ctx.createGain();
-      const t2 = now + 0.075;
+      const gainHigh = ctx.createGain();
+      const gainThird = ctx.createGain();
 
-      osc2.type = "sine";
-      osc2.frequency.setValueAtTime(1318.51, t2); // E6
-      gain2.gain.setValueAtTime(0.001, t2);
-      gain2.gain.linearRampToValueAtTime(0.55, t2 + 0.01);
-      gain2.gain.exponentialRampToValueAtTime(0.001, t2 + 0.45);
+      note2.type = "sine";
+      note2.frequency.setValueAtTime(1318.51, t2);
+      gain2.gain.setValueAtTime(0.0001, t2);
+      gain2.gain.linearRampToValueAtTime(0.22, t2 + 0.018);
+      gain2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.56);
 
-      oscHarm.type = "triangle";
-      oscHarm.frequency.setValueAtTime(2637.02, t2); // E7 metallic shimmer
-      gainHarm.gain.setValueAtTime(0.001, t2);
-      gainHarm.gain.linearRampToValueAtTime(0.20, t2 + 0.008);
-      gainHarm.gain.exponentialRampToValueAtTime(0.001, t2 + 0.25);
+      shimmerHigh.type = "sine";
+      shimmerHigh.frequency.setValueAtTime(2637.02, t2);
+      gainHigh.gain.setValueAtTime(0.0001, t2);
+      gainHigh.gain.linearRampToValueAtTime(0.045, t2 + 0.015);
+      gainHigh.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.34);
 
-      osc2.connect(gain2);
-      gain2.connect(ctx.destination);
-      oscHarm.connect(gainHarm);
-      gainHarm.connect(ctx.destination);
+      shimmerThird.type = "sine";
+      shimmerThird.frequency.setValueAtTime(1661.22, t2 + 0.02);
+      gainThird.gain.setValueAtTime(0.0001, t2 + 0.02);
+      gainThird.gain.linearRampToValueAtTime(0.055, t2 + 0.04);
+      gainThird.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.45);
 
-      osc2.start(t2);
-      oscHarm.start(t2);
-      osc2.stop(t2 + 0.46);
-      oscHarm.stop(t2 + 0.26);
+      note2.connect(gain2);
+      shimmerHigh.connect(gainHigh);
+      shimmerThird.connect(gainThird);
+      gain2.connect(warmthFilter);
+      gainHigh.connect(warmthFilter);
+      gainThird.connect(warmthFilter);
+
+      note2.start(t2);
+      shimmerHigh.start(t2);
+      shimmerThird.start(t2 + 0.02);
+
+      note2.stop(t2 + 0.58);
+      shimmerHigh.stop(t2 + 0.36);
+      shimmerThird.stop(t2 + 0.48);
     }
     return true;
   } catch {
     return false;
   }
+}
+
+export interface TpAlertTrackerState {
+  armed: Set<string>;
+  invalidated: Set<string>;
+  completed: Set<string>;
+  lastSoundMs: number;
+}
+
+export function createTpAlertTrackerState(): TpAlertTrackerState {
+  return {
+    armed: new Set<string>(),
+    invalidated: new Set<string>(),
+    completed: new Set<string>(),
+    lastSoundMs: 0,
+  };
+}
+
+function capBoundedSet(set: Set<string>, limit = 50): void {
+  if (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+}
+
+/**
+ * Evaluates whether a real market price tick hits a calculated EP/TP/SL setup's TP target.
+ * Strictly supports XAUUSD and BTCUSD, arms only inside (SL, TP), and blocks invalidated SL hits.
+ */
+export function evaluateTpHitAlert(params: {
+  symbol: string;
+  timeframe: string;
+  direction: "BUY" | "SELL" | null;
+  livePrice: number;
+  epVal: number;
+  tpVal: number;
+  slVal: number;
+  candleAnchor?: number | string;
+  enabled: boolean;
+  nowMs?: number;
+  state: TpAlertTrackerState;
+}): { trigger: boolean; dir: "BUY" | "SELL"; profitDelta: number } | null {
+  const symUpper = (params.symbol || "").toUpperCase();
+  if (symUpper !== "XAUUSD" && symUpper !== "BTCUSD") return null;
+  if (!params.enabled || !params.direction || params.livePrice <= 0) return null;
+
+  const { epVal, tpVal, slVal, livePrice, direction, state } = params;
+  if (!(epVal > 0 && tpVal > 0 && slVal > 0)) return null;
+
+  const isBuyDir = direction === "BUY";
+  const validGeometry = isBuyDir ? (tpVal > epVal && epVal > slVal) : (tpVal < epVal && epVal < slVal);
+  if (!validGeometry) return null;
+
+  const setupKey = `${symUpper}_${params.timeframe}_${direction}_${params.candleAnchor ?? epVal.toFixed(2)}_${tpVal.toFixed(2)}`;
+  if (state.invalidated.has(setupKey) || state.completed.has(setupKey)) return null;
+
+  const slBreached = isBuyDir ? livePrice <= slVal : livePrice >= slVal;
+  if (slBreached) {
+    state.invalidated.add(setupKey);
+    capBoundedSet(state.invalidated);
+    return null;
+  }
+
+  const tpHit = isBuyDir ? livePrice >= tpVal : livePrice <= tpVal;
+  if (!tpHit) {
+    state.armed.add(setupKey);
+    capBoundedSet(state.armed);
+    return null;
+  }
+
+  if (!state.armed.has(setupKey)) return null;
+
+  const nowMs = params.nowMs ?? Date.now();
+  if (state.lastSoundMs > 0 && nowMs - state.lastSoundMs < 15000) return null;
+
+  state.completed.add(setupKey);
+  capBoundedSet(state.completed);
+  state.lastSoundMs = nowMs;
+
+  return {
+    trigger: true,
+    dir: direction,
+    profitDelta: Math.abs(tpVal - epVal),
+  };
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Clock, ChevronDown, ChevronUp, Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -46,26 +46,35 @@ export const ForexSessionBox: React.FC<ForexSessionBoxProps> = ({
   confidence,
   compact = false,
 }) => {
-  const [nowDate, setNowDate] = useState<Date>(() => new Date());
+  const [timeBucket, setTimeBucket] = useState<number>(() => Math.floor(Date.now() / 20000));
   const [showSessionTable, setShowSessionTable] = useState(false);
 
   useEffect(() => {
-    setNowDate(new Date());
-    const id = setInterval(() => setNowDate(new Date()), 20000);
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setTimeBucket(Math.floor(Date.now() / 20000));
+    }, 20000);
     return () => clearInterval(id);
   }, []);
 
   const symUpper = (symbol || "XAUUSD").toUpperCase();
   const isBtcAsset = symUpper.includes("BTC");
+  const candlesLen = candles?.length ?? 0;
+  const lastCandle = candlesLen > 0 ? candles![candlesLen - 1] : undefined;
+  const lastCandleKey = `${candlesLen}_${lastCandle?.time ?? 0}_${lastCandle?.close ?? 0}`;
 
-  const sessionInfo = getLiveForexSessionAssessment(symUpper, nowDate, {
-    candles,
-    atrRatio,
-    isVolShock,
-    signalDir,
-    mtfAlignedCount,
-    confidence,
-  });
+  const sessionInfo = useMemo(
+    () =>
+      getLiveForexSessionAssessment(symUpper, new Date(timeBucket * 20000), {
+        candles,
+        atrRatio,
+        isVolShock,
+        signalDir,
+        mtfAlignedCount,
+        confidence,
+      }),
+    [symUpper, timeBucket, lastCandleKey, atrRatio, isVolShock, signalDir, mtfAlignedCount, confidence]
+  );
 
   const cardTone =
     sessionInfo.verdictCode === "WEEKEND_CLOSED"

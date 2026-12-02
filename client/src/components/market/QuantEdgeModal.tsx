@@ -176,8 +176,8 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                   ? "🐱🪙 Entry Voice Enabled (Manual)"
                   : "🔇 Entry Voice Muted",
                 description: nextVoice
-                  ? "XAUUSD & BTCUSD only: Plays Cat (BUY) or Coin (SELL) when EP moves toward TP."
-                  : "Manual profit-entry voice alerts turned off.",
+                  ? "XAUUSD & BTCUSD only: Soft Cat (BUY) or Coin (SELL) plays strictly when real price hits calculated TP."
+                  : "Manual TP-hit voice alerts turned off.",
               });
             }}
             className={cn(
@@ -186,7 +186,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                 ? "bg-amber-500/25 text-amber-300 border-amber-400/60 hover:bg-amber-500/35"
                 : "bg-primary/20 text-primary border-primary/40 hover:bg-primary/30"
             )}
-            title="Manual Entry Voice (XAUUSD & BTCUSD): Cat sound for BUY / Coin sound for SELL when EP moves into profit"
+            title="Manual Entry Voice (XAUUSD & BTCUSD): Soft Cat (BUY) / Coin (SELL) when real market price hits calculated TP"
           >
             {isEntryVoiceEnabled ? (
               <Volume2 className="w-3 h-3 text-amber-300 animate-pulse" />
