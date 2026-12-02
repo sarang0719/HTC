@@ -94,7 +94,7 @@ function ewm(x: number[], alpha: number): number[] {
 const div = (a: number, b: number) => (b === 0 || !isFinite(b) ? NaN : a / b);
 
 /** Compute the feature vector for the LAST bar in `bars` (all bars must be closed). */
-export function computeMlFeatures(bars: MlBar[], other: (MlBar | undefined)[]): Record<string, number> {
+export function computeMlFeatures(bars: MlBar[], other: (MlBar | undefined)[], eth?: (MlBar | undefined)[]): Record<string, number> {
   const n = bars.length;
   const o = bars.map(b => b.open), h = bars.map(b => b.high), l = bars.map(b => b.low), c = bars.map(b => b.close);
   const v = bars.map(b => b.volume), nt = bars.map(b => b.trades), tbv = bars.map(b => b.takerBuy);
@@ -155,6 +155,19 @@ export function computeMlFeatures(bars: MlBar[], other: (MlBar | undefined)[]): 
   f.o_r5 = Math.log(oc[i] / oc[i - 5]) / (ovol[i] * Math.sqrt(5));
   const ob = other[i];
   f.o_tbr = ob ? 2 * div(ob.takerBuy, ob.volume) - 1 : NaN;
+  // v2 inputs (BTC model): ETH cross-asset, 4h trend, 60-bar flow, BTC-vs-ETH spread
+  if (eth) {
+    const ec = eth.map(b => (b ? b.close : NaN));
+    const elr = ec.map((x, j) => (j === 0 ? NaN : Math.log(x) - Math.log(ec[j - 1])));
+    const evol = rollStd(elr, 30).map(x => x + 1e-12);
+    f.e_r1 = elr[i] / evol[i];
+    f.e_r5 = Math.log(ec[i] / ec[i - 5]) / (evol[i] * Math.sqrt(5));
+    const eb = eth[i];
+    f.e_tbr = eb ? 2 * div(eb.takerBuy, eb.volume) - 1 : NaN;
+    f.btc_eth_spread = f.r1 - f.e_r1;
+  }
+  f.R240 = i >= 240 ? Math.log(c[i] / c[i - 240]) / (vol[i] * Math.sqrt(240)) : NaN;
+  f.cvd60 = rollSum(dv, 60)[i] / rollSum(v, 60)[i];
   for (const k of Object.keys(f)) if (!isFinite(f[k])) f[k] = NaN;
   return f;
 }
@@ -208,7 +221,8 @@ export function runMlPrediction(
   bars: MlBar[],
   otherBars: MlBar[],
   nowMs = Date.now(),
-  previewSecs = 5
+  previewSecs = 5,
+  ethBars?: MlBar[]
 ): MlPrediction | null {
   const model = loadMlModel(appSymbol, "1m");
   if (!model || bars.length < ML_MIN_BARS) return null;
@@ -224,7 +238,10 @@ export function runMlPrediction(
   const window = closed.slice(-400);
   const oMap = new Map(otherBars.map(b => [b.ts, b]));
   const other = window.map(b => oMap.get(b.ts));
-  const feats = computeMlFeatures(window, other);
+  const needsEth = model.features.includes("e_r1");
+  if (needsEth && (!ethBars || ethBars.length < ML_MIN_BARS)) return null;
+  const eMap = needsEth ? new Map(ethBars!.map(b => [b.ts, b])) : null;
+  const feats = computeMlFeatures(window, other, eMap ? window.map(b => eMap.get(b.ts)) : undefined);
   const p = predictProbUp(model, feats);
   const edge = Math.abs(p - 0.5);
   const minEdge = MIN_EDGE_OVERRIDE[appSymbol] ?? model.min_edge_actionable;

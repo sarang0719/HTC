@@ -28,3 +28,21 @@ Results at training time (Jun–Dec 2026, out-of-sample, next 1m candle colour):
 | XAUUSD 1m | ≥ 0.08 | ~20 | ~59% | 56.5 – 63.6% |
 
 Break-even for an 85% payout binary contract is 54.05%.
+
+## BTCUSD v2 (current live BTC model)
+
+```bash
+python3 fetch2y.py 730 BTCUSDT ETHUSDT PAXGUSDT   # 2 years -> data2y/
+python3 research_btc2.py both                     # baseline vs improved walk-forward report
+python3 train_final_btc2.py                       # trains on last 365 days -> server/ml-models/BTCUSD_1m_lgbm.json
+```
+
+18-month out-of-sample (rolling 365-day training, 28-day test blocks, May 2025 - Dec 2026):
+
+| | v1 features | v2 (live) |
+|---|---|---|
+| every candle | 52.64% | 52.93% |
+| edge >= 0.06 | 59.0%, ~72/day | 58.6%, ~154/day |
+| edge >= 0.08 | 62.0%, ~17/day | 60.8%, ~62/day |
+
+New inputs: ETH 1m return/flow, BTC-vs-ETH spread, 4h trend (R240), 60-bar taker flow (cvd60).

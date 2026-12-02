@@ -146,14 +146,16 @@ async function getMlPrediction(market: string, tf: string, candleOpenSec: number
   if (!sym || tfl !== "1m") return null;
   try {
     // previewSecs=0: always predict the candle that is starting, from fully closed bars
-    let [bars, other] = await Promise.all([fetchMlBars(sym.bin), fetchMlBars(sym.other)]);
-    if (!bars || !other) return null;
-    let ml = runMlPrediction(sym.app, bars, other, Date.now(), 0);
+    // BTC v2 model also uses ETH (cross-asset); others don't need it
+    const needEth = sym.app === "BTCUSD";
+    let [bars, other, eth] = await Promise.all([fetchMlBars(sym.bin), fetchMlBars(sym.other), needEth ? fetchMlBars("ETHUSDT") : Promise.resolve(null)]);
+    if (!bars || !other || (needEth && !eth)) return null;
+    let ml = runMlPrediction(sym.app, bars, other, Date.now(), 0, eth || undefined);
     if (ml && ml.target_candle_open < candleOpenSec) {
       // cached klines are from the previous candle → refetch once, uncached
-      [bars, other] = await Promise.all([fetchMlBars(sym.bin, 0), fetchMlBars(sym.other, 0)]);
-      if (!bars || !other) return null;
-      ml = runMlPrediction(sym.app, bars, other, Date.now(), 0);
+      [bars, other, eth] = await Promise.all([fetchMlBars(sym.bin, 0), fetchMlBars(sym.other, 0), needEth ? fetchMlBars("ETHUSDT", 0) : Promise.resolve(null)]);
+      if (!bars || !other || (needEth && !eth)) return null;
+      ml = runMlPrediction(sym.app, bars, other, Date.now(), 0, eth || undefined);
     }
     return ml && ml.target_candle_open === candleOpenSec ? ml : null;
   } catch (e) {
