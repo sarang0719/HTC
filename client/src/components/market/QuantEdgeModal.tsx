@@ -382,7 +382,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               {(() => {
                 // Real numbers only: taker-volume share over the last 20 closed candles
                 const ab = bankerPanel?.aggBuyPct;
-                if (prediction?.isHighVolatility || hasHighImpactNews) return "⚡ VOLATILITY / NEWS RISK — WAIT FOR STABLE CANDLES";
+                if (prediction?.isHighVolatility || hasHighImpactNews) return "⚡ VOLATILITY / NEWS RISK — TRADE SMALL";
                 if (typeof ab !== "number") return "FLOW DATA UNAVAILABLE";
                 const side = ab >= 52 ? "BUYERS LEADING" : ab <= 48 ? "SELLERS LEADING" : "BALANCED";
                 return `${side} · BUY ${ab}% / SELL ${(100 - ab).toFixed(1)}%`;

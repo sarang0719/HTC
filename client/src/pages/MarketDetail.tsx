@@ -498,19 +498,21 @@ export default function MarketDetail() {
     } catch { return null; }
   }, [instrument?.symbol, sessionBucket, sessionCandles?.length, sessionCandles?.[sessionCandles.length - 1]?.time, liveVolatility?.ratio, (prediction as any)?.isHighVolatility]);
 
-  // AI signal per timeframe. Where a LIVE model exists (it answers "from the price right now, will
-  // this candle close higher or lower?") the signal follows it and can switch mid-candle; elsewhere it
-  // is the call made at candle open. WAIT only when the Forex session box says WAIT.
+  // AI signal per timeframe: always BUY or SELL (no WAIT). Where a LIVE model exists it follows the
+  // live call and can switch mid-candle; elsewhere it is the call made at candle open. If a timeframe
+  // is briefly unavailable (network), the last known direction is kept.
+  const lastAiDirRef = useRef<Record<string, "BUY" | "SELL">>({});
   const aiSignals = useMemo(() => {
     const out: Record<string, "BUY" | "SELL" | "WAIT"> = {};
     for (const tf of ["1m", "5m", "15m", "30m"]) {
       const a = allTf?.[tf];
-      if (!a?.available) { out[tf] = "WAIT"; continue; }
-      const dir = a.live?.direction || a.direction;
-      out[tf] = sessionWait ? "WAIT" : (dir === "SELL" ? "SELL" : "BUY");
+      const dir = a?.available ? (a.live?.direction || a.direction) : lastAiDirRef.current[tf];
+      const d: "BUY" | "SELL" = dir === "SELL" ? "SELL" : "BUY";
+      lastAiDirRef.current[tf] = d;
+      out[tf] = d;
     }
     return out;
-  }, [allTfPred, sessionWait]);
+  }, [allTfPred]);
   const aiStrong = useMemo(() => {
     const out: Record<string, boolean> = {};
     for (const tf of ["1m", "5m", "15m", "30m"]) {
@@ -524,7 +526,7 @@ export default function MarketDetail() {
     for (const tf of ["1m", "5m", "15m", "30m"]) out[tf] = Boolean(allTf?.[tf]?.live);
     return out;
   }, [allTfPred]);
-  const frontSignal: "BUY" | "SELL" | "WAIT" = aiSignals[activeTfKey] || "WAIT";
+  const frontSignal: "BUY" | "SELL" | "WAIT" = aiSignals[activeTfKey] || "BUY";
 
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
@@ -1986,7 +1988,7 @@ export default function MarketDetail() {
             setTradeDuration={setTradeDuration}
             stableBankDir={frontSignal === "SELL" ? "SELL" : "BUY"}
             frontSignal={frontSignal}
-            waitReason={sessionWait}
+            waitReason={null}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
             probUp={aiConfluenceState.probUp}
