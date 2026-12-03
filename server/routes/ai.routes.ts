@@ -227,6 +227,15 @@ async function levelStatus(pred: any, binSym: string, bInt: string, candleOpenSe
   }
 }
 
+/** Reject if a promise takes longer than ms (a stuck upstream call must never block requests). */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let t: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    p.finally(() => clearTimeout(t)),
+    new Promise<T>((_, rej) => { t = setTimeout(() => rej(new Error(`${label} timed out after ${ms}ms`)), ms); }),
+  ]);
+}
+
 // ── PROXY AI NEXT CANDLE PREDICTION ─────────────────────────
 export const handleAiPrediction = async (req: Request, res: Response) => {
   try {
@@ -318,7 +327,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       candle_close: win.closeSec,
       seconds_remaining: Math.max(0, win.closeSec - Math.floor(Date.now() / 1000)),
       live_track_record: getTrackRecord(market, tf),
-      level_status: await levelStatus(data, binSym, bInt, win.openSec, market),
+      level_status: await withTimeout(levelStatus(data, binSym, bInt, win.openSec, market), 5_000, "levelStatus").catch(() => null),
     });
 
     const locked = getLock(key);
@@ -339,7 +348,10 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     // In-flight deduplication: concurrent first requests in a candle share ONE computation
     let predictionPromise = inFlightPredictions.get(key);
     if (!predictionPromise) {
+      let stage = "start";
+      const started = Date.now();
       predictionPromise = (async () => {
+        stage = "live price + ML model";
         const [livePx, ml] = await Promise.all([
           resolveLiveExecutionPrice(market, binSym, explicitPx),
           getMlPrediction(market, tf, win.openSec),
@@ -348,6 +360,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
 
         // Trained LightGBM model (1m BTC/XAU) is authoritative when available; Python is skipped
         if (ml) {
+          stage = "levels engine (with ML)";
           data = await computeNodeQuantPrediction(market, tf, closed, livePx, forceRefresh, ml);
         }
 
@@ -377,8 +390,10 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         }
 
         if (!data) {
+          stage = "levels engine (fallback)";
           data = await computeNodeQuantPrediction(market, tf, closed, livePx, forceRefresh);
         }
+        stage = "finalise";
 
         // The call is FOR the candle that is starting now
         data.target_candle_open = win.openSec;
@@ -447,20 +462,24 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         inFlightPredictions.delete(key);
       });
       inFlightPredictions.set(key, predictionPromise);
+      // Never let one stuck computation block later requests for this candle
+      const pp = predictionPromise;
+      setTimeout(() => {
+        if (inFlightPredictions.get(key) === pp) {
+          inFlightPredictions.delete(key);
+          console.warn(`[AI] ${key} still running after ${Math.round((Date.now() - started) / 1000)}s at stage "${stage}" — released`);
+        }
+      }, 20_000);
     }
 
     try {
-      const prediction = await predictionPromise;
+      const prediction = await withTimeout(predictionPromise, 15_000, `prediction ${key}`);
       return respond(prediction);
     } catch (nodeErr) {
-      // Fallback: Check for a recent (<120s) cached prediction strictly matching BOTH market AND timeframe
-      const exactPrefix = `${market.toUpperCase()}|${tf.toLowerCase()}|`;
-      for (const [k, v] of Array.from(predictionCache.entries())) {
-        if (k.startsWith(exactPrefix) && v?.data?.signal && (now - v.createdAt) < 120000) {
-          return res.json(v.data);
-        }
-      }
-      throw nodeErr;
+      // Fallback: only a cached call for THIS candle (never a previous candle's call)
+      const same = predictionCache.get(key);
+      if (same?.data?.signal) return res.json(same.data);
+      return res.status(503).json({ message: "Prediction temporarily unavailable — retrying", signal: "NO TRADE", market, timeframe: tf });
     }
   } catch (err: any) {
     return res.status(500).json({ message: "Prediction failed", error: err.message });
@@ -1215,6 +1234,8 @@ async function runLockedPrediction(market: string, tf: string): Promise<{ status
     r.json = (b: any) => { resolve({ status: r.statusCode, body: b }); return r; };
     handleAiPrediction({ body: { market, timeframe: tf }, query: {} } as any, r)
       .catch((e: any) => resolve({ status: 500, body: { message: e?.message || "failed" } }));
+    // One slow timeframe must not freeze the other tiles
+    setTimeout(() => resolve({ status: 504, body: { message: `${market} ${tf} timed out` } }), 18_000);
   });
 }
 
