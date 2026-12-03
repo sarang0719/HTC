@@ -431,7 +431,13 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
           if (Array.isArray(data.reason)) data.reason = [...data.reason, note];
         }
 
-        setLock(key, data, win.closeSec);
+        // Don't lock a fallback call while the trained model is just waiting for the exchange to
+        // publish the just-closed candle (first ~10s): retry instead, so the candle's locked call
+        // is the model's call, available at candle open.
+        const expectsMl = Boolean(mlAppSymbol(market)) && ["1m", "5m", "15m", "30m"].includes(tf.toLowerCase());
+        const nowElapsed = Math.floor(Date.now() / 1000) - win.openSec;
+        if (!expectsMl || data.ml_model || nowElapsed >= 10) setLock(key, data, win.closeSec);
+        else data.pending_model = true;
         prunePredictionCache();
         predictionCache.set(key, { data, createdAt: Date.now(), expiresAt: win.closeSec * 1000 });
         return data;
@@ -1354,12 +1360,11 @@ export function startCandleOpenScheduler() {
     for (const { tf, secs } of SCHEDULED_TFS) {
       const open = Math.floor(nowSec / secs) * secs;
       const elapsed = nowSec - open;
-      // second 1-8 of the candle: Binance has closed the previous kline
-      if (elapsed < 1 || elapsed > 8) continue;
+      // first 12s of the candle: compute (and retry each second) until the call is locked
+      if (elapsed > 12) continue;
       for (const market of SCHEDULED_MARKETS) {
         const key = `${market}|${tf}`;
-        if (lastRun.get(key) === open) continue;
-        lastRun.set(key, open);
+        if (getLock(lockKey(market, tf, open))) { lastRun.set(key, open); continue; }
         const req: any = { body: { market, timeframe: tf }, query: {} };
         handleAiPrediction(req, fakeRes()).catch(err => console.error("[CandleScheduler]", key, err?.message || err));
       }

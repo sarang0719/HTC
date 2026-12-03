@@ -438,7 +438,7 @@ export default function MarketDetail() {
 
   // Locked AI call for EVERY timeframe (same lock the selected timeframe uses), so tiles and
   // UP/DOWN indicators never show a guess that changes when you tap a timeframe.
-  const { data: allTfPred } = useQuery<any>({
+  const { data: allTfPred, refetch: refetchAllTf } = useQuery<any>({
     queryKey: ["/api/ai/predict-all", instrument?.symbol],
     queryFn: async () => {
       const r = await fetch(`/api/ai/predict-all?symbol=${encodeURIComponent(instrument?.symbol || "")}`);
@@ -451,6 +451,22 @@ export default function MarketDetail() {
     staleTime: 2000,
   });
   const allTf: Record<string, any> = (allTfPred?.timeframes as Record<string, any>) || {};
+
+  // Refresh right after every candle open (all timeframes open on a 1m boundary) so each tile
+  // shows the NEW candle's call within ~2s, instead of waiting up to 5s on the polling timer.
+  // A second refresh at ~6s picks up any call the server was still finalising.
+  useEffect(() => {
+    if (!instrument?.symbol) return;
+    let t1: ReturnType<typeof setTimeout> | null = null;
+    let t2: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      const msToOpen = 60_000 - (Date.now() % 60_000);
+      t1 = setTimeout(() => { refetchAllTf(); }, msToOpen + 1800);
+      t2 = setTimeout(() => { refetchAllTf(); schedule(); }, msToOpen + 6000);
+    };
+    schedule();
+    return () => { if (t1) clearTimeout(t1); if (t2) clearTimeout(t2); };
+  }, [instrument?.symbol, refetchAllTf]);
 
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
@@ -482,6 +498,7 @@ export default function MarketDetail() {
         actionable: a.signal === "BUY" || a.signal === "SELL",
         probability_up: a.probability_up,
         probability_down: a.probability_down,
+        candle_close: a.candle_close,
       };
     };
     const displayedTfDetails: Record<string, any> = {

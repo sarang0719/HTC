@@ -45,6 +45,23 @@ interface QuantEdgeModalProps {
   candles?: any[];
 }
 
+/** Time left in the candle this tile's call is for (call is locked at that candle's open). */
+const TileCountdown: React.FC<{ closeSec?: number }> = ({ closeSec }) => {
+  const [now, setNow] = React.useState(() => Math.floor(Date.now() / 1000));
+  React.useEffect(() => {
+    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(id);
+  }, []);
+  if (!closeSec || !isFinite(closeSec)) return null;
+  const left = Math.max(0, closeSec - now);
+  const mm = Math.floor(left / 60), ss = left % 60;
+  return (
+    <span className="text-[8px] font-mono text-muted-foreground" title="Time left in the candle this call is for">
+      {left > 0 ? `${mm}:${String(ss).padStart(2, "0")}` : "next…"}
+    </span>
+  );
+};
+
 export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
   showAiBotPopup,
   setShowAiBotPopup,
@@ -425,6 +442,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                   <span className="text-[9.5px] font-black font-mono">
                     {sig === "BUY" ? "▲ BUY" : "▼ SELL"}{isActionable ? " ✓" : ""}
                   </span>
+                  <TileCountdown closeSec={(mtfDetail as any)?.candle_close} />
 
                 </div>
               );
