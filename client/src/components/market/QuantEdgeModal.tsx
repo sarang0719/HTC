@@ -16,6 +16,7 @@ import { ForexSessionBox } from "./ForexSessionBox";
 interface QuantEdgeModalProps {
   liveDirs?: Record<string, "BUY" | "SELL">;
   aiSignals?: Record<string, "BUY" | "SELL" | "WAIT">;
+  aiStrong?: Record<string, boolean>;
   showAiBotPopup: boolean;
   setShowAiBotPopup: (open: boolean) => void;
   isSoundEnabled: boolean;
@@ -67,6 +68,7 @@ const TileCountdown: React.FC<{ closeSec?: number }> = ({ closeSec }) => {
 export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
   liveDirs = {},
   aiSignals = {},
+  aiStrong = {},
   showAiBotPopup,
   setShowAiBotPopup,
   isSoundEnabled,
@@ -454,7 +456,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                     return (
                       <>
                         <span className={cn("text-[11px] font-black font-mono", ai === "BUY" ? "text-emerald-300" : ai === "SELL" ? "text-rose-300" : "text-amber-300")} title="AI signal for this candle (made at candle open)">
-                          {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}
+                          {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}{ai !== "WAIT" && aiStrong[tfKeyLower] ? " ✓" : ""}
                         </span>
                         {live && (
                           <span className="text-[8px] font-mono text-muted-foreground" title="Live move: price vs this candle's open">

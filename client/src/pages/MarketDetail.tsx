@@ -498,18 +498,23 @@ export default function MarketDetail() {
     } catch { return null; }
   }, [instrument?.symbol, sessionBucket, sessionCandles?.length, sessionCandles?.[sessionCandles.length - 1]?.time, liveVolatility?.ratio, (prediction as any)?.isHighVolatility]);
 
-  // AI signal per timeframe, fixed at candle open: BUY/SELL only for calls in the band that tested
-  // at 60%+ (best band where a timeframe can't reach 60%); otherwise WAIT. Session WAIT overrides.
+  // AI signal per timeframe, fixed at candle open: BUY/SELL every candle, WAIT only when the
+  // Forex session box says WAIT (chop / spike / off-hours / closed). Strong calls (bands that
+  // tested at 60%+) are flagged separately with a check mark.
   const aiSignals = useMemo(() => {
     const out: Record<string, "BUY" | "SELL" | "WAIT"> = {};
     for (const tf of ["1m", "5m", "15m", "30m"]) {
       const a = allTf?.[tf];
       if (!a?.available) { out[tf] = "WAIT"; continue; }
-      const confirmed = a.signal === "BUY" || a.signal === "SELL";
-      out[tf] = sessionWait || !confirmed ? "WAIT" : (a.direction === "SELL" ? "SELL" : "BUY");
+      out[tf] = sessionWait ? "WAIT" : (a.direction === "SELL" ? "SELL" : "BUY");
     }
     return out;
   }, [allTfPred, sessionWait]);
+  const aiStrong = useMemo(() => {
+    const out: Record<string, boolean> = {};
+    for (const tf of ["1m", "5m", "15m", "30m"]) { const a = allTf?.[tf]; out[tf] = Boolean(a?.available && (a.signal === "BUY" || a.signal === "SELL")); }
+    return out;
+  }, [allTfPred]);
   const frontSignal: "BUY" | "SELL" | "WAIT" = aiSignals[activeTfKey] || "WAIT";
 
   const aiConfluenceState = useMemo(() => {
@@ -2025,6 +2030,7 @@ export default function MarketDetail() {
         <QuantEdgeModal
           liveDirs={liveDirs}
           aiSignals={aiSignals}
+          aiStrong={aiStrong}
           showAiBotPopup={showAiBotPopup}
           setShowAiBotPopup={setShowAiBotPopup}
           isSoundEnabled={isSoundEnabled}
