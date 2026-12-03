@@ -124,9 +124,9 @@ function mlAppSymbol(market: string): { app: string; bin: string; other: string 
   return null;
 }
 
-async function fetchMlBars(binSym: string, maxAgeMs = 2000): Promise<MlBar[] | null> {
+async function fetchMlBars(binSym: string, maxAgeMs = 2000, interval = "1m"): Promise<MlBar[] | null> {
   // limit 400 = Binance weight 2; cached 2s and shared by every viewer
-  const k = await fetchBinanceKlinesFast(binSym, "1m", 400, maxAgeMs);
+  const k = await fetchBinanceKlinesFast(binSym, interval, 400, maxAgeMs);
   if (!k || k.length < 270) return null;
   // The model was trained on Binance taker flow; backup sources lack it → no ML call
   // (spot gold is its own model trained on TwelveData spot bars, so that source is allowed for it)
@@ -142,20 +142,26 @@ async function fetchMlBars(binSym: string, maxAgeMs = 2000): Promise<MlBar[] | n
 
 async function getMlPrediction(market: string, tf: string, candleOpenSec: number): Promise<MlPrediction | null> {
   const tfl = tf.toLowerCase();
-  const sym = mlAppSymbol(market);
-  if (!sym || tfl !== "1m") return null;
+  if (!["1m", "5m", "15m", "30m"].includes(tfl)) return null;
+  let sym = mlAppSymbol(market);
+  if (!sym) return null;
+  // Spot gold has a 1m model only; 5m/15m/30m gold use the PAXG-trained models
+  if (tfl !== "1m" && sym.app === "XAUUSD_SPOT") sym = { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
   try {
-    // previewSecs=0: always predict the candle that is starting, from fully closed bars
-    // BTC v2 model also uses ETH (cross-asset); others don't need it
-    const needEth = sym.app === "BTCUSD";
-    let [bars, other, eth] = await Promise.all([fetchMlBars(sym.bin), fetchMlBars(sym.other), needEth ? fetchMlBars("ETHUSDT") : Promise.resolve(null)]);
+    // BTC 1m v2 also uses ETH (cross-asset); the other models don't need it
+    const needEth = sym.app === "BTCUSD" && tfl === "1m";
+    const get = (maxAge: number) => Promise.all([
+      fetchMlBars(sym!.bin, maxAge, tfl), fetchMlBars(sym!.other, maxAge, tfl),
+      needEth ? fetchMlBars("ETHUSDT", maxAge, tfl) : Promise.resolve(null),
+    ]);
+    let [bars, other, eth] = await get(2000);
     if (!bars || !other || (needEth && !eth)) return null;
-    let ml = runMlPrediction(sym.app, bars, other, Date.now(), 0, eth || undefined);
+    let ml = runMlPrediction(sym.app, bars, other, Date.now(), 0, eth || undefined, tfl);
     if (ml && ml.target_candle_open < candleOpenSec) {
       // cached klines are from the previous candle → refetch once, uncached
-      [bars, other, eth] = await Promise.all([fetchMlBars(sym.bin, 0), fetchMlBars(sym.other, 0), needEth ? fetchMlBars("ETHUSDT", 0) : Promise.resolve(null)]);
+      [bars, other, eth] = await get(0);
       if (!bars || !other || (needEth && !eth)) return null;
-      ml = runMlPrediction(sym.app, bars, other, Date.now(), 0, eth || undefined);
+      ml = runMlPrediction(sym.app, bars, other, Date.now(), 0, eth || undefined, tfl);
     }
     return ml && ml.target_candle_open === candleOpenSec ? ml : null;
   } catch (e) {

@@ -58,3 +58,23 @@ python3 train_final_gold_spot.py                                      # -> serve
 18-month out-of-sample on real spot gold (market hours, close-to-close):
 every candle ~51%; edge >= 0.06 ~55.4% on ~8/day; edge >= 0.08 ~57% on ~2/day.
 5m/15m were no better. EUR/USD inputs added nothing, so the live model uses gold + BTC only.
+
+## 5m / 15m / 30m models (BTCUSD, XAUUSD) — replace the old rule engine
+
+```bash
+python3 research_htf.py      # walk-forward report (needs data2y/ from fetch2y.py)
+python3 train_final_htf.py   # -> server/ml-models/{BTCUSD,XAUUSD}_{5m,15m,30m}_lgbm.json
+```
+
+~18-month out-of-sample (rule engine was ~50% on these timeframes):
+
+| | every candle | best confirmed band |
+|---|---|---|
+| Gold 5m | 51.8% | 58.9% (edge >= 0.08, ~10/day) |
+| Gold 15m / 30m | 51.7% / 51.8% | ~53-54% (no ✓ under the 55% rule) |
+| BTC 5m | 51.8% | 55.6% (edge >= 0.06, ~15/day) |
+| BTC 15m | 52.4% | 57.2% (edge >= 0.08, ~9/day) |
+| BTC 30m | 52.1% | ~54.6% (no ✓ under the 55% rule) |
+
+A 1m "sticky direction" filter was tested and rejected: it cut direction changes 41% -> 29%
+but lowered every-candle accuracy (gold 51.9% -> 51.6%).

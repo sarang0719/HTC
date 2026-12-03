@@ -25,7 +25,13 @@ interface MlModel {
 }
 
 // Gold's 0.06–0.08 band tested at only ~54.8% (break-even 54.05%) → require a bigger edge there
-const MIN_EDGE_OVERRIDE: Record<string, number> = { XAUUSD: 0.08, BTCUSD: 0.06, XAUUSD_SPOT: 0.06 };
+// Per model (app[_tf]): only edge bands that tested >= ~55% out-of-sample are "confirmed"
+const MIN_EDGE_OVERRIDE: Record<string, number> = {
+  XAUUSD: 0.08, BTCUSD: 0.06, XAUUSD_SPOT: 0.06,
+  XAUUSD_5m: 0.08, XAUUSD_15m: 0.10, XAUUSD_30m: 0.12,
+  BTCUSD_5m: 0.06, BTCUSD_15m: 0.08, BTCUSD_30m: 0.12,
+};
+const TF_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000 };
 export const ML_MIN_BARS = 260;
 
 const modelCache = new Map<string, MlModel | null>();
@@ -222,12 +228,14 @@ export function runMlPrediction(
   otherBars: MlBar[],
   nowMs = Date.now(),
   previewSecs = 5,
-  ethBars?: MlBar[]
+  ethBars?: MlBar[],
+  tf = "1m"
 ): MlPrediction | null {
-  const model = loadMlModel(appSymbol, "1m");
+  const model = loadMlModel(appSymbol, tf);
   if (!model || bars.length < ML_MIN_BARS) return null;
+  const tfMs = TF_MS[tf] || 60_000;
   const last = bars[bars.length - 1];
-  const lastEnd = last.ts + 60_000;
+  const lastEnd = last.ts + tfMs;
   let closed = bars;
   let provisional = false;
   if (nowMs < lastEnd) {
@@ -244,7 +252,7 @@ export function runMlPrediction(
   const feats = computeMlFeatures(window, other, eMap ? window.map(b => eMap.get(b.ts)) : undefined);
   const p = predictProbUp(model, feats);
   const edge = Math.abs(p - 0.5);
-  const minEdge = MIN_EDGE_OVERRIDE[appSymbol] ?? model.min_edge_actionable;
+  const minEdge = MIN_EDGE_OVERRIDE[tf === "1m" ? appSymbol : `${appSymbol}_${tf}`] ?? model.min_edge_actionable;
   const band = model.calibration.find(r => edge >= r.edge_min && edge < r.edge_max) || model.calibration[0];
   return {
     model: model.name,
@@ -255,7 +263,7 @@ export function runMlPrediction(
     min_edge: minEdge,
     historical_hit_rate_pct: band.oos_hit_rate,
     band_samples: band.n,
-    target_candle_open: Math.floor(window[window.length - 1].ts / 1000) + 60,
+    target_candle_open: Math.floor(window[window.length - 1].ts / 1000) + tfMs / 1000,
     provisional,
     trained_until: model.trained_until,
   };
