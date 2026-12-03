@@ -7,7 +7,7 @@ import { isAuthenticated } from "../auth";
 import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
-import { runLiveCall, type LiveCall } from "../live-call";
+import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1247,6 +1247,7 @@ async function runLockedPrediction(market: string, tf: string): Promise<{ status
 
 // ── LIVE intra-candle call (updates while the candle forms; see server/live-call.ts) ──
 const liveCache = new Map<string, { at: number; v: LiveCall | null }>();
+const openProbCache = new Map<string, { minute: number; p: number }>();
 async function getLiveCall(market: string, tf: string): Promise<LiveCall | null> {
   const m = market.toUpperCase(), t = tf.toLowerCase();
   const key = `${m}:${t}`;
@@ -1259,6 +1260,24 @@ async function getLiveCall(market: string, tf: string): Promise<LiveCall | null>
     else if (["XAUUSD", "GOLD"].includes(m) && spotGoldReady()) { app = "XAUUSD_SPOT"; bin = SPOT_GOLD_SYM; other = "BTCUSDT"; }
     else return null;   // gold on PAXG: the live models were trained on real spot gold only
     if (!loadMlModel(app, `${t}_live`)) return null;
+    if (t === "1m") {
+      // 1m: second-by-second model (BTC). Needs the candle-open call's probability for this minute.
+      const [secs, b1, o1, eth] = await withTimeout(Promise.all([
+        fetchMlBars(bin, 1000, "1s", 300), fetchMlBars(bin, 2000, "1m", 260), fetchMlBars(other, 2000, "1m", 260),
+        fetchMlBars("ETHUSDT", 2000, "1m", 260),
+      ]), 5_000, "live 1s bars");
+      if (secs && b1 && o1 && eth) {
+        const minuteOpen = Math.floor(Date.now() / 60_000) * 60_000;
+        let pOpen = openProbCache.get(app)?.minute === minuteOpen ? openProbCache.get(app)!.p : NaN;
+        if (!isFinite(pOpen)) {
+          const ml = runMlPrediction(app, b1, o1, Date.now(), 0, eth, "1m");
+          if (ml && ml.target_candle_open * 1000 === minuteOpen) { pOpen = ml.prob_up; openProbCache.set(app, { minute: minuteOpen, p: pOpen }); }
+        }
+        if (isFinite(pOpen)) v = runLiveCall1m(app, secs, b1, o1, pOpen);
+      }
+      liveCache.set(key, { at: Date.now(), v });
+      return v;
+    }
     const [b1, o1, h] = await withTimeout(Promise.all([
       fetchMlBars(bin, 2000, "1m", 260), fetchMlBars(other, 2000, "1m", 260), fetchMlBars(bin, 15_000, t, 80),
     ]), 5_000, "live bars");
