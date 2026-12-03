@@ -15,6 +15,7 @@ import { ForexSessionBox } from "./ForexSessionBox";
 
 interface QuantEdgeModalProps {
   liveDirs?: Record<string, "BUY" | "SELL">;
+  aiSignals?: Record<string, "BUY" | "SELL" | "WAIT">;
   showAiBotPopup: boolean;
   setShowAiBotPopup: (open: boolean) => void;
   isSoundEnabled: boolean;
@@ -65,6 +66,7 @@ const TileCountdown: React.FC<{ closeSec?: number }> = ({ closeSec }) => {
 
 export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
   liveDirs = {},
+  aiSignals = {},
   showAiBotPopup,
   setShowAiBotPopup,
   isSoundEnabled,
@@ -363,8 +365,10 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
             </div>
             <span className="text-[11px] font-black uppercase tracking-tight">
               {(() => {
-                const live = liveDirs[(timeframe || "1m").toLowerCase()] || currentTfDir;
-                return <>LIVE {live === "BUY" ? "▲ UP" : "▼ DOWN"} · AI {currentTfDir === "BUY" ? "▲" : "▼"}{isNoTrade ? "" : " ✓"}</>;
+                const k = (timeframe || "1m").toLowerCase();
+                const ai = aiSignals[k] || "WAIT";
+                const live = liveDirs[k];
+                return <>AI {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}{live ? ` · live ${live === "BUY" ? "▲" : "▼"}` : ""}</>;
               })()}
             </span>
           </div>
@@ -445,15 +449,18 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                 >
                   <span className="text-[8px] font-black uppercase text-muted-foreground">{tf}</span>
                   {(() => {
-                    const live = liveDirs[tfKeyLower] || sig;
+                    const ai = aiSignals[tfKeyLower] || "WAIT";
+                    const live = liveDirs[tfKeyLower];
                     return (
                       <>
-                        <span className={cn("text-[11px] font-black font-mono", live === "BUY" ? "text-emerald-300" : "text-rose-300")} title="Live move: price vs this candle's open">
-                          {live === "BUY" ? "▲ UP" : "▼ DOWN"}
+                        <span className={cn("text-[11px] font-black font-mono", ai === "BUY" ? "text-emerald-300" : ai === "SELL" ? "text-rose-300" : "text-amber-300")} title="AI signal for this candle (made at candle open)">
+                          {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}
                         </span>
-                        <span className="text-[8px] font-mono text-muted-foreground" title="AI call made at this candle's open">
-                          AI {sig === "BUY" ? "▲" : "▼"}{isActionable ? " ✓" : ""}
-                        </span>
+                        {live && (
+                          <span className="text-[8px] font-mono text-muted-foreground" title="Live move: price vs this candle's open">
+                            live {live === "BUY" ? "▲" : "▼"}
+                          </span>
+                        )}
                       </>
                     );
                   })()}

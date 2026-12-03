@@ -17,6 +17,8 @@ interface TradingOrderPanelProps {
   earlyLead?: string | null;
   probUp?: number | null;
   probDown?: number | null;
+  frontSignal?: "BUY" | "SELL" | "WAIT";
+  waitReason?: string | null;
   prediction: any;
   placeTradePending: boolean;
   handlePlaceTrade: (side: "BUY" | "SELL") => void;
@@ -34,7 +36,7 @@ const AiChip: React.FC<{ dir: "BUY" | "SELL"; lean: "BUY" | "SELL"; prob?: numbe
       }
       data-testid={`ai-chip-${dir === "BUY" ? "up" : "down"}`}
     >
-      {dir === "BUY" ? "▲ UP" : "▼ DOWN"}
+      {dir === "BUY" ? "▲ AI BUY" : "▼ AI SELL"}
     </span>
   );
 };
@@ -54,6 +56,8 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
   earlyLead = null,
   probUp = null,
   probDown = null,
+  frontSignal = "WAIT",
+  waitReason = null,
   prediction,
   placeTradePending,
   handlePlaceTrade,
@@ -160,18 +164,20 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
       </div>
 
       {/* BIG UP / DOWN BUTTONS WITH AI RECOMMENDATIONS */}
-      {/* AI direction for this candle: always a clear UP (BUY) or DOWN (SELL) */}
+      {/* AI signal for this candle (fixed at candle open): BUY / SELL, or WAIT */}
       <div
         className={
           "mb-2 px-2.5 py-1.5 rounded-lg border text-[12px] font-mono font-black flex items-center justify-between " +
-          (stableBankDir === "BUY"
+          (frontSignal === "BUY"
             ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-            : "bg-rose-500/15 border-rose-500/40 text-rose-300")
+            : frontSignal === "SELL"
+              ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+              : "bg-amber-500/15 border-amber-500/40 text-amber-300")
         }
         data-testid="ai-direction-banner"
       >
-        <span>LIVE · {timeframe}</span>
-        <span>{stableBankDir === "BUY" ? "▲ UP" : "▼ DOWN"}</span>
+        <span>AI SIGNAL · {timeframe}</span>
+        <span>{frontSignal === "BUY" ? "▲ BUY" : frontSignal === "SELL" ? "▼ SELL" : `⏸ WAIT${waitReason ? ` · ${waitReason}` : ""}`}</span>
       </div>
       <div className="flex flex-col gap-2 relative">
         <button
@@ -179,7 +185,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
           onClick={() => handlePlaceTrade("BUY")}
           className={cn(
             "group relative h-14 rounded-xl font-bold text-white uppercase overflow-hidden transition-all",
-            stableBankDir === "BUY"
+            frontSignal === "BUY"
               ? "bg-[#0eb977] hover:bg-[#12c481] shadow-[0_0_25px_rgba(16,185,129,0.4)] ring-2 ring-emerald-400 ring-offset-2 ring-offset-background"
               : "bg-[#0eb977]/60 hover:bg-[#0eb977] opacity-80"
           )}
@@ -187,8 +193,8 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
           <div className="flex items-center justify-between px-6 z-10 relative">
             <div className="flex flex-col items-start">
               <span className="text-lg flex items-center gap-2">
-                Up
-                <AiChip dir="BUY" lean={stableBankDir} prob={probUp} isNoTrade={isNoTrade} />
+                Buy
+                {frontSignal === "BUY" && <AiChip dir="BUY" lean="BUY" />}
 
               </span>
             </div>
@@ -203,7 +209,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
           onClick={() => handlePlaceTrade("SELL")}
           className={cn(
             "group relative h-14 rounded-xl font-bold text-white uppercase overflow-hidden transition-all",
-            stableBankDir === "SELL"
+            frontSignal === "SELL"
               ? "bg-[#f43f5e] hover:bg-[#fb4b68] shadow-[0_0_25px_rgba(244,63,94,0.4)] ring-2 ring-rose-400 ring-offset-2 ring-offset-background"
               : "bg-[#f43f5e]/60 hover:bg-[#f43f5e] opacity-80"
           )}
@@ -211,8 +217,8 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
           <div className="flex items-center justify-between px-6 z-10 relative">
             <div className="flex flex-col items-start">
               <span className="text-lg flex items-center gap-2">
-                Down
-                <AiChip dir="SELL" lean={stableBankDir} prob={probDown} isNoTrade={isNoTrade} />
+                Sell
+                {frontSignal === "SELL" && <AiChip dir="SELL" lean="SELL" />}
 
               </span>
             </div>

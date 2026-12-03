@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { getLiveForexSessionAssessment } from "@/lib/forex-sessions";
 import { useRoute, Link } from "wouter";
 import AppShell from "@/components/AppShell";
 import Seo from "@/components/Seo";
@@ -482,6 +483,34 @@ export default function MarketDetail() {
     return out;
   }, [allTfPred, displayPrice]);
   const activeTfKey = (timeframe || "1m").toLowerCase();
+
+  // Session verdict (same logic as the Forex Session box): chop / spike / off-hours / closed → WAIT
+  const sessionCandles = base1mCandles?.length >= 5 ? base1mCandles : chartCandles;
+  const sessionBucket = Math.floor(Date.now() / 20000);
+  const sessionWait: string | null = useMemo(() => {
+    try {
+      const a = getLiveForexSessionAssessment(instrument?.symbol || "XAUUSD", new Date(sessionBucket * 20000), {
+        candles: sessionCandles as any,
+        atrRatio: Number(liveVolatility?.ratio),
+        isVolShock: Boolean((prediction as any)?.isHighVolatility),
+      });
+      return ["WAIT_CHOP", "VOL_SHOCK", "AVOID_WINDOW", "WEEKEND_CLOSED"].includes(a.verdictCode) ? a.verdictLabel : null;
+    } catch { return null; }
+  }, [instrument?.symbol, sessionBucket, sessionCandles?.length, sessionCandles?.[sessionCandles.length - 1]?.time, liveVolatility?.ratio, (prediction as any)?.isHighVolatility]);
+
+  // AI signal per timeframe, fixed at candle open: BUY/SELL only for calls in the band that tested
+  // at 60%+ (best band where a timeframe can't reach 60%); otherwise WAIT. Session WAIT overrides.
+  const aiSignals = useMemo(() => {
+    const out: Record<string, "BUY" | "SELL" | "WAIT"> = {};
+    for (const tf of ["1m", "5m", "15m", "30m"]) {
+      const a = allTf?.[tf];
+      if (!a?.available) { out[tf] = "WAIT"; continue; }
+      const confirmed = a.signal === "BUY" || a.signal === "SELL";
+      out[tf] = sessionWait || !confirmed ? "WAIT" : (a.direction === "SELL" ? "SELL" : "BUY");
+    }
+    return out;
+  }, [allTfPred, sessionWait]);
+  const frontSignal: "BUY" | "SELL" | "WAIT" = aiSignals[activeTfKey] || "WAIT";
 
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
@@ -1941,7 +1970,9 @@ export default function MarketDetail() {
             timeframe={timeframe}
             setTimeframe={setTimeframe}
             setTradeDuration={setTradeDuration}
-            stableBankDir={liveDirs[activeTfKey] || aiConfluenceState.currentTfDir || stableBankDir}
+            stableBankDir={frontSignal === "SELL" ? "SELL" : "BUY"}
+            frontSignal={frontSignal}
+            waitReason={sessionWait}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
             probUp={aiConfluenceState.probUp}
@@ -1993,6 +2024,7 @@ export default function MarketDetail() {
       <div className="fixed bottom-[176px] right-2.5 lg:bottom-4 lg:right-5 flex flex-col items-end gap-2 z-50">
         <QuantEdgeModal
           liveDirs={liveDirs}
+          aiSignals={aiSignals}
           showAiBotPopup={showAiBotPopup}
           setShowAiBotPopup={setShowAiBotPopup}
           isSoundEnabled={isSoundEnabled}
@@ -2066,8 +2098,8 @@ export default function MarketDetail() {
 
       {/* ── MOBILE TRADING BAR (v2.0 WITH LIVE AI PREDICTION PARITY) ── */}
       {(() => {
-        const mobDir = liveDirs[activeTfKey] || aiConfluenceState.currentTfDir || stableBankDir;
-        const mobNoTrade = aiConfluenceState.isNoTrade;
+        const mobDir = frontSignal === "SELL" ? "SELL" : "BUY";
+        const mobNoTrade = frontSignal === "WAIT";
         const mobConf = Math.round(aiConfluenceState.conf || 0);
         const mobLead = (prediction as any)?.earlyLead || null;
         const mobMsgLower = String(prediction?.message || "").toLowerCase();
@@ -2084,15 +2116,17 @@ export default function MarketDetail() {
               onClick={handleOpenBotPopup}
               className={cn(
                 "px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-bold flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all",
-                mobDir === "BUY"
-                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                  : "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                mobNoTrade
+                  ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                  : mobDir === "BUY"
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                    : "bg-rose-500/15 border-rose-500/35 text-rose-300"
               )}
             >
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {mobDir === "BUY" ? "LIVE ▲ UP" : "LIVE ▼ DOWN"}
+                  {frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : `AI ⏸ WAIT${sessionWait ? ` · ${sessionWait}` : ""}`}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
@@ -2153,20 +2187,20 @@ export default function MarketDetail() {
                 onClick={() => handlePlaceTrade("BUY")}
                 className={cn(
                   "flex-1 h-14 text-white flex flex-col items-center justify-center rounded-2xl font-black transition-all active:scale-95",
-                  mobDir === "BUY"
+                  !mobNoTrade && mobDir === "BUY"
                     ? "bg-[#0eb977] hover:bg-[#12c481] shadow-[0_0_22px_rgba(14,185,119,0.45)] ring-2 ring-emerald-300 ring-offset-1 ring-offset-background"
                     : "bg-[#0eb977]/65 hover:bg-[#0eb977] opacity-80"
                 )}
               >
                 <div className="flex items-center gap-1.5 text-base leading-none">
-                  <TrendingUp className="w-5 h-5" /> UP
+                  <TrendingUp className="w-5 h-5" /> BUY
                 </div>
-                {mobDir === "BUY" && (
+                {!mobNoTrade && mobDir === "BUY" && (
                   <span
                     data-testid="mobile-ai-chip-up"
                     className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-emerald-200 border-emerald-400/60"
                   >
-                    ▲ UP
+                    ▲ AI BUY
                   </span>
                 )}
               </button>
@@ -2176,20 +2210,20 @@ export default function MarketDetail() {
                 onClick={() => handlePlaceTrade("SELL")}
                 className={cn(
                   "flex-1 h-14 text-white flex flex-col items-center justify-center rounded-2xl font-black transition-all active:scale-95",
-                  mobDir === "SELL"
+                  !mobNoTrade && mobDir === "SELL"
                     ? "bg-[#f43f5e] hover:bg-[#fb4b68] shadow-[0_0_22px_rgba(244,63,94,0.45)] ring-2 ring-rose-300 ring-offset-1 ring-offset-background"
                     : "bg-[#f43f5e]/65 hover:bg-[#f43f5e] opacity-80"
                 )}
               >
                 <div className="flex items-center gap-1.5 text-base leading-none">
-                  <TrendingDown className="w-5 h-5" /> DOWN
+                  <TrendingDown className="w-5 h-5" /> SELL
                 </div>
-                {mobDir === "SELL" && (
+                {!mobNoTrade && mobDir === "SELL" && (
                   <span
                     data-testid="mobile-ai-chip-down"
                     className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-rose-200 border-rose-400/60"
                   >
-                    ▼ DOWN
+                    ▼ AI SELL
                   </span>
                 )}
               </button>

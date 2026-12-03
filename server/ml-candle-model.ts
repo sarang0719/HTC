@@ -27,9 +27,11 @@ interface MlModel {
 // Gold's 0.06–0.08 band tested at only ~54.8% (break-even 54.05%) → require a bigger edge there
 // Per model (app[_tf]): only edge bands that tested >= ~55% out-of-sample are "confirmed"
 const MIN_EDGE_OVERRIDE: Record<string, number> = {
-  XAUUSD: 0.08, BTCUSD: 0.06, XAUUSD_SPOT: 0.06,
-  XAUUSD_5m: 0.08, XAUUSD_15m: 0.10, XAUUSD_30m: 0.12,
-  BTCUSD_5m: 0.06, BTCUSD_15m: 0.08, BTCUSD_30m: 0.12,
+  // 1m: bands that won >= 60% out-of-sample (BTC 60.8% ~62/day, gold 60.1% ~3.5/day)
+  BTCUSD: 0.08, XAUUSD: 0.12, XAUUSD_SPOT: 0.10,
+  // 5m/15m: 60% where reachable (gold 5m 60.7%), else the best tested band (~56-57%)
+  XAUUSD_5m: 0.12, XAUUSD_15m: 0.12, XAUUSD_30m: 0.12,
+  BTCUSD_5m: 0.08, BTCUSD_15m: 0.08, BTCUSD_30m: 0.12,
 };
 const TF_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000 };
 export const ML_MIN_BARS = 260;
