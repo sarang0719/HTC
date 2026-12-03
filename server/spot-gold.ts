@@ -15,6 +15,7 @@
  */
 import { sql } from "drizzle-orm";
 import { db } from "./db";
+import { fetchDukaMinuteBars } from "./dukascopy";
 
 const KEY = () => process.env.FINNHUB_API_KEY || "";
 export const spotGoldEnabled = () => Boolean(KEY());
@@ -23,7 +24,7 @@ export const FINNHUB_GOLD_SYMBOL = "OANDA:XAU_USD";
 export interface SpotBar { time: number; open: number; high: number; low: number; close: number; volume: number; trades: number }
 
 // ~7 trading days of 1m bars: the 30m spot model needs 150 closed 30m candles (~3.1 trading days)
-const MAX_BARS = 10000;
+const MAX_BARS = 20000;
 const KEEP_DAYS = 14;
 // Bars needed before XAUUSD switches to spot (override only for testing)
 // Switch only when the 1m spot AI model can run (it needs 260 closed bars) — never fall back to
@@ -120,10 +121,48 @@ async function saveClosedBars() {
   }
 }
 
+// History backfill from Dukascopy (real spot gold, the same data the spot models were trained on):
+// fills the last 13 days up to the last completed hour, never overwriting live OANDA candles.
+const backfill = { running: false, last_run: null as string | null, added: 0, fetched: 0, error: null as string | null };
+async function backfillFromDukascopy() {
+  if (backfill.running) return;
+  backfill.running = true;
+  try {
+    const hist = await fetchDukaMinuteBars("XAUUSD", KEEP_DAYS - 1);
+    const nowOpen = Math.floor(Date.now() / 60_000) * 60;
+    const cutoff = Math.floor(Date.now() / 1000) - KEEP_DAYS * 86400;
+    const have = new Set(bars.map(b => b.time));
+    const add = hist.filter(b => !have.has(b.time) && b.time < nowOpen && b.time >= cutoff);
+    if (add.length) {
+      bars.push(...add);
+      bars.sort((a, b) => a.time - b.time);
+      if (bars.length > MAX_BARS) bars.splice(0, bars.length - MAX_BARS);
+      htfCountCache.clear();
+      try {
+        await ensureTable();
+        for (let i = 0; i < add.length; i += 500) {
+          const chunk = add.slice(i, i + 500);
+          await db.execute(sql`INSERT INTO spot_gold_bars (time, open, high, low, close, ticks) VALUES ${sql.join(
+            chunk.map(b => sql`(${b.time}, ${b.open}, ${b.high}, ${b.low}, ${b.close}, ${b.trades})`), sql`, `)} ON CONFLICT (time) DO NOTHING`);
+        }
+      } catch (e: any) { lastDbError = `backfill save: ${e?.message || e}`; }
+    }
+    backfill.added += add.length; backfill.fetched = hist.length; backfill.error = null;
+    console.log(`[SpotGold] Dukascopy backfill: fetched ${hist.length} 1m bars, added ${add.length}`);
+  } catch (e: any) {
+    backfill.error = String(e?.message || e);
+    console.warn("[SpotGold] Dukascopy backfill failed:", backfill.error);
+  } finally {
+    backfill.running = false;
+    backfill.last_run = new Date().toISOString();
+  }
+}
+
 export function startSpotGoldFeed() {
   if (started || !spotGoldEnabled()) return;
   started = true;
-  loadSavedBars();
+  loadSavedBars().then(() => backfillFromDukascopy());
+  setInterval(backfillFromDukascopy, 6 * 3600_000);
   setInterval(saveClosedBars, 60_000);
   console.log("[SpotGold] real OANDA gold via Finnhub enabled (waiting for history before switching XAUUSD)");
 }
@@ -230,5 +269,6 @@ export function spotGoldStatus() {
     bars: bars.length, needed: READY_BARS,
     timeframes_on_spot: ["1m", "5m", "15m", "30m"].filter(tf => spotGoldReadyFor(tf)),
     last_tick_age_s: lastTick ? Math.round((Date.now() - lastTick.ts) / 1000) : null,
+    backfill: { ...backfill },
   };
 }

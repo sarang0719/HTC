@@ -232,7 +232,8 @@ export const ForexSessionBox: React.FC<ForexSessionBoxProps> = ({
           180d 15m Avg: <strong className="text-white">{sessionInfo.assetAvgMove}</strong> · Vol:{" "}
           <strong className="text-emerald-300">{sessionInfo.assetVolMult}</strong>
           {(() => {
-            const h = isBtcAsset ? sessionInfo.activeSlot.aiHitBtc : sessionInfo.activeSlot.aiHitGold;
+            // gold per-session hit rates were measured on PAXG; spot gold has no per-session figure yet
+            const h = isBtcAsset ? sessionInfo.activeSlot.aiHitBtc : null;
             return typeof h === "number" ? <> · AI 1m win: <strong className="text-sky-300">{h}%</strong></> : null;
           })()}
         </span>
