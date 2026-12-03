@@ -17,6 +17,7 @@ interface QuantEdgeModalProps {
   liveDirs?: Record<string, "BUY" | "SELL">;
   aiSignals?: Record<string, "BUY" | "SELL" | "WAIT">;
   aiStrong?: Record<string, boolean>;
+  aiIsLive?: Record<string, boolean>;
   showAiBotPopup: boolean;
   setShowAiBotPopup: (open: boolean) => void;
   isSoundEnabled: boolean;
@@ -69,6 +70,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
   liveDirs = {},
   aiSignals = {},
   aiStrong = {},
+  aiIsLive = {},
   showAiBotPopup,
   setShowAiBotPopup,
   isSoundEnabled,
@@ -369,8 +371,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               {(() => {
                 const k = (timeframe || "1m").toLowerCase();
                 const ai = aiSignals[k] || "WAIT";
-                const live = liveDirs[k];
-                return <>AI {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}{live ? ` · live ${live === "BUY" ? "▲" : "▼"}` : ""}</>;
+                return <>AI {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}{ai !== "WAIT" ? (aiIsLive[k] ? " · LIVE" : " · at open") : ""}</>;
               })()}
             </span>
           </div>
@@ -452,17 +453,15 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                   <span className="text-[8px] font-black uppercase text-muted-foreground">{tf}</span>
                   {(() => {
                     const ai = aiSignals[tfKeyLower] || "WAIT";
-                    const live = liveDirs[tfKeyLower];
+                    const isLive = aiIsLive[tfKeyLower];
                     return (
                       <>
-                        <span className={cn("text-[11px] font-black font-mono", ai === "BUY" ? "text-emerald-300" : ai === "SELL" ? "text-rose-300" : "text-amber-300")} title="AI signal for this candle (made at candle open)">
+                        <span className={cn("text-[11px] font-black font-mono", ai === "BUY" ? "text-emerald-300" : ai === "SELL" ? "text-rose-300" : "text-amber-300")} title={isLive ? "Live AI: from the price right now, where this candle closes (updates during the candle)" : "AI call made at this candle's open"}>
                           {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}{ai !== "WAIT" && aiStrong[tfKeyLower] ? " ✓" : ""}
                         </span>
-                        {live && (
-                          <span className="text-[8px] font-mono text-muted-foreground" title="Live move: price vs this candle's open">
-                            live {live === "BUY" ? "▲" : "▼"}
-                          </span>
-                        )}
+                        <span className="text-[8px] font-mono text-muted-foreground">
+                          {isLive ? <><span className="text-emerald-400 animate-pulse">●</span> live</> : "at open"}
+                        </span>
                       </>
                     );
                   })()}

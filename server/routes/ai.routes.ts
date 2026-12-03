@@ -7,6 +7,7 @@ import { isAuthenticated } from "../auth";
 import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
+import { runLiveCall, type LiveCall } from "../live-call";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1244,12 +1245,46 @@ async function runLockedPrediction(market: string, tf: string): Promise<{ status
   });
 }
 
+// ── LIVE intra-candle call (updates while the candle forms; see server/live-call.ts) ──
+const liveCache = new Map<string, { at: number; v: LiveCall | null }>();
+async function getLiveCall(market: string, tf: string): Promise<LiveCall | null> {
+  const m = market.toUpperCase(), t = tf.toLowerCase();
+  const key = `${m}:${t}`;
+  const hit = liveCache.get(key);
+  if (hit && Date.now() - hit.at < 2000) return hit.v;
+  let v: LiveCall | null = null;
+  try {
+    let app: string, bin: string, other: string;
+    if (["BTCUSD", "BTCUSDT"].includes(m)) { app = "BTCUSD"; bin = "BTCUSDT"; other = "PAXGUSDT"; }
+    else if (["XAUUSD", "GOLD"].includes(m) && spotGoldReady()) { app = "XAUUSD_SPOT"; bin = SPOT_GOLD_SYM; other = "BTCUSDT"; }
+    else return null;   // gold on PAXG: the live models were trained on real spot gold only
+    if (!loadMlModel(app, `${t}_live`)) return null;
+    const [b1, o1, h] = await withTimeout(Promise.all([
+      fetchMlBars(bin, 2000, "1m", 260), fetchMlBars(other, 2000, "1m", 260), fetchMlBars(bin, 15_000, t, 80),
+    ]), 5_000, "live bars");
+    if (b1 && o1 && h) v = runLiveCall(app, t, b1, o1, h);
+  } catch (e: any) { console.warn("[Live] call failed", m, t, e?.message || e); }
+  liveCache.set(key, { at: Date.now(), v });
+  return v;
+}
+
+router.get("/api/ai/live", predictLimiter, async (req: Request, res: Response) => {
+  const market = String(req.query.symbol || "BTCUSD").toUpperCase();
+  const tf = String(req.query.tf || "5m").toLowerCase();
+  const live = await getLiveCall(market, tf);
+  if (!live) return res.json({ symbol: market, tf, available: false });
+  res.json({ symbol: market, tf, available: true, ...live });
+});
+
 // ── ALL TIMEFRAMES: the exact locked call each timeframe shows when selected ──
 // Tiles and UP/DOWN indicators read this, so tapping a timeframe never "changes" its call.
 const ALL_TFS = ["1m", "5m", "15m", "30m"];
 router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || req.query.market || "XAUUSD").toUpperCase();
-  const results = await Promise.all(ALL_TFS.map(tf => runLockedPrediction(market, tf)));
+  const [results, lives] = await Promise.all([
+    Promise.all(ALL_TFS.map(tf => runLockedPrediction(market, tf))),
+    Promise.all(ALL_TFS.map(tf => getLiveCall(market, tf).catch(() => null))),
+  ]);
   const timeframes: Record<string, any> = {};
   ALL_TFS.forEach((tf, i) => {
     const { status, body: p } = results[i];
@@ -1272,6 +1307,9 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
       target_price: p.target_price,
       stop_loss: p.stop_loss,
       level_state: p.level_status?.state ?? null,
+      // live call for the price right now (null when this market/timeframe has no live model yet)
+      live: lives[i] ? { direction: lives[i]!.direction, strong: lives[i]!.strong, prob_up: lives[i]!.prob_up,
+        band_hit_rate_pct: lives[i]!.band_hit_rate_pct, updated_at: lives[i]!.updated_at, switches: lives[i]!.switches } : null,
     };
   });
   res.json({ symbol: market, generated_at: Date.now(), timeframes });

@@ -447,7 +447,7 @@ export default function MarketDetail() {
       return r.json();
     },
     enabled: Boolean(instrument?.symbol),
-    refetchInterval: 5000,
+    refetchInterval: 3000,   // live calls update while the candle forms
     refetchIntervalInBackground: false,
     staleTime: 2000,
   });
@@ -498,21 +498,30 @@ export default function MarketDetail() {
     } catch { return null; }
   }, [instrument?.symbol, sessionBucket, sessionCandles?.length, sessionCandles?.[sessionCandles.length - 1]?.time, liveVolatility?.ratio, (prediction as any)?.isHighVolatility]);
 
-  // AI signal per timeframe, fixed at candle open: BUY/SELL every candle, WAIT only when the
-  // Forex session box says WAIT (chop / spike / off-hours / closed). Strong calls (bands that
-  // tested at 60%+) are flagged separately with a check mark.
+  // AI signal per timeframe. Where a LIVE model exists (it answers "from the price right now, will
+  // this candle close higher or lower?") the signal follows it and can switch mid-candle; elsewhere it
+  // is the call made at candle open. WAIT only when the Forex session box says WAIT.
   const aiSignals = useMemo(() => {
     const out: Record<string, "BUY" | "SELL" | "WAIT"> = {};
     for (const tf of ["1m", "5m", "15m", "30m"]) {
       const a = allTf?.[tf];
       if (!a?.available) { out[tf] = "WAIT"; continue; }
-      out[tf] = sessionWait ? "WAIT" : (a.direction === "SELL" ? "SELL" : "BUY");
+      const dir = a.live?.direction || a.direction;
+      out[tf] = sessionWait ? "WAIT" : (dir === "SELL" ? "SELL" : "BUY");
     }
     return out;
   }, [allTfPred, sessionWait]);
   const aiStrong = useMemo(() => {
     const out: Record<string, boolean> = {};
-    for (const tf of ["1m", "5m", "15m", "30m"]) { const a = allTf?.[tf]; out[tf] = Boolean(a?.available && (a.signal === "BUY" || a.signal === "SELL")); }
+    for (const tf of ["1m", "5m", "15m", "30m"]) {
+      const a = allTf?.[tf];
+      out[tf] = Boolean(a?.available && (a.live ? a.live.strong : (a.signal === "BUY" || a.signal === "SELL")));
+    }
+    return out;
+  }, [allTfPred]);
+  const aiIsLive = useMemo(() => {
+    const out: Record<string, boolean> = {};
+    for (const tf of ["1m", "5m", "15m", "30m"]) out[tf] = Boolean(allTf?.[tf]?.live);
     return out;
   }, [allTfPred]);
   const frontSignal: "BUY" | "SELL" | "WAIT" = aiSignals[activeTfKey] || "WAIT";
@@ -2031,6 +2040,7 @@ export default function MarketDetail() {
           liveDirs={liveDirs}
           aiSignals={aiSignals}
           aiStrong={aiStrong}
+          aiIsLive={aiIsLive}
           showAiBotPopup={showAiBotPopup}
           setShowAiBotPopup={setShowAiBotPopup}
           isSoundEnabled={isSoundEnabled}
