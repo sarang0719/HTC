@@ -7,7 +7,7 @@ import { isAuthenticated } from "../auth";
 import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
-import { runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
+import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
 /** XAUUSD/GOLD use real spot gold ("XAUSPOT" virtual symbol) once the TwelveData feed is ready; PAXG otherwise. */
@@ -117,19 +117,21 @@ async function resolveLiveExecutionPrice(market: string, binSym: string, explici
 // Rule-engine walk-forward backtest (5,000 bars per market/timeframe): 49.5–52.1% next-candle hit rate
 const UNVERIFIED_BACKTEST_HIT_PCT = 52;
 
-/** App symbol that has a trained 1m LightGBM model, or null. */
+/** App symbol with a trained LightGBM model for this market/timeframe, or null. */
 function mlAppSymbol(market: string, tf = "1m"): { app: string; bin: string; other: string } | null {
   const m = market.toUpperCase();
-  if (["XAUUSD", "GOLD"].includes(m) && tf.toLowerCase() === "1m" && spotGoldReadyFor("1m")) return { app: "XAUUSD_SPOT", bin: SPOT_GOLD_SYM, other: "BTCUSDT" };
+  const t = tf.toLowerCase();
+  // Real spot gold: its own models (trained on spot), on spot candles, once that timeframe has enough history
+  if (["XAUUSD", "GOLD"].includes(m) && spotGoldReadyFor(t) && loadMlModel("XAUUSD_SPOT", t)) return { app: "XAUUSD_SPOT", bin: SPOT_GOLD_SYM, other: "BTCUSDT" };
   if (["XAUUSD", "GOLD", "PAXGUSD", "PAXGUSDT"].includes(m)) return { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
   if (["BTCUSD", "BTCUSDT"].includes(m)) return { app: "BTCUSD", bin: "BTCUSDT", other: "PAXGUSDT" };
   return null;
 }
 
-async function fetchMlBars(binSym: string, maxAgeMs = 2000, interval = "1m"): Promise<MlBar[] | null> {
+async function fetchMlBars(binSym: string, maxAgeMs = 2000, interval = "1m", minBars = 270): Promise<MlBar[] | null> {
   // limit 400 = Binance weight 2; cached 2s and shared by every viewer
   const k = await fetchBinanceKlinesFast(binSym, interval, 400, maxAgeMs);
-  if (!k || k.length < 270) return null;
+  if (!k || k.length < minBars) return null;
   // The model was trained on Binance taker flow; backup sources lack it → no ML call
   // (spot gold is its own model trained on TwelveData spot bars, so that source is allowed for it)
   const src = (k as any).source;
@@ -147,13 +149,15 @@ async function getMlPrediction(market: string, tf: string, candleOpenSec: number
   if (!["1m", "5m", "15m", "30m"].includes(tfl)) return null;
   let sym = mlAppSymbol(market, tfl);
   if (!sym) return null;
-  // Spot gold has a 1m model only; 5m/15m/30m gold use the PAXG-trained models on PAXG candles
-  if (tfl !== "1m" && ["XAUUSD", "GOLD"].includes(market.toUpperCase())) sym = { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
+  // Gold trades settle on spot once spot is live: a PAXG-trained call (tested ~50% on spot candles)
+  // may still show its lean while that timeframe builds spot history, but is never marked strong.
+  const paxgOnSpot = sym.app === "XAUUSD" && ["XAUUSD", "GOLD"].includes(market.toUpperCase()) && spotGoldReady();
+  const minBars = loadMlModel(sym.app, tfl)?.min_bars ?? 270;
   try {
     // BTC 1m v2 also uses ETH (cross-asset); the other models don't need it
     const needEth = sym.app === "BTCUSD" && tfl === "1m";
     const get = (maxAge: number) => Promise.all([
-      fetchMlBars(sym!.bin, maxAge, tfl), fetchMlBars(sym!.other, maxAge, tfl),
+      fetchMlBars(sym!.bin, maxAge, tfl, minBars), fetchMlBars(sym!.other, maxAge, tfl, minBars),
       needEth ? fetchMlBars("ETHUSDT", maxAge, tfl) : Promise.resolve(null),
     ]);
     let [bars, other, eth] = await get(2000);
@@ -165,6 +169,7 @@ async function getMlPrediction(market: string, tf: string, candleOpenSec: number
       if (!bars || !other || (needEth && !eth)) return null;
       ml = runMlPrediction(sym.app, bars, other, Date.now(), 0, eth || undefined, tfl);
     }
+    if (ml && paxgOnSpot) ml = { ...ml, actionable: false };
     return ml && ml.target_candle_open === candleOpenSec ? ml : null;
   } catch (e) {
     console.error("[ML] prediction failed", e);

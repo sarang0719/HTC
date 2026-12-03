@@ -22,7 +22,9 @@ export const FINNHUB_GOLD_SYMBOL = "OANDA:XAU_USD";
 
 export interface SpotBar { time: number; open: number; high: number; low: number; close: number; volume: number; trades: number }
 
-const MAX_BARS = 5000;
+// ~7 trading days of 1m bars: the 30m spot model needs 150 closed 30m candles (~3.1 trading days)
+const MAX_BARS = 10000;
+const KEEP_DAYS = 14;
 // Bars needed before XAUUSD switches to spot (override only for testing)
 // Switch only when the 1m spot AI model can run (it needs 260 closed bars) — never fall back to
 // the ~50% rule engine. Override only for testing.
@@ -77,7 +79,7 @@ async function ensureTable() {
 async function loadSavedBars() {
   try {
     await ensureTable();
-    const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400;
+    const cutoff = Math.floor(Date.now() / 1000) - KEEP_DAYS * 86400;
     const res: any = await db.execute(sql`SELECT time, open, high, low, close, ticks FROM spot_gold_bars WHERE time >= ${cutoff} ORDER BY time DESC LIMIT ${MAX_BARS}`);
     const rows: any[] = (res?.rows ?? res ?? []).slice().reverse();
     const saved: SpotBar[] = rows.map(r => ({
@@ -110,7 +112,7 @@ async function saveClosedBars() {
       lastSavedTime = b.time;
     }
     if (toSave.length && Math.random() < 0.02) {
-      await db.execute(sql`DELETE FROM spot_gold_bars WHERE time < ${Math.floor(Date.now() / 1000) - 7 * 86400}`);
+      await db.execute(sql`DELETE FROM spot_gold_bars WHERE time < ${Math.floor(Date.now() / 1000) - KEEP_DAYS * 86400}`);
     }
   } catch (e: any) {
     lastDbError = `save: ${e?.message || e}`;
@@ -150,14 +152,26 @@ export function getSpotGoldPrice(maxAgeMs = 30_000): number | undefined {
   return undefined;
 }
 
-/** True when spot history has enough CLOSED candles at this timeframe to run that tile on spot. */
-export function spotGoldReadyFor(interval: string, minBars = 40): boolean {
+/** Closed spot candles needed before a 5m/15m/30m tile switches to spot (its spot AI model needs 150). */
+export const SPOT_HTF_MIN_BARS = 155;
+const htfCountCache = new Map<number, { key: string; n: number }>();
+
+/** True when spot history has enough CLOSED candles at this timeframe for that tile's spot AI model. */
+export function spotGoldReadyFor(interval: string, minBars = SPOT_HTF_MIN_BARS): boolean {
   if (!spotGoldReady()) return false;
   const secs = TF_SECS[String(interval).toLowerCase()] || 60;
   if (secs === 60) return true;
   if (!bars.length) return false;
-  const spanSec = bars[bars.length - 1].time - bars[0].time;
-  return spanSec / secs >= minBars + 1;
+  // count distinct closed candles at this timeframe (market-closed gaps don't count)
+  const nowOpen = Math.floor(Date.now() / 1000 / secs) * secs;
+  const key = `${secs}:${nowOpen}:${bars.length}:${bars[0].time}`;
+  let n = htfCountCache.get(secs)?.key === key ? htfCountCache.get(secs)!.n : -1;
+  if (n < 0) {
+    n = 0; let prev = -1;
+    for (const b of bars) { const t = Math.floor(b.time / secs) * secs; if (t !== prev && t < nowOpen) { n++; prev = t; } }
+    htfCountCache.set(secs, { key, n });
+  }
+  return n >= minBars;
 }
 
 const TF_SECS: Record<string, number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400 };

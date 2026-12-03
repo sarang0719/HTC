@@ -21,7 +21,7 @@ export interface MlBar {
 interface CalRow { edge_min: number; edge_max: number; oos_hit_rate: number; n: number }
 interface MlModel {
   name: string; symbol: string; binance_symbol: string; other_binance_symbol: string; timeframe: string;
-  features: string[]; trees: any[]; calibration: CalRow[]; min_edge_actionable: number; trained_until: string;
+  features: string[]; trees: any[]; calibration: CalRow[]; min_edge_actionable: number; trained_until: string; min_bars?: number;
 }
 
 // Gold's 0.06–0.08 band tested at only ~54.8% (break-even 54.05%) → require a bigger edge there
@@ -234,7 +234,8 @@ export function runMlPrediction(
   tf = "1m"
 ): MlPrediction | null {
   const model = loadMlModel(appSymbol, tf);
-  if (!model || bars.length < ML_MIN_BARS) return null;
+  const minBars = model?.min_bars ?? ML_MIN_BARS;
+  if (!model || bars.length < minBars) return null;
   const tfMs = TF_MS[tf] || 60_000;
   const last = bars[bars.length - 1];
   const lastEnd = last.ts + tfMs;
@@ -244,7 +245,7 @@ export function runMlPrediction(
     if (lastEnd - nowMs <= previewSecs * 1000) provisional = true; // preview from the almost-closed bar
     else closed = bars.slice(0, -1);
   }
-  if (closed.length < ML_MIN_BARS) return null;
+  if (closed.length < minBars) return null;
   const window = closed.slice(-400);
   const oMap = new Map(otherBars.map(b => [b.ts, b]));
   const other = window.map(b => oMap.get(b.ts));
