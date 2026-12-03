@@ -170,7 +170,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
         }
         data-testid="ai-direction-banner"
       >
-        <span>AI DIRECTION · {timeframe}</span>
+        <span>LIVE · {timeframe}</span>
         <span>{stableBankDir === "BUY" ? "▲ UP" : "▼ DOWN"}</span>
       </div>
       <div className="flex flex-col gap-2 relative">

@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { ForexSessionBox } from "./ForexSessionBox";
 
 interface QuantEdgeModalProps {
+  liveDirs?: Record<string, "BUY" | "SELL">;
   showAiBotPopup: boolean;
   setShowAiBotPopup: (open: boolean) => void;
   isSoundEnabled: boolean;
@@ -63,6 +64,7 @@ const TileCountdown: React.FC<{ closeSec?: number }> = ({ closeSec }) => {
 };
 
 export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
+  liveDirs = {},
   showAiBotPopup,
   setShowAiBotPopup,
   isSoundEnabled,
@@ -360,7 +362,10 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               </span>
             </div>
             <span className="text-[11px] font-black uppercase tracking-tight">
-              {currentTfDir === "BUY" ? "▲ BUY (UP)" : "▼ SELL (DOWN)"}{isNoTrade ? " · WEAK" : " ✓ STRONG"}
+              {(() => {
+                const live = liveDirs[(timeframe || "1m").toLowerCase()] || currentTfDir;
+                return <>LIVE {live === "BUY" ? "▲ UP" : "▼ DOWN"} · AI {currentTfDir === "BUY" ? "▲" : "▼"}{isNoTrade ? "" : " ✓"}</>;
+              })()}
             </span>
           </div>
 
@@ -439,9 +444,19 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                   )}
                 >
                   <span className="text-[8px] font-black uppercase text-muted-foreground">{tf}</span>
-                  <span className="text-[9.5px] font-black font-mono">
-                    {sig === "BUY" ? "▲ BUY" : "▼ SELL"}{isActionable ? " ✓" : ""}
-                  </span>
+                  {(() => {
+                    const live = liveDirs[tfKeyLower] || sig;
+                    return (
+                      <>
+                        <span className={cn("text-[11px] font-black font-mono", live === "BUY" ? "text-emerald-300" : "text-rose-300")} title="Live move: price vs this candle's open">
+                          {live === "BUY" ? "▲ UP" : "▼ DOWN"}
+                        </span>
+                        <span className="text-[8px] font-mono text-muted-foreground" title="AI call made at this candle's open">
+                          AI {sig === "BUY" ? "▲" : "▼"}{isActionable ? " ✓" : ""}
+                        </span>
+                      </>
+                    );
+                  })()}
                   <TileCountdown closeSec={(mtfDetail as any)?.candle_close} />
 
                 </div>

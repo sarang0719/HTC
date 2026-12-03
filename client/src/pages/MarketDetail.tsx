@@ -468,6 +468,21 @@ export default function MarketDetail() {
     return () => { if (t1) clearTimeout(t1); if (t2) clearTimeout(t2); };
   }, [instrument?.symbol, refetchAllTf]);
 
+  // LIVE direction per timeframe: live price vs the price at that candle's open (its locked EP).
+  // Updates on every price tick. This reports the move in progress; the AI call stays separate.
+  const liveDirs = useMemo(() => {
+    const out: Record<string, "BUY" | "SELL"> = {};
+    for (const tf of ["1m", "5m", "15m", "30m"]) {
+      const a = allTf?.[tf];
+      const ep = Number(a?.entry_price);
+      if (!a?.available || !(ep > 0) || !(displayPrice > 0)) continue;
+      const diff = displayPrice - ep;
+      out[tf] = Math.abs(diff) / ep < 0.00002 ? (a.direction === "SELL" ? "SELL" : "BUY") : (diff > 0 ? "BUY" : "SELL");
+    }
+    return out;
+  }, [allTfPred, displayPrice]);
+  const activeTfKey = (timeframe || "1m").toLowerCase();
+
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
     const tfKey = cleanTf === "1h" || cleanTf === "60m" ? "1H" : (cleanTf === "4h" ? "1H" : cleanTf);
@@ -1926,7 +1941,7 @@ export default function MarketDetail() {
             timeframe={timeframe}
             setTimeframe={setTimeframe}
             setTradeDuration={setTradeDuration}
-            stableBankDir={aiConfluenceState.currentTfDir || stableBankDir}
+            stableBankDir={liveDirs[activeTfKey] || aiConfluenceState.currentTfDir || stableBankDir}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
             probUp={aiConfluenceState.probUp}
@@ -1977,6 +1992,7 @@ export default function MarketDetail() {
       {/* ── AI BOT POPUP (bottom-right floating, positioned above mobile order bar on small screens) ── */}
       <div className="fixed bottom-[176px] right-2.5 lg:bottom-4 lg:right-5 flex flex-col items-end gap-2 z-50">
         <QuantEdgeModal
+          liveDirs={liveDirs}
           showAiBotPopup={showAiBotPopup}
           setShowAiBotPopup={setShowAiBotPopup}
           isSoundEnabled={isSoundEnabled}
@@ -2050,7 +2066,7 @@ export default function MarketDetail() {
 
       {/* ── MOBILE TRADING BAR (v2.0 WITH LIVE AI PREDICTION PARITY) ── */}
       {(() => {
-        const mobDir = aiConfluenceState.currentTfDir || stableBankDir;
+        const mobDir = liveDirs[activeTfKey] || aiConfluenceState.currentTfDir || stableBankDir;
         const mobNoTrade = aiConfluenceState.isNoTrade;
         const mobConf = Math.round(aiConfluenceState.conf || 0);
         const mobLead = (prediction as any)?.earlyLead || null;
@@ -2076,7 +2092,7 @@ export default function MarketDetail() {
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {mobDir === "BUY" ? "AI ▲ UP" : "AI ▼ DOWN"}
+                  {mobDir === "BUY" ? "LIVE ▲ UP" : "LIVE ▼ DOWN"}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
@@ -2150,7 +2166,7 @@ export default function MarketDetail() {
                     data-testid="mobile-ai-chip-up"
                     className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-emerald-200 border-emerald-400/60"
                   >
-                    ▲ AI UP
+                    ▲ UP
                   </span>
                 )}
               </button>
@@ -2173,7 +2189,7 @@ export default function MarketDetail() {
                     data-testid="mobile-ai-chip-down"
                     className="mt-1 text-[9px] px-2 py-0.5 rounded-full font-black border bg-black/50 text-rose-200 border-rose-400/60"
                   >
-                    ▼ AI DOWN
+                    ▼ DOWN
                   </span>
                 )}
               </button>
