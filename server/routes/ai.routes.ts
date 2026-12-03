@@ -8,13 +8,15 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
-import { getSpotGoldKlines, getSpotGoldPrice, spotGoldReady } from "../spot-gold";
+import { getSpotGoldKlines, getSpotGoldPrice, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
 /** XAUUSD/GOLD use real spot gold ("XAUSPOT" virtual symbol) once the TwelveData feed is ready; PAXG otherwise. */
 export const SPOT_GOLD_SYM = "XAUSPOT";
-function goldSymFor(market: string): string {
+function goldSymFor(market: string, tf = "1m"): string {
   const m = market.toUpperCase();
-  return (m === "XAUUSD" || m === "GOLD") && spotGoldReady() ? SPOT_GOLD_SYM : "PAXGUSDT";
+  // Each timeframe moves to spot only once spot history covers it; until then that tile stays
+  // entirely on PAXG (candles, prices and the validated PAXG model) — never a half-switched mix.
+  return (m === "XAUUSD" || m === "GOLD") && spotGoldReadyFor(tf) ? SPOT_GOLD_SYM : "PAXGUSDT";
 }
 import { applyCandleLevels, applyConfirmationGate, computeMarketFlow, candleWindow, closedBarsOnly, getLock, lockKey, setLock } from "../candle-signal";
 
@@ -116,9 +118,9 @@ async function resolveLiveExecutionPrice(market: string, binSym: string, explici
 const UNVERIFIED_BACKTEST_HIT_PCT = 52;
 
 /** App symbol that has a trained 1m LightGBM model, or null. */
-function mlAppSymbol(market: string): { app: string; bin: string; other: string } | null {
+function mlAppSymbol(market: string, tf = "1m"): { app: string; bin: string; other: string } | null {
   const m = market.toUpperCase();
-  if (["XAUUSD", "GOLD"].includes(m) && spotGoldReady()) return { app: "XAUUSD_SPOT", bin: SPOT_GOLD_SYM, other: "BTCUSDT" };
+  if (["XAUUSD", "GOLD"].includes(m) && tf.toLowerCase() === "1m" && spotGoldReadyFor("1m")) return { app: "XAUUSD_SPOT", bin: SPOT_GOLD_SYM, other: "BTCUSDT" };
   if (["XAUUSD", "GOLD", "PAXGUSD", "PAXGUSDT"].includes(m)) return { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
   if (["BTCUSD", "BTCUSDT"].includes(m)) return { app: "BTCUSD", bin: "BTCUSDT", other: "PAXGUSDT" };
   return null;
@@ -143,10 +145,10 @@ async function fetchMlBars(binSym: string, maxAgeMs = 2000, interval = "1m"): Pr
 async function getMlPrediction(market: string, tf: string, candleOpenSec: number): Promise<MlPrediction | null> {
   const tfl = tf.toLowerCase();
   if (!["1m", "5m", "15m", "30m"].includes(tfl)) return null;
-  let sym = mlAppSymbol(market);
+  let sym = mlAppSymbol(market, tfl);
   if (!sym) return null;
-  // Spot gold has a 1m model only; 5m/15m/30m gold use the PAXG-trained models
-  if (tfl !== "1m" && sym.app === "XAUUSD_SPOT") sym = { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
+  // Spot gold has a 1m model only; 5m/15m/30m gold use the PAXG-trained models on PAXG candles
+  if (tfl !== "1m" && ["XAUUSD", "GOLD"].includes(market.toUpperCase())) sym = { app: "XAUUSD", bin: "PAXGUSDT", other: "BTCUSDT" };
   try {
     // BTC 1m v2 also uses ETH (cross-asset); the other models don't need it
     const needEth = sym.app === "BTCUSD" && tfl === "1m";
@@ -234,7 +236,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     let candles = req.body?.candles;
 
     const binSym = ["XAUUSD", "PAXGUSD", "PAXGUSDT", "GOLD"].includes(market)
-      ? goldSymFor(market)
+      ? goldSymFor(market, tf.toLowerCase() === "60m" ? "1h" : tf.toLowerCase())
       : (market === "BTCUSD" ? "BTCUSDT" : (market.endsWith("USDT") ? market : `${market}USDT`));
     const tfLower = tf.toLowerCase();
     const bInt = (tfLower === "1h" || tfLower === "60m")
@@ -434,7 +436,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         // Don't lock a fallback call while the trained model is just waiting for the exchange to
         // publish the just-closed candle (first ~10s): retry instead, so the candle's locked call
         // is the model's call, available at candle open.
-        const expectsMl = Boolean(mlAppSymbol(market)) && ["1m", "5m", "15m", "30m"].includes(tf.toLowerCase());
+        const expectsMl = Boolean(mlAppSymbol(market, tf)) && ["1m", "5m", "15m", "30m"].includes(tf.toLowerCase());
         const nowElapsed = Math.floor(Date.now() / 1000) - win.openSec;
         if (!expectsMl || data.ml_model || nowElapsed >= 10) setLock(key, data, win.closeSec);
         else data.pending_model = true;
@@ -761,7 +763,7 @@ export async function computeNodeQuantPrediction(market: string, tf: string, can
   const symUpper = (market || "XAUUSD").toUpperCase();
   const isGold = symUpper.includes("XAU") || symUpper.includes("GOLD") || symUpper.includes("PAXG");
   const isBtc = symUpper.includes("BTC");
-  const binSym = isGold ? goldSymFor(symUpper) : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
+  const binSym = isGold ? goldSymFor(symUpper, (tf || "1m").toLowerCase()) : (isBtc ? "BTCUSDT" : (symUpper.endsWith("USDT") ? symUpper : `${symUpper}USDT`));
 
   // Live L2 Order Book (2.5s normal / 1s pre-close force refresh — depth@500 is weight 25 on Binance)
   const obTtl = forceRefresh ? 1000 : 2500;

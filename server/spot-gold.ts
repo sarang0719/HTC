@@ -24,7 +24,14 @@ export interface SpotBar { time: number; open: number; high: number; low: number
 
 const MAX_BARS = 5000;
 // Bars needed before XAUUSD switches to spot (override only for testing)
-const READY_BARS = Math.max(2, Number(process.env.SPOT_GOLD_READY_BARS) || 60);
+// Switch only when the 1m spot AI model can run (it needs 260 closed bars) — never fall back to
+// the ~50% rule engine. Override only for testing.
+const READY_BARS = Math.max(2, Number(process.env.SPOT_GOLD_READY_BARS) || 270);
+// History must survive restarts, otherwise gold would keep flipping between feeds
+const persistentDb = () => {
+  const url = process.env.DATABASE_URL || "";
+  return (url && !url.includes("localhost")) || process.env.SPOT_GOLD_ALLOW_EPHEMERAL === "true";
+};
 const bars: SpotBar[] = []; // chronological 1m bars (time = open, seconds UTC)
 let lastTick: { price: number; ts: number } | null = null;
 let started = false;
@@ -131,7 +138,7 @@ export function isFxOpen(now = new Date()): boolean {
 
 /** True once XAUUSD should run on spot gold (key set, enough bars, live or market closed). */
 export function spotGoldReady(): boolean {
-  if (!spotGoldEnabled() || bars.length < READY_BARS) return false;
+  if (!spotGoldEnabled() || !persistentDb() || bars.length < READY_BARS) return false;
   if (!isFxOpen()) return true;
   return Boolean(lastTick && Date.now() - lastTick.ts < 5 * 60_000);
 }
@@ -141,6 +148,16 @@ export function getSpotGoldPrice(maxAgeMs = 30_000): number | undefined {
   if (!lastTick) return bars.length ? bars[bars.length - 1].close : undefined;
   if (Date.now() - lastTick.ts <= maxAgeMs || !isFxOpen()) return lastTick.price;
   return undefined;
+}
+
+/** True when spot history has enough CLOSED candles at this timeframe to run that tile on spot. */
+export function spotGoldReadyFor(interval: string, minBars = 40): boolean {
+  if (!spotGoldReady()) return false;
+  const secs = TF_SECS[String(interval).toLowerCase()] || 60;
+  if (secs === 60) return true;
+  if (!bars.length) return false;
+  const spanSec = bars[bars.length - 1].time - bars[0].time;
+  return spanSec / secs >= minBars + 1;
 }
 
 const TF_SECS: Record<string, number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400 };
@@ -194,5 +211,10 @@ export async function spotGoldDbInfo() {
 }
 
 export function spotGoldStatus() {
-  return { enabled: spotGoldEnabled(), ready: spotGoldReady(), bars: bars.length, needed: READY_BARS, last_tick_age_s: lastTick ? Math.round((Date.now() - lastTick.ts) / 1000) : null };
+  return {
+    enabled: spotGoldEnabled(), ready: spotGoldReady(), persistent_db: Boolean(persistentDb()),
+    bars: bars.length, needed: READY_BARS,
+    timeframes_on_spot: ["1m", "5m", "15m", "30m"].filter(tf => spotGoldReadyFor(tf)),
+    last_tick_age_s: lastTick ? Math.round((Date.now() - lastTick.ts) / 1000) : null,
+  };
 }
