@@ -128,7 +128,10 @@ async function backfillFromDukascopy() {
   if (backfill.running) return;
   backfill.running = true;
   try {
-    const hist = await fetchDukaMinuteBars("XAUUSD", KEEP_DAYS - 1);
+    // skip days already well covered (>= 1000 bars), so retries only fetch what is missing
+    const perDay = new Map<number, number>();
+    for (const b of bars) { const d = Math.floor(b.time / 86400) * 86400; perDay.set(d, (perDay.get(d) || 0) + 1); }
+    const hist = await fetchDukaMinuteBars("XAUUSD", KEEP_DAYS - 1, 1000, d => (perDay.get(d) || 0) >= 1000);
     const nowOpen = Math.floor(Date.now() / 60_000) * 60;
     const cutoff = Math.floor(Date.now() / 1000) - KEEP_DAYS * 86400;
     const have = new Set(bars.map(b => b.time));
@@ -162,7 +165,12 @@ export function startSpotGoldFeed() {
   if (started || !spotGoldEnabled()) return;
   started = true;
   loadSavedBars().then(() => backfillFromDukascopy());
-  setInterval(backfillFromDukascopy, 6 * 3600_000);
+  // retry every 20 min while history is short (throttled downloads), then every 6h
+  setInterval(() => {
+    const spanDays = bars.length ? (bars[bars.length - 1].time - bars[0].time) / 86400 : 0;
+    const due = !backfill.last_run || Date.now() - Date.parse(backfill.last_run) > (spanDays < 11 ? 20 * 60_000 : 6 * 3600_000);
+    if (due) backfillFromDukascopy();
+  }, 5 * 60_000);
   setInterval(saveClosedBars, 60_000);
   console.log("[SpotGold] real OANDA gold via Finnhub enabled (waiting for history before switching XAUUSD)");
 }

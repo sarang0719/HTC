@@ -11,7 +11,7 @@ export interface DukaBar { time: number; open: number; high: number; low: number
 const BASE = "https://datafeed.dukascopy.com/datafeed";
 
 async function fetchBi5(path: string): Promise<Uint8Array | null> {
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     try {
       const r = await fetch(`${BASE}/${path}`, { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(30_000) });
       if (r.status === 404) return null;
@@ -20,7 +20,7 @@ async function fetchBi5(path: string): Promise<Uint8Array | null> {
         return buf.length ? lzmaDecompress(buf) : new Uint8Array(0);
       }
     } catch { /* retry */ }
-    await new Promise(res => setTimeout(res, 1500 * (attempt + 1)));
+    await new Promise(res => setTimeout(res, 2500 * (attempt + 1)));   // Dukascopy throttles bursts (503)
   }
   return null;
 }
@@ -71,14 +71,16 @@ async function hourBars(symbol: string, day: Date, hour: number, div: number): P
  * Last `days` days of 1m spot candles up to the last completed hour.
  * Past days come from daily candle files (2 requests/day); today from hourly tick files.
  */
-export async function fetchDukaMinuteBars(symbol = "XAUUSD", days = 14, div = 1000): Promise<DukaBar[]> {
+export async function fetchDukaMinuteBars(symbol = "XAUUSD", days = 14, div = 1000, skipDay?: (dayStartSec: number) => boolean): Promise<DukaBar[]> {
   const now = new Date();
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const out: DukaBar[] = [];
   for (let i = days; i >= 1; i--) {
     const d = new Date(today.getTime() - i * 86400_000);
     if (d.getUTCDay() === 6) continue;              // Saturday: market closed all day
+    if (skipDay?.(d.getTime() / 1000)) continue;     // already have this day
     out.push(...await dayBars(symbol, d, div));
+    await new Promise(res => setTimeout(res, 800)); // be gentle: bursts get 503s
   }
   for (let h = 0; h < now.getUTCHours(); h++) out.push(...await hourBars(symbol, today, h, div));
   return out;
