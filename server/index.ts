@@ -30,7 +30,7 @@ app.use((_req, res, next) => {
 });
 
 // Fast-path health probes for Render edge proxy
-app.get("/health", (_req, res) => res.status(200).json({ status: "ok", timestamp: Date.now() }));
+app.get("/health", (_req, res) => res.status(200).json({ status: "ok", service: "HTC Trading Platform", timestamp: Date.now(), uptime: process.uptime() }));
 app.get("/ping", (_req, res) => res.status(200).send("pong"));
 
 // Rate limiting
