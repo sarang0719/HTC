@@ -3,16 +3,12 @@ import { useMemo, memo, useEffect, useRef, useState } from "react";
 // XAUUSD/GOLD chart follows the server's gold feed: real spot gold (OANDA:XAUUSD) when the
 // TwelveData spot feed is active, PAXG otherwise — so the chart always matches AI prices and settlement.
 let goldChartSymbol: string | null = null;
-let goldChartPromise: Promise<string> | null = null;
+/** Ask the server which gold feed is live. Always re-fetched: the feed can switch while the page is open. */
 function loadGoldChartSymbol(): Promise<string> {
-  if (goldChartSymbol) return Promise.resolve(goldChartSymbol);
-  if (!goldChartPromise) {
-    goldChartPromise = fetch("/api/gold-source")
-      .then(r => (r.ok ? r.json() : null))
-      .then(j => (goldChartSymbol = (j && typeof j.chart_symbol === "string" ? j.chart_symbol : "BINANCE:PAXGUSDT")))
-      .catch(() => (goldChartSymbol = "BINANCE:PAXGUSDT"));
-  }
-  return goldChartPromise;
+  return fetch("/api/gold-source")
+    .then(r => (r.ok ? r.json() : null))
+    .then(j => (goldChartSymbol = (j && typeof j.chart_symbol === "string" ? j.chart_symbol : (goldChartSymbol || "BINANCE:PAXGUSDT"))))
+    .catch(() => goldChartSymbol || "BINANCE:PAXGUSDT");
 }
 
 // ── Symbol mapping: internal → TradingView ────────────────────────────────
@@ -118,12 +114,16 @@ function TradingViewChart({
   const containerRef = useRef<HTMLDivElement>(null);
   const isGold = ["XAUUSD", "GOLD"].includes(String(symbol || "").toUpperCase());
   const [goldSym, setGoldSym] = useState<string | null>(isGold ? goldChartSymbol : null);
+  // Re-check every 60s so the chart follows the server's gold feed (PAXG <-> OANDA spot) and
+  // always shows the same market the AI predicts and trades settle on.
   useEffect(() => {
-    if (!isGold || goldSym) return;
+    if (!isGold) return;
     let alive = true;
-    loadGoldChartSymbol().then(s => { if (alive) setGoldSym(s); });
-    return () => { alive = false; };
-  }, [isGold, goldSym]);
+    const check = () => loadGoldChartSymbol().then(s => { if (alive) setGoldSym(prev => (prev === s ? prev : s)); });
+    check();
+    const id = setInterval(check, 60_000);
+    return () => { alive = false; clearInterval(id); };
+  }, [isGold]);
   const tvSym = isGold ? (goldSym || "") : resolveTradingViewSymbol(symbol);
   const tvInterval = TV_INTERVAL[timeframe] ?? TV_INTERVAL[timeframe.toLowerCase()] ?? "1";
 
