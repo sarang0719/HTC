@@ -147,3 +147,11 @@ export async function getRealAccuracy(market: string) {
   statsCache.set(m, { at: Date.now(), v });
   return v;
 }
+
+/** Latest scored results (for auditing every number on screen). */
+export async function getRecentOutcomes(market: string, limit = 50) {
+  await ensureTable();
+  const res: any = await db.execute(sql`SELECT market, tf, candle_open, kind, at_sec, direction, strong, entry, close, win, created_at
+    FROM ai_signal_outcomes WHERE market = ${market.toUpperCase()} ORDER BY candle_open DESC, at_sec DESC LIMIT ${Math.min(500, Math.max(1, limit))}`);
+  return res?.rows ?? res ?? [];
+}
