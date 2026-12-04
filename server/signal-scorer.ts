@@ -172,3 +172,21 @@ export async function getRecentOutcomes(market: string, limit = 50) {
     FROM ai_signal_outcomes WHERE market = ${market.toUpperCase()} ORDER BY candle_open DESC, at_sec DESC LIMIT ${Math.min(500, Math.max(1, limit))}`);
   return res?.rows ?? res ?? [];
 }
+
+/** Live paper test: $100 start, fixed $2 per trade, 85% payout, every TOP SETUP traded automatically. */
+export async function getPaperTest(market: string, start = 100, stake = 2, payout = 0.85) {
+  await ensureTable();
+  const res: any = await db.execute(sql`SELECT tf, candle_open, direction, entry, close, win FROM ai_signal_outcomes
+    WHERE market = ${market.toUpperCase()} AND kind = 'setup' ORDER BY candle_open ASC LIMIT 5000`);
+  const rows: any[] = res?.rows ?? res ?? [];
+  let bal = start, wins = 0, peak = start, maxDd = 0;
+  const trades = rows.map(r => {
+    bal += r.win ? stake * payout : -stake; if (r.win) wins++;
+    peak = Math.max(peak, bal); maxDd = Math.max(maxDd, peak - bal);
+    return { tf: r.tf, candle_open: Number(r.candle_open), direction: r.direction, entry: Number(r.entry), close: Number(r.close), win: Boolean(r.win), balance: Number(bal.toFixed(2)) };
+  });
+  return { market: market.toUpperCase(), start, stake, payout_pct: payout * 100, trades: trades.length, wins,
+    hit_pct: trades.length ? Number(((wins / trades.length) * 100).toFixed(1)) : null,
+    balance: Number(bal.toFixed(2)), max_drawdown: Number(maxDd.toFixed(2)), recent: trades.slice(-20).reverse(),
+    note: "Real live candles only. Every top setup is taken automatically at the candle open and settled at its close." };
+}

@@ -8,7 +8,7 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
-import { startSignalScorer, getRealAccuracy, getRecentOutcomes } from "../signal-scorer";
+import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest } from "../signal-scorer";
 import { btcTopSetup, goldReversalSetup, SETUP_TFS, type TopSetup } from "../setups";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
@@ -1291,6 +1291,11 @@ async function getLiveCall(market: string, tf: string): Promise<LiveCall | null>
 
 router.get("/api/ai/real-accuracy", async (req: Request, res: Response) => {
   try { res.json(await getRealAccuracy(String(req.query.symbol || "BTCUSD"))); }
+  catch (e: any) { res.status(500).json({ message: e?.message || "failed" }); }
+});
+
+router.get("/api/ai/paper-test", async (req: Request, res: Response) => {
+  try { res.json(await getPaperTest(String(req.query.symbol || "BTCUSD"))); }
   catch (e: any) { res.status(500).json({ message: e?.message || "failed" }); }
 });
 
