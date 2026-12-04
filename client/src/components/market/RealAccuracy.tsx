@@ -1,0 +1,74 @@
+import { useQuery } from "@tanstack/react-query";
+import { cn } from "@/lib/utils";
+
+/** TRUE accuracy of the AI signals: scored on real candle closes like trades settle, stored in the database. */
+export function useRealAccuracy(symbol?: string) {
+  return useQuery<any>({
+    queryKey: ["/api/ai/real-accuracy", symbol],
+    queryFn: async () => {
+      const r = await fetch(`/api/ai/real-accuracy?symbol=${encodeURIComponent(symbol || "")}`);
+      if (!r.ok) throw new Error("accuracy failed");
+      return r.json();
+    },
+    enabled: Boolean(symbol),
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  });
+}
+
+const tone = (pct: number | null | undefined, n: number, be: number) =>
+  pct == null || n < 20 ? "text-muted-foreground" : pct >= be ? "text-emerald-400" : "text-rose-400";
+const fmt = (pct: number | null | undefined, n: number) => (pct == null ? "—" : `${pct}%`) + ` (${n})`;
+
+/** One line under the AI signal: on-screen signal accuracy + ✓ calls for this timeframe. */
+export function RealAccuracyLine({ symbol, timeframe }: { symbol?: string; timeframe: string }) {
+  const { data } = useRealAccuracy(symbol);
+  const t = data?.timeframes?.[(timeframe || "1m").toLowerCase()];
+  const be = Number(data?.breakeven_pct ?? 54.05);
+  if (!t) return null;
+  return (
+    <div className="mb-2 -mt-1 px-2.5 text-[10px] font-mono text-muted-foreground flex items-center justify-between" data-testid="real-accuracy-line"
+      title="Real results of the AI signal on this site, scored against actual candle closes exactly like trades settle">
+      <span>REAL ACCURACY · signal <b className={tone(t.shown.hit_pct, t.shown.n, be)}>{fmt(t.shown.hit_pct, t.shown.n)}</b></span>
+      <span>✓ <b className={tone(t.strong_calls.hit_pct, t.strong_calls.n, be)}>{fmt(t.strong_calls.hit_pct, t.strong_calls.n)}</b> · BE {be}%</span>
+    </div>
+  );
+}
+
+/** Full table for the prediction box: every timeframe. */
+export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
+  const { data } = useRealAccuracy(symbol);
+  const be = Number(data?.breakeven_pct ?? 54.05);
+  const tfs = ["1m", "5m", "15m", "30m"];
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-2" data-testid="real-accuracy-panel">
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Real accuracy · {symbol} (true results)</span>
+        <span className="text-[10px] font-mono text-muted-foreground border border-white/10 rounded px-1 py-0.5" title="Win rate needed to break even at an 85% payout">BE {be}%</span>
+      </div>
+      <div className="grid grid-cols-5 gap-x-2 text-[10px] font-mono">
+        <span className="text-muted-foreground/70">TF</span>
+        <span className="text-muted-foreground/70" title="Signal shown on screen, sampled during each candle, scored at the candle close">Signal</span>
+        <span className="text-muted-foreground/70">Last 24h</span>
+        <span className="text-muted-foreground/70">Last 100</span>
+        <span className="text-muted-foreground/70" title="Strong calls (✓) made at candle open">✓ calls</span>
+        {tfs.map(tf => {
+          const t = data?.timeframes?.[tf];
+          if (!t) return <span key={tf} className="col-span-5 text-muted-foreground/60">{tf}: —</span>;
+          return (
+            <div key={tf} className="contents">
+              <span className="text-white/80">{tf}</span>
+              <span className={cn("font-bold", tone(t.shown.hit_pct, t.shown.n, be))}>{fmt(t.shown.hit_pct, t.shown.n)}</span>
+              <span className={tone(t.shown.hit_pct_24h, t.shown.n_24h, be)}>{fmt(t.shown.hit_pct_24h, t.shown.n_24h)}</span>
+              <span className={tone(t.shown.last100_hit_pct, t.shown.last100_n, be)}>{fmt(t.shown.last100_hit_pct, t.shown.last100_n)}</span>
+              <span className={cn("font-bold", tone(t.strong_calls.hit_pct, t.strong_calls.n, be))}>{fmt(t.strong_calls.hit_pct, t.strong_calls.n)}</span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="mt-1 text-[9px] text-muted-foreground/70">
+        Every result is a real candle on this site, scored at its close exactly like trades settle (count in brackets). Green = above break-even. Fewer than 20 results = grey (too early to judge).
+      </div>
+    </div>
+  );
+}

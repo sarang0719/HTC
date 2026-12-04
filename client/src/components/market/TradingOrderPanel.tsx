@@ -1,3 +1,4 @@
+import { RealAccuracyLine } from "./RealAccuracy";
 import React from "react";
 import { PlusCircle, MinusCircle, Landmark } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,7 @@ interface TradingOrderPanelProps {
   probUp?: number | null;
   probDown?: number | null;
   frontSignal?: "BUY" | "SELL" | "WAIT";
+  marketSymbol?: string;
   waitReason?: string | null;
   prediction: any;
   placeTradePending: boolean;
@@ -57,6 +59,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
   probUp = null,
   probDown = null,
   frontSignal = "WAIT",
+  marketSymbol,
   waitReason = null,
   prediction,
   placeTradePending,
@@ -179,6 +182,7 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
         <span>AI SIGNAL · {timeframe}</span>
         <span>{frontSignal === "BUY" ? "▲ BUY" : frontSignal === "SELL" ? "▼ SELL" : `⏸ WAIT${waitReason ? ` · ${waitReason}` : ""}`}</span>
       </div>
+      <RealAccuracyLine symbol={marketSymbol} timeframe={timeframe} />
       <div className="flex flex-col gap-2 relative">
         <button
           disabled={placeTradePending}

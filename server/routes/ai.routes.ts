@@ -8,8 +8,9 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
+import { startSignalScorer, getRealAccuracy } from "../signal-scorer";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
-import { getSpotGoldKlines, getSpotGoldPrice, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
+import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
 /** XAUUSD/GOLD use real spot gold ("XAUSPOT" virtual symbol) once the TwelveData feed is ready; PAXG otherwise. */
 export const SPOT_GOLD_SYM = "XAUSPOT";
@@ -1287,6 +1288,11 @@ async function getLiveCall(market: string, tf: string): Promise<LiveCall | null>
   return v;
 }
 
+router.get("/api/ai/real-accuracy", async (req: Request, res: Response) => {
+  try { res.json(await getRealAccuracy(String(req.query.symbol || "BTCUSD"))); }
+  catch (e: any) { res.status(500).json({ message: e?.message || "failed" }); }
+});
+
 router.get("/api/ai/live", predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || "BTCUSD").toUpperCase();
   const tf = String(req.query.tf || "5m").toLowerCase();
@@ -1456,4 +1462,34 @@ export function startCandleOpenScheduler() {
     }
   }, 1000);
   console.log("[CandleScheduler] locked calls computed at every candle open for", SCHEDULED_MARKETS.join(", "));
+
+  // TRUE accuracy: score what users see against real candle closes (saved in the database)
+  const openCall = (market: string, tf: string, openSec: number) => {
+    const l: any = getLock(lockKey(market, tf, openSec));
+    if (!l?.signal) return null;
+    return { direction: (l.constant_direction === "SELL" ? "SELL" : "BUY") as "BUY" | "SELL", strong: l.signal === "BUY" || l.signal === "SELL" };
+  };
+  const binFor = (market: string, tf: string) => (market === "BTCUSD" ? "BTCUSDT" : goldSymFor(market, tf));
+  startSignalScorer({
+    markets: ["BTCUSD", "XAUUSD"],
+    timeframes: [{ tf: "1m", secs: 60 }, { tf: "5m", secs: 300 }, { tf: "15m", secs: 900 }, { tf: "30m", secs: 1800 }],
+    isOpen: (m) => m === "BTCUSD" || isFxOpen(),
+    getOpenCall: openCall,
+    getShown: async (m, tf) => {
+      const live = await getLiveCall(m, tf).catch(() => null);
+      if (live) return { direction: live.direction, strong: live.strong };
+      const secs = tf === "1m" ? 60 : parseInt(tf, 10) * 60;
+      return openCall(m, tf, Math.floor(Date.now() / 1000 / secs) * secs);
+    },
+    getPrice: async (m) => {
+      const k: any[] | null = await fetchBinanceKlinesFast(binFor(m, "1m"), "1m", 2, 1500);
+      const px = k?.length ? Number(k[k.length - 1].close) : NaN;
+      return isFinite(px) && px > 0 ? px : null;
+    },
+    getCandle: async (m, tf, openSec) => {
+      const k: any[] | null = await fetchBinanceKlinesFast(binFor(m, tf), tf, 5, 0);
+      const b = k?.find((x: any) => Number(x.time) === openSec);
+      return b ? { open: Number(b.open), close: Number(b.close) } : null;
+    },
+  });
 }

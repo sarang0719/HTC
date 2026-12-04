@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { RealAccuracyLine } from "@/components/market/RealAccuracy";
 import { getLiveForexSessionAssessment } from "@/lib/forex-sessions";
 import { useRoute, Link } from "wouter";
 import AppShell from "@/components/AppShell";
@@ -1994,6 +1995,7 @@ export default function MarketDetail() {
             stableBankDir={frontSignal === "SELL" ? "SELL" : "BUY"}
             frontSignal={frontSignal}
             waitReason={null}
+            marketSymbol={instrument?.symbol}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
             probUp={aiConfluenceState.probUp}
@@ -2134,6 +2136,7 @@ export default function MarketDetail() {
 
         return (
           <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-card/95 backdrop-blur-xl border-t border-white/10 px-3 pt-2.5 pb-6 flex flex-col gap-2 shadow-[0_-10px_40px_rgba(0,0,0,0.6)]">
+            <RealAccuracyLine symbol={instrument?.symbol} timeframe={timeframe} />
             {/* Live AI Status Banner + MTF Summary */}
             <div
               onClick={handleOpenBotPopup}
