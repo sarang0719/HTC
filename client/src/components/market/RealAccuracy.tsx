@@ -1,5 +1,33 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { cn } from "@/lib/utils";
+import { toast } from "@/hooks/use-toast";
+
+// announce each new top setup once (the banner is rendered in more than one place)
+const announced = new Set<string>();
+function announceSetup(st: any) {
+  const key = `${st.market}|${st.tf}|${st.candle_open}`;
+  if (announced.has(key) || Date.now() / 1000 > st.candle_open + 60) return;
+  announced.add(key);
+  toast({ title: `🎯 ${st.name} · ${st.market} ${st.tf} · ${st.direction}`, description: setupWhy(st) });
+  try { navigator.vibrate?.([120, 60, 120]); } catch { /* not supported */ }
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    const ctx = new Ctx(); const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.frequency.value = st.direction === "BUY" ? 880 : 520; g.gain.value = 0.08;
+    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.25);
+  } catch { /* audio blocked until the user taps the page */ }
+}
+/** Plain-language reason for the setup. */
+function setupWhy(st: any): string {
+  if (st.tf === "15m") {
+    const m = /candle ([\d.]+)× normal size, body (\d+)% (green|red)/.exec(st.rule || "");
+    return m
+      ? `The last 15-minute candle was a big ${m[3]} candle (${m[1]}× normal size, ${m[2]}% body). After a spike like this gold often pulls back, so ${st.direction} this candle.`
+      : `Big 15-minute candle just closed — gold often pulls back after a spike, so ${st.direction} this candle.`;
+  }
+  return `The AI's confidence for this candle is in its top band (${st.rule}).`;
+}
 
 /** TRUE accuracy of the AI signals: scored on real candle closes like trades settle, stored in the database. */
 export function useRealAccuracy(symbol?: string) {
@@ -43,8 +71,9 @@ export function TopSetupBanner({ symbol }: { symbol?: string }) {
     enabled: Boolean(symbol), refetchInterval: 4000, staleTime: 2000,
   });
   const { data: acc } = useRealAccuracy(symbol);
+  const st = data?.setup;
+  useEffect(() => { if (st) announceSetup(st); }, [st?.candle_open, st?.market]);
   if (!data?.timeframe) return null;
-  const st = data.setup;
   const live = acc?.timeframes?.[data.timeframe]?.top_setup;
   const be = Number(acc?.breakeven_pct ?? 54.05);
   const liveTxt = live ? <>live <b className={tone(live.hit_pct, live.n, be)}>{fmt(live.hit_pct, live.n)}</b></> : null;
@@ -67,6 +96,12 @@ export function TopSetupBanner({ symbol }: { symbol?: string }) {
       <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] text-white/70">
         <span>{st.name} · tested {st.tested_hit_pct}%</span>
         <span>{liveTxt}</span>
+      </div>
+      <div className="mt-1 text-[10px] leading-snug text-white/85" data-testid="top-setup-why">
+        <b>Why:</b> {setupWhy(st)}
+      </div>
+      <div className="mt-0.5 text-[10px] leading-snug text-white/85">
+        <b>How:</b> {st.direction} at this candle's open, hold until it closes ({st.tf}). One trade, same small size.
       </div>
     </div>
   );
