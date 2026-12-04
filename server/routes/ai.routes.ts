@@ -1481,8 +1481,7 @@ export function startCandleOpenScheduler() {
     isOpen: (m) => m === "BTCUSD" || isFxOpen(),
     getOpenCall: openCall,
     getShown: async (m, tf) => {
-      const live = await getLiveCall(m, tf).catch(() => null);
-      if (live) return { direction: live.direction, strong: live.strong };
+      // the on-screen signal is the call made at candle open (fixed for the whole candle)
       const secs = tf === "1m" ? 60 : parseInt(tf, 10) * 60;
       return openCall(m, tf, Math.floor(Date.now() / 1000 / secs) * secs);
     },

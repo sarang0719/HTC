@@ -504,15 +504,16 @@ export default function MarketDetail() {
     } catch { return null; }
   }, [instrument?.symbol, sessionBucket, sessionCandles?.length, sessionCandles?.[sessionCandles.length - 1]?.time, liveVolatility?.ratio, (prediction as any)?.isHighVolatility]);
 
-  // AI signal per timeframe: always BUY or SELL (no WAIT). Where a LIVE model exists it follows the
-  // live call and can switch mid-candle; elsewhere it is the call made at candle open. If a timeframe
-  // is briefly unavailable (network), the last known direction is kept.
+  // AI signal per timeframe: always BUY or SELL (no WAIT), fixed for the whole candle (the call made
+  // at candle open). The mid-candle switching call scored worse in real live results (it reached the
+  // screen seconds late and flipped often), so it no longer drives the signal. If a timeframe is
+  // briefly unavailable (network), the last known direction is kept.
   const lastAiDirRef = useRef<Record<string, "BUY" | "SELL">>({});
   const aiSignals = useMemo(() => {
     const out: Record<string, "BUY" | "SELL" | "WAIT"> = {};
     for (const tf of ["1m", "5m", "15m", "30m"]) {
       const a = allTf?.[tf];
-      const dir = a?.available ? (a.live?.direction || a.direction) : lastAiDirRef.current[tf];
+      const dir = a?.available ? a.direction : lastAiDirRef.current[tf];
       const d: "BUY" | "SELL" = dir === "SELL" ? "SELL" : "BUY";
       lastAiDirRef.current[tf] = d;
       out[tf] = d;
@@ -523,13 +524,13 @@ export default function MarketDetail() {
     const out: Record<string, boolean> = {};
     for (const tf of ["1m", "5m", "15m", "30m"]) {
       const a = allTf?.[tf];
-      out[tf] = Boolean(a?.available && (a.live ? a.live.strong : (a.signal === "BUY" || a.signal === "SELL")));
+      out[tf] = Boolean(a?.available && (a.signal === "BUY" || a.signal === "SELL"));
     }
     return out;
   }, [allTfPred]);
   const aiIsLive = useMemo(() => {
     const out: Record<string, boolean> = {};
-    for (const tf of ["1m", "5m", "15m", "30m"]) out[tf] = Boolean(allTf?.[tf]?.live);
+    for (const tf of ["1m", "5m", "15m", "30m"]) out[tf] = false; // signal is the candle-open call
     return out;
   }, [allTfPred]);
   const frontSignal: "BUY" | "SELL" | "WAIT" = aiSignals[activeTfKey] || "BUY";
