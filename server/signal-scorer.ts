@@ -76,9 +76,7 @@ export function startSignalScorer(deps: ScorerDeps) {
           try {
             const [s, px] = await Promise.all([deps.getShown(market, tf), deps.getPrice(market)]);
             if (s && px) pending.set(sk, { market, tf, openSec: open, closeSec: open + secs, kind: "shown", atSec: at, direction: s.direction, strong: s.strong, entry: px });
-            // same moment, same price: what holding the candle-open call would have scored (fair comparison)
-            const oc = deps.getOpenCall(market, tf, open);
-            if (oc && px) pending.set(`${sk}|hold`, { market, tf, openSec: open, closeSec: open + secs, kind: "hold", atSec: at, direction: oc.direction, strong: oc.strong, entry: px });
+            // ("hold" rows are no longer written: the shown signal IS the candle-open call now)
           } catch { /* skip this sample */ }
         }
       }
@@ -112,12 +110,12 @@ export function startSignalScorer(deps: ScorerDeps) {
     }
   }, 2000);
 
-  // keep 90 days
-  setInterval(() => { db.execute(sql`DELETE FROM ai_signal_outcomes WHERE created_at < now() - interval '90 days'`).catch(() => {}); }, 6 * 3600_000);
+  // keep 30 days
+  setInterval(() => { db.execute(sql`DELETE FROM ai_signal_outcomes WHERE created_at < now() - interval '30 days'`).catch(() => {}); }, 6 * 3600_000);
   console.log("[Scorer] real-time signal accuracy tracking started");
 }
 
-/** Accuracy per timeframe: all time (90d), last 24h, last 100, ✓ strong calls, on-screen signal. */
+/** Accuracy per timeframe: all time (30d), last 24h, last 100, ✓ strong calls, on-screen signal. */
 export async function getRealAccuracy(market: string) {
   const m = market.toUpperCase();
   const hit = statsCache.get(m);
@@ -160,7 +158,7 @@ export async function getRealAccuracy(market: string) {
   const overall = { shown: { n: allShown.n, hit_pct: pct(allShown.w, allShown.n), n_24h: allShown.n24, hit_pct_24h: pct(allShown.w24, allShown.n24) },
     strong_calls: { n: allStrong.n, hit_pct: pct(allStrong.w, allStrong.n) },
     top_setup: { n: allSetup.n, hit_pct: pct(allSetup.w, allSetup.n) } };
-  const v = { market: m, breakeven_pct: 54.05, source: "real-time only (live candles on this site, no backtest)", overall, note: "Scored against real candle closes exactly like trades settle; ties excluded; stored in the database (90 days).", timeframes: out };
+  const v = { market: m, breakeven_pct: 54.05, source: "real-time only (live candles on this site, no backtest)", overall, note: "Scored against real candle closes exactly like trades settle; ties excluded; stored in the database (30 days).", timeframes: out };
   statsCache.set(m, { at: Date.now(), v });
   return v;
 }

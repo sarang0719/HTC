@@ -1346,10 +1346,9 @@ router.get("/api/ai/setup", predictLimiter, async (req: Request, res: Response) 
 
 router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || req.query.market || "XAUUSD").toUpperCase();
-  const [results, lives] = await Promise.all([
-    Promise.all(ALL_TFS.map(tf => runLockedPrediction(market, tf))),
-    Promise.all(ALL_TFS.map(tf => getLiveCall(market, tf).catch(() => null))),
-  ]);
+  // The on-screen signal is the candle-open call; the mid-candle live model is no longer computed
+  // here (it scored worse live and cost a 1s-kline fetch + 4 model runs per request).
+  const results = await Promise.all(ALL_TFS.map(tf => runLockedPrediction(market, tf)));
   const timeframes: Record<string, any> = {};
   ALL_TFS.forEach((tf, i) => {
     const { status, body: p } = results[i];
@@ -1373,8 +1372,7 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
       stop_loss: p.stop_loss,
       level_state: p.level_status?.state ?? null,
       // live call for the price right now (null when this market/timeframe has no live model yet)
-      live: lives[i] ? { direction: lives[i]!.direction, strong: lives[i]!.strong, prob_up: lives[i]!.prob_up,
-        band_hit_rate_pct: lives[i]!.band_hit_rate_pct, updated_at: lives[i]!.updated_at, switches: lives[i]!.switches } : null,
+      live: null,
     };
   });
   const setup = await getTopSetup(market).catch(() => null);
