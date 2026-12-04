@@ -43,9 +43,16 @@ export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
   return (
     <div className="rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-2" data-testid="real-accuracy-panel">
       <div className="flex items-center justify-between mb-1">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Real accuracy · {symbol} (true results)</span>
+        <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Real accuracy · {symbol} (live only, no backtest)</span>
         <span className="text-[10px] font-mono text-muted-foreground border border-white/10 rounded px-1 py-0.5" title="Win rate needed to break even at an 85% payout">BE {be}%</span>
       </div>
+      {data?.overall && (
+        <div className="mb-1 flex items-center justify-between text-[11px] font-mono">
+          <span className="text-white/80 font-bold">OVERALL</span>
+          <span>signal <b className={tone(data.overall.shown.hit_pct, data.overall.shown.n, be)}>{fmt(data.overall.shown.hit_pct, data.overall.shown.n)}</b>
+            {" · "}✓ <b className={tone(data.overall.strong_calls.hit_pct, data.overall.strong_calls.n, be)}>{fmt(data.overall.strong_calls.hit_pct, data.overall.strong_calls.n)}</b></span>
+        </div>
+      )}
       <div className="grid grid-cols-5 gap-x-2 text-[10px] font-mono">
         <span className="text-muted-foreground/70">TF</span>
         <span className="text-muted-foreground/70" title="Signal shown on screen, sampled during each candle, scored at the candle close">Signal</span>
@@ -69,6 +76,26 @@ export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
       <div className="mt-1 text-[9px] text-muted-foreground/70">
         Every result is a real candle on this site, scored at its close exactly like trades settle (count in brackets). Green = above break-even. Fewer than 20 results = grey (too early to judge).
       </div>
+    </div>
+  );
+}
+
+/** Full-width strip at the top: overall real score across all timeframes (live results only, no backtest). */
+export function RealScoreStrip({ symbol }: { symbol?: string }) {
+  const { data } = useRealAccuracy(symbol);
+  const o = data?.overall;
+  const be = Number(data?.breakeven_pct ?? 54.05);
+  if (!o) return null;
+  return (
+    <div className="w-full px-3 py-1 border-b border-white/10 bg-black/40 flex items-center justify-between gap-2 text-[10px] font-mono whitespace-nowrap overflow-hidden" data-testid="real-score-strip"
+      title="Real-time only: every result is a real candle on this site since tracking started, scored at its close exactly like trades settle. No backtest numbers.">
+      <span className="font-black text-white/90 tracking-wider">AI REAL SCORE <span className="text-muted-foreground font-normal">(live only)</span></span>
+      <span className="flex items-center gap-2 overflow-hidden">
+        <span>All <b className={tone(o.shown.hit_pct, o.shown.n, be)}>{fmt(o.shown.hit_pct, o.shown.n)}</b></span>
+        <span className="hidden sm:inline">24h <b className={tone(o.shown.hit_pct_24h, o.shown.n_24h, be)}>{fmt(o.shown.hit_pct_24h, o.shown.n_24h)}</b></span>
+        <span>✓ <b className={tone(o.strong_calls.hit_pct, o.strong_calls.n, be)}>{fmt(o.strong_calls.hit_pct, o.strong_calls.n)}</b></span>
+        <span className="text-muted-foreground">BE {be}%</span>
+      </span>
     </div>
   );
 }

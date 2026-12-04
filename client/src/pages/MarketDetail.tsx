@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
-import { RealAccuracyLine } from "@/components/market/RealAccuracy";
+import { RealAccuracyLine, RealScoreStrip } from "@/components/market/RealAccuracy";
 import { getLiveForexSessionAssessment } from "@/lib/forex-sessions";
 import { useRoute, Link } from "wouter";
 import AppShell from "@/components/AppShell";
@@ -1611,6 +1611,9 @@ export default function MarketDetail() {
               </span>
             </div>
           </div>
+
+          {/* ── Overall real score (live results only) ── */}
+          <RealScoreStrip symbol={instrument?.symbol} />
 
           {/* ── Live Chart Container ── */}
           <div className="flex-1 min-h-0 w-full relative">

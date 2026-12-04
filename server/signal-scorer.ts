@@ -138,7 +138,12 @@ export async function getRealAccuracy(market: string) {
       since,
     };
   }
-  const v = { market: m, breakeven_pct: 54.05, note: "Scored against real candle closes exactly like trades settle; ties excluded; stored in the database (90 days).", timeframes: out };
+  // overall (all timeframes together), exact counts
+  const tot = (rs: any[]) => rs.reduce((x, r) => ({ n: x.n + r.n, w: x.w + r.w, n24: x.n24 + r.n24, w24: x.w24 + r.w24 }), { n: 0, w: 0, n24: 0, w24: 0 });
+  const allShown = tot(rows.filter(r => r.kind === "shown")), allStrong = tot(rows.filter(r => r.kind === "open" && r.strong));
+  const overall = { shown: { n: allShown.n, hit_pct: pct(allShown.w, allShown.n), n_24h: allShown.n24, hit_pct_24h: pct(allShown.w24, allShown.n24) },
+    strong_calls: { n: allStrong.n, hit_pct: pct(allStrong.w, allStrong.n) } };
+  const v = { market: m, breakeven_pct: 54.05, source: "real-time only (live candles on this site, no backtest)", overall, note: "Scored against real candle closes exactly like trades settle; ties excluded; stored in the database (90 days).", timeframes: out };
   statsCache.set(m, { at: Date.now(), v });
   return v;
 }
