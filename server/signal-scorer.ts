@@ -17,12 +17,13 @@ export interface ScorerDeps {
   timeframes: { tf: string; secs: number }[];
   isOpen: (market: string) => boolean;
   getOpenCall: (market: string, tf: string, openSec: number) => { direction: Dir; strong: boolean } | null;
+  getSetup?: (market: string, tf: string, openSec: number) => Promise<{ direction: Dir; strong: boolean } | null>;
   getShown: (market: string, tf: string) => Promise<{ direction: Dir; strong: boolean } | null>;
   getPrice: (market: string) => Promise<number | null>;
   getCandle: (market: string, tf: string, openSec: number) => Promise<{ open: number; close: number } | null>;
 }
 
-interface Pending { market: string; tf: string; openSec: number; closeSec: number; kind: "open" | "shown" | "hold"; atSec: number; direction: Dir; strong: boolean; entry: number | null }
+interface Pending { market: string; tf: string; openSec: number; closeSec: number; kind: "open" | "shown" | "hold" | "setup"; atSec: number; direction: Dir; strong: boolean; entry: number | null }
 
 // moments (seconds into the candle) when the on-screen signal is sampled
 const SAMPLE_AT: Record<string, number[]> = { "1m": [10, 25, 40], "5m": [30, 90, 150, 210], "15m": [60, 300, 540, 780], "30m": [120, 600, 1080, 1560] };
@@ -59,6 +60,14 @@ export function startSignalScorer(deps: ScorerDeps) {
           const c = deps.getOpenCall(market, tf, open);
           if (c) { recorded.add(ok); pending.set(ok, { market, tf, openSec: open, closeSec: open + secs, kind: "open", atSec: 0, direction: c.direction, strong: c.strong, entry: null }); }
         }
+        // TOP SETUP (rare filtered call), entered at candle open
+        const tk = `${market}|${tf}|${open}|setup`;
+        if (deps.getSetup && !recorded.has(tk) && el >= 3 && el <= 40) {
+          try {
+            const st = await deps.getSetup(market, tf, open);
+            if (st) { recorded.add(tk); pending.set(tk, { market, tf, openSec: open, closeSec: open + secs, kind: "setup", atSec: 0, direction: st.direction, strong: true, entry: null }); }
+          } catch { /* retry next tick */ }
+        }
         // on-screen signal samples
         for (const at of SAMPLE_AT[tf] || []) {
           const sk = `${market}|${tf}|${open}|shown|${at}`;
@@ -92,7 +101,7 @@ export function startSignalScorer(deps: ScorerDeps) {
         if (!bar) continue;
         await ensureTable();
         for (const p of list) {
-          const entry = p.kind === "open" ? bar.open : p.entry!;
+          const entry = p.kind === "open" || p.kind === "setup" ? bar.open : p.entry!;
           if (!(entry > 0) || bar.close === entry) continue;
           const win = p.direction === "BUY" ? bar.close > entry : bar.close < entry;
           await db.execute(sql`INSERT INTO ai_signal_outcomes (market, tf, candle_open, kind, at_sec, direction, strong, entry, close, win)
@@ -131,6 +140,7 @@ export async function getRealAccuracy(market: string) {
   for (const tf of ["1m", "5m", "15m", "30m"]) {
     const sel = (kind: string, strong?: boolean) => rows.filter(r => r.tf === tf && r.kind === kind && (strong === undefined || r.strong === strong));
     const agg = (rs: any[]) => rs.reduce((a, r) => ({ n: a.n + r.n, w: a.w + r.w, n24: a.n24 + r.n24, w24: a.w24 + r.w24 }), { n: 0, w: 0, n24: 0, w24: 0 });
+    const setup = agg(sel("setup"));
     const shown = agg(sel("shown")), open = agg(sel("open")), strong = agg(sel("open", true)), hold = agg(sel("hold"));
     const rc = (recent?.rows ?? recent ?? []).find((r: any) => r.tf === tf) || { n: 0, w: 0 };
     const since = sel("shown").concat(sel("open")).map(r => r.since).filter(Boolean).sort()[0] || null;
@@ -138,15 +148,18 @@ export async function getRealAccuracy(market: string) {
       shown: { n: shown.n, hit_pct: pct(shown.w, shown.n), n_24h: shown.n24, hit_pct_24h: pct(shown.w24, shown.n24), last100_n: rc.n, last100_hit_pct: pct(rc.w, rc.n) },
       open_call: { n: open.n, hit_pct: pct(open.w, open.n) },
       hold_open_call_midcandle: { n: hold.n, hit_pct: pct(hold.w, hold.n) },
+      top_setup: { n: setup.n, hit_pct: pct(setup.w, setup.n), n_24h: setup.n24, hit_pct_24h: pct(setup.w24, setup.n24) },
       strong_calls: { n: strong.n, hit_pct: pct(strong.w, strong.n), n_24h: strong.n24, hit_pct_24h: pct(strong.w24, strong.n24) },
       since,
     };
   }
   // overall (all timeframes together), exact counts
   const tot = (rs: any[]) => rs.reduce((x, r) => ({ n: x.n + r.n, w: x.w + r.w, n24: x.n24 + r.n24, w24: x.w24 + r.w24 }), { n: 0, w: 0, n24: 0, w24: 0 });
+  const allSetup = tot(rows.filter(r => r.kind === "setup"));
   const allShown = tot(rows.filter(r => r.kind === "shown")), allStrong = tot(rows.filter(r => r.kind === "open" && r.strong));
   const overall = { shown: { n: allShown.n, hit_pct: pct(allShown.w, allShown.n), n_24h: allShown.n24, hit_pct_24h: pct(allShown.w24, allShown.n24) },
-    strong_calls: { n: allStrong.n, hit_pct: pct(allStrong.w, allStrong.n) } };
+    strong_calls: { n: allStrong.n, hit_pct: pct(allStrong.w, allStrong.n) },
+    top_setup: { n: allSetup.n, hit_pct: pct(allSetup.w, allSetup.n) } };
   const v = { market: m, breakeven_pct: 54.05, source: "real-time only (live candles on this site, no backtest)", overall, note: "Scored against real candle closes exactly like trades settle; ties excluded; stored in the database (90 days).", timeframes: out };
   statsCache.set(m, { at: Date.now(), v });
   return v;

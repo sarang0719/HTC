@@ -35,14 +35,52 @@ export function GoldNoEdgeLabel({ symbol, className }: { symbol?: string; classN
   );
 }
 
+/** TOP SETUP: rare filtered call (BTC 1m top-confidence AI, gold 15m big-candle reversal). */
+export function TopSetupBanner({ symbol }: { symbol?: string }) {
+  const { data } = useQuery<any>({
+    queryKey: ["/api/ai/setup", symbol],
+    queryFn: async () => { const r = await fetch(`/api/ai/setup?symbol=${encodeURIComponent(symbol || "")}`); if (!r.ok) throw new Error("setup"); return r.json(); },
+    enabled: Boolean(symbol), refetchInterval: 4000, staleTime: 2000,
+  });
+  const { data: acc } = useRealAccuracy(symbol);
+  if (!data?.timeframe) return null;
+  const st = data.setup;
+  const live = acc?.timeframes?.[data.timeframe]?.top_setup;
+  const be = Number(acc?.breakeven_pct ?? 54.05);
+  const liveTxt = live ? <>live <b className={tone(live.hit_pct, live.n, be)}>{fmt(live.hit_pct, live.n)}</b></> : null;
+  if (!st) return (
+    <div className="mb-1 px-2.5 text-[10px] font-mono text-muted-foreground/80 flex items-center justify-between" data-testid="top-setup-idle"
+      title="A top setup appears only when its tested conditions are met at a candle open. Trade it at the candle open, settled at the close.">
+      <span>🎯 TOP SETUP ({data.timeframe}): none this candle</span>
+      <span>{liveTxt}</span>
+    </div>
+  );
+  const buy = st.direction === "BUY";
+  const left = Math.max(0, Math.round(st.candle_close - Date.now() / 1000));
+  return (
+    <div className={cn("mb-1.5 rounded-md border px-2 py-1.5 text-[11px]", buy ? "border-emerald-400/60 bg-emerald-500/15" : "border-rose-400/60 bg-rose-500/15")}
+      data-testid="top-setup-active" title={st.rule}>
+      <div className="flex items-center justify-between font-black">
+        <span className={buy ? "text-emerald-300" : "text-rose-300"}>🎯 TOP SETUP · {st.tf} · {buy ? "▲ BUY" : "▼ SELL"}</span>
+        <span className="font-mono text-[10px] text-white/70">{left}s left</span>
+      </div>
+      <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] text-white/70">
+        <span>{st.name} · tested {st.tested_hit_pct}%</span>
+        <span>{liveTxt}</span>
+      </div>
+    </div>
+  );
+}
+
 /** One line under the AI signal: on-screen signal accuracy + ✓ calls for this timeframe. */
 export function RealAccuracyLine({ symbol, timeframe }: { symbol?: string; timeframe: string }) {
   const { data } = useRealAccuracy(symbol);
   const t = data?.timeframes?.[(timeframe || "1m").toLowerCase()];
   const be = Number(data?.breakeven_pct ?? 54.05);
-  if (!t) return <GoldNoEdgeLabel symbol={symbol} className="mb-2" />;
+  if (!t) return <><TopSetupBanner symbol={symbol} /><GoldNoEdgeLabel symbol={symbol} className="mb-2" /></>;
   return (
     <>
+    <TopSetupBanner symbol={symbol} />
     <GoldNoEdgeLabel symbol={symbol} className="mb-1" />
     <div className="mb-2 -mt-1 px-2.5 text-[10px] font-mono text-muted-foreground flex items-center justify-between" data-testid="real-accuracy-line"
       title="Real results of the AI signal on this site, scored against actual candle closes exactly like trades settle">
@@ -91,6 +129,10 @@ export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
             </div>
           );
         })}
+      </div>
+      <div className="mt-1 flex items-center justify-between text-[10px] font-mono border-t border-white/10 pt-1">
+        <span className="text-muted-foreground/70" title="Rare filtered calls: BTC 1m top-confidence AI (tested 64.8%), gold 15m big-candle reversal (tested 56.2%)">🎯 Top setup:</span>
+        {(() => { const ts = data?.overall?.top_setup; return <span className={cn("font-bold", tone(ts?.hit_pct, ts?.n ?? 0, be))}>{ts ? fmt(ts.hit_pct, ts.n) : "—"}</span>; })()}
       </div>
       <div className="mt-1 grid grid-cols-5 gap-x-2 text-[10px] font-mono border-t border-white/10 pt-1">
         <span className="col-span-2 text-muted-foreground/70" title="Same moments and prices as 'Signal', but keeping the call made at candle open: shows whether live switching helps">Hold open call:</span>

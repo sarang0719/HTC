@@ -9,6 +9,7 @@ import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
 import { startSignalScorer, getRealAccuracy, getRecentOutcomes } from "../signal-scorer";
+import { btcTopSetup, goldReversalSetup, SETUP_TFS, type TopSetup } from "../setups";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1309,6 +1310,35 @@ router.get("/api/ai/live", predictLimiter, async (req: Request, res: Response) =
 // ── ALL TIMEFRAMES: the exact locked call each timeframe shows when selected ──
 // Tiles and UP/DOWN indicators read this, so tapping a timeframe never "changes" its call.
 const ALL_TFS = ["1m", "5m", "15m", "30m"];
+// TOP SETUPS: rare filtered calls with the best tested win rates (see server/setups.ts)
+const setupCache = new Map<string, { at: number; v: TopSetup | null }>();
+export async function getTopSetup(market: string): Promise<TopSetup | null> {
+  const m = market.toUpperCase() === "GOLD" ? "XAUUSD" : market.toUpperCase();
+  const tf = SETUP_TFS[m];
+  if (!tf) return null;
+  const secs = tf === "1m" ? 60 : 900;
+  const open = Math.floor(Date.now() / 1000 / secs) * secs;
+  const ck = `${m}|${open}`;
+  const hit = setupCache.get(ck);
+  if (hit && (hit.v || Date.now() - hit.at < 5000)) return hit.v;
+  let v: TopSetup | null = null;
+  try {
+    if (m === "BTCUSD") v = btcTopSetup(getLock(lockKey(m, tf, open)), open);
+    else if (isFxOpen() && spotGoldReadyFor(tf)) {
+      const bars: any[] | null = await getSpotGoldKlines(tf, 240);
+      if (bars?.length) v = goldReversalSetup(bars.map(b => ({ time: Number(b.time), open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close) })), open);
+    }
+  } catch { v = null; }
+  setupCache.set(ck, { at: Date.now(), v });
+  if (setupCache.size > 50) setupCache.delete(setupCache.keys().next().value!);
+  return v;
+}
+
+router.get("/api/ai/setup", predictLimiter, async (req: Request, res: Response) => {
+  const market = String(req.query.symbol || "BTCUSD").toUpperCase();
+  res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup: await getTopSetup(market).catch(() => null) });
+});
+
 router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || req.query.market || "XAUUSD").toUpperCase();
   const [results, lives] = await Promise.all([
@@ -1342,7 +1372,8 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
         band_hit_rate_pct: lives[i]!.band_hit_rate_pct, updated_at: lives[i]!.updated_at, switches: lives[i]!.switches } : null,
     };
   });
-  res.json({ symbol: market, generated_at: Date.now(), timeframes });
+  const setup = await getTopSetup(market).catch(() => null);
+  res.json({ symbol: market, generated_at: Date.now(), timeframes, setup });
 });
 
 router.get("/api/ai/predict", predictLimiter, handleAiPrediction);
@@ -1480,6 +1511,11 @@ export function startCandleOpenScheduler() {
     timeframes: [{ tf: "1m", secs: 60 }, { tf: "5m", secs: 300 }, { tf: "15m", secs: 900 }, { tf: "30m", secs: 1800 }],
     isOpen: (m) => m === "BTCUSD" || isFxOpen(),
     getOpenCall: openCall,
+    getSetup: async (m, tf, openSec) => {
+      if (SETUP_TFS[m] !== tf) return null;
+      const st = await getTopSetup(m);
+      return st && st.candle_open === openSec ? { direction: st.direction, strong: true } : null;
+    },
     getShown: async (m, tf) => {
       // the on-screen signal is the call made at candle open (fixed for the whole candle)
       const secs = tf === "1m" ? 60 : parseInt(tf, 10) * 60;
