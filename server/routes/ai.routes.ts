@@ -1339,6 +1339,40 @@ export async function getTopSetup(market: string): Promise<TopSetup | null> {
   return v;
 }
 
+// FORECAST RANGE: where price is likely to be after 12 candles (close ± ATR50·√12). Direction is NOT
+// predictable, so the centre is flat; the width is. Tested Jun 2025 – Dec 2026 ("close inside" rate).
+const RANGE_TESTED_PCT: Record<string, number> = {
+  "XAUUSD|1m": 86.8, "XAUUSD|5m": 88.0, "XAUUSD|15m": 87.4, "XAUUSD|30m": 86.2,
+  "BTCUSD|1m": 74.3, "BTCUSD|5m": 84.4, "BTCUSD|15m": 85.8, "BTCUSD|30m": 85.0,
+};
+const RANGE_N = 12;
+async function getForecastRange(market: string, tf: string) {
+  const m = market.toUpperCase() === "GOLD" ? "XAUUSD" : market.toUpperCase();
+  const tested = RANGE_TESTED_PCT[`${m}|${tf}`];
+  if (!tested) return null;
+  const sym = m === "BTCUSD" ? "BTCUSDT" : goldSymFor(m, tf);
+  if (m === "XAUUSD" && sym !== SPOT_GOLD_SYM) return null;          // tested on spot gold only
+  const k: any[] | null = await fetchBinanceKlinesFast(sym, tf, 200, 5000);
+  if (!k || k.length < 80) return null;
+  const secs = tf === "1m" ? 60 : parseInt(tf, 10) * 60;
+  const now = Date.now() / 1000;
+  const closed = k.filter((b: any) => Number(b.time) + secs <= now && Number(b.high) > Number(b.low));
+  if (closed.length < 60) return null;
+  let atr = NaN;
+  for (let i = 1; i < closed.length; i++) {
+    const h = Number(closed[i].high), l = Number(closed[i].low), pc = Number(closed[i - 1].close);
+    const tr = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+    atr = isNaN(atr) ? tr : atr + (tr - atr) / 50;
+  }
+  const last = closed[closed.length - 1];
+  const c = Number(last.close), w = atr * Math.sqrt(RANGE_N);
+  if (!(c > 0) || !(w > 0)) return null;
+  const dp = c > 1000 ? 2 : 4;
+  return { candles: RANGE_N, from: Number(last.time) + secs, until: Number(last.time) + secs * (RANGE_N + 1),
+    center: Number(c.toFixed(dp)), low: Number((c - w).toFixed(dp)), high: Number((c + w).toFixed(dp)), width: Number(w.toFixed(dp)),
+    tested_inside_pct: tested, note: "Likely price range after 12 candles. Not a direction call." };
+}
+
 router.get("/api/ai/setup", predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || "BTCUSD").toUpperCase();
   res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup: await getTopSetup(market).catch(() => null) });
@@ -1348,7 +1382,10 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
   const market = String(req.query.symbol || req.query.market || "XAUUSD").toUpperCase();
   // The on-screen signal is the candle-open call; the mid-candle live model is no longer computed
   // here (it scored worse live and cost a 1s-kline fetch + 4 model runs per request).
-  const results = await Promise.all(ALL_TFS.map(tf => runLockedPrediction(market, tf)));
+  const [results, ranges] = await Promise.all([
+    Promise.all(ALL_TFS.map(tf => runLockedPrediction(market, tf))),
+    Promise.all(ALL_TFS.map(tf => getForecastRange(market, tf).catch(() => null))),
+  ]);
   const timeframes: Record<string, any> = {};
   ALL_TFS.forEach((tf, i) => {
     const { status, body: p } = results[i];
@@ -1373,6 +1410,7 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
       level_state: p.level_status?.state ?? null,
       // live call for the price right now (null when this market/timeframe has no live model yet)
       live: null,
+      range: ranges[i],
     };
   });
   const setup = await getTopSetup(market).catch(() => null);

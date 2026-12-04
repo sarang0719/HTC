@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RealAccuracyPanel } from "./RealAccuracy";
+import { AiCorePanel } from "./AiCorePanel";
 import { cn } from "@/lib/utils";
 import { ForexSessionBox } from "./ForexSessionBox";
 
@@ -231,6 +232,8 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
       </div>
 
       <div className="space-y-2.5">
+        <AiCorePanel symbol={tpSlLevels?.symUpper || "XAUUSD"} timeframe={timeframe} />
+
         {/* TRUE accuracy: real candle closes, saved in the database (survives restarts) */}
         <RealAccuracyPanel symbol={tpSlLevels?.symUpper || "XAUUSD"} />
 

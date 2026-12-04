@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { RealAccuracyLine, RealScoreStrip } from "@/components/market/RealAccuracy";
+import { AiCorePanel } from "@/components/market/AiCorePanel";
 import { getLiveForexSessionAssessment } from "@/lib/forex-sessions";
 import { useRoute, Link } from "wouter";
 import AppShell from "@/components/AppShell";
@@ -1869,6 +1870,11 @@ export default function MarketDetail() {
         <div className="hidden lg:flex lg:w-[300px] xl:w-[320px] shrink-0 flex-col border-l border-border/40 bg-card lg:h-full">
           {/* TOP ZONE: scrollable section containing all controls */}
           <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+
+          {/* HTC QUANTUM CORE: real, checkable AI numbers */}
+          <div className="p-3 border-b border-border/20">
+            <AiCorePanel symbol={instrument?.symbol} timeframe={timeframe} />
+          </div>
 
           {/* AI COPILOT SECTION v18.0 LIGHTNING VISUALS */}
           <div className="p-4 border-b border-border/20 bg-primary/5">
