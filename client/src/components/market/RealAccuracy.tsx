@@ -20,18 +20,36 @@ const tone = (pct: number | null | undefined, n: number, be: number) =>
   pct == null || n < 20 ? "text-muted-foreground" : pct >= be ? "text-emerald-400" : "text-rose-400";
 const fmt = (pct: number | null | undefined, n: number) => (pct == null ? "—" : `${pct}%`) + ` (${n})`;
 
+const isGold = (symbol?: string) => /^(XAU|GOLD|PAXG)/i.test(symbol || "");
+
+/** Clear warning on gold: tested on real spot data, no timeframe beats break-even. */
+export function GoldNoEdgeLabel({ symbol, className }: { symbol?: string; className?: string }) {
+  if (!isGold(symbol)) return null;
+  return (
+    <div className={cn("rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-rose-300 flex items-center gap-1.5", className)}
+      data-testid="gold-no-edge-label"
+      title="Tested on 18 months of real spot gold plus 25 days of tick data: about 51% on every timeframe, below the 54.05% break-even. Use gold signals for practice only.">
+      <span aria-hidden>⚠</span>
+      <span>GOLD: NO PROVEN EDGE — practice only (~51% tested, break-even 54%)</span>
+    </div>
+  );
+}
+
 /** One line under the AI signal: on-screen signal accuracy + ✓ calls for this timeframe. */
 export function RealAccuracyLine({ symbol, timeframe }: { symbol?: string; timeframe: string }) {
   const { data } = useRealAccuracy(symbol);
   const t = data?.timeframes?.[(timeframe || "1m").toLowerCase()];
   const be = Number(data?.breakeven_pct ?? 54.05);
-  if (!t) return null;
+  if (!t) return <GoldNoEdgeLabel symbol={symbol} className="mb-2" />;
   return (
+    <>
+    <GoldNoEdgeLabel symbol={symbol} className="mb-1" />
     <div className="mb-2 -mt-1 px-2.5 text-[10px] font-mono text-muted-foreground flex items-center justify-between" data-testid="real-accuracy-line"
       title="Real results of the AI signal on this site, scored against actual candle closes exactly like trades settle">
       <span>REAL ACCURACY · signal <b className={tone(t.shown.hit_pct, t.shown.n, be)}>{fmt(t.shown.hit_pct, t.shown.n)}</b></span>
       <span>✓ <b className={tone(t.strong_calls.hit_pct, t.strong_calls.n, be)}>{fmt(t.strong_calls.hit_pct, t.strong_calls.n)}</b> · BE {be}%</span>
     </div>
+    </>
   );
 }
 
@@ -46,6 +64,7 @@ export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
         <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Real accuracy · {symbol} (live only, no backtest)</span>
         <span className="text-[10px] font-mono text-muted-foreground border border-white/10 rounded px-1 py-0.5" title="Win rate needed to break even at an 85% payout">BE {be}%</span>
       </div>
+      <GoldNoEdgeLabel symbol={symbol} className="mb-1" />
       {data?.overall && (
         <div className="mb-1 flex items-center justify-between text-[11px] font-mono">
           <span className="text-white/80 font-bold">OVERALL</span>
