@@ -203,6 +203,16 @@ export function getSpotGoldPrice(maxAgeMs = 30_000): number | undefined {
 export const SPOT_HTF_MIN_BARS = 155;
 const htfCountCache = new Map<number, { key: string; n: number }>();
 
+/** Change vs the spot price ~24h ago (last bar at or before then), for the price header. */
+export function getSpotGoldChange24h(price: number): { changeAbs: number; changePct: number } | null {
+  const t = Math.floor(Date.now() / 1000) - 86400;
+  let ref: SpotBar | undefined;
+  for (let i = bars.length - 1; i >= 0; i--) if (bars[i].time <= t) { ref = bars[i]; break; }
+  if (!ref) return null;
+  const changeAbs = price - ref.close;
+  return { changeAbs, changePct: (changeAbs / ref.close) * 100 };
+}
+
 /** True when spot history has enough CLOSED candles at this timeframe for that tile's spot AI model. */
 export function spotGoldReadyFor(interval: string, minBars = SPOT_HTF_MIN_BARS): boolean {
   if (!spotGoldReady()) return false;

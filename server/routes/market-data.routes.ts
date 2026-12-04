@@ -7,7 +7,7 @@ const router = Router();
 
 // In-memory caches for high-frequency market data
 export const metalPriceCache = new Map<string, { price: number; time: number; changeAbs?: number; changePct?: number }>();
-import { getSpotGoldKlines, spotGoldReady, getSpotGoldPrice, isFxOpen, spotGoldStatus, spotGoldDbInfo } from "../spot-gold";
+import { getSpotGoldKlines, spotGoldReady, getSpotGoldPrice, getSpotGoldChange24h, isFxOpen, spotGoldStatus, spotGoldDbInfo } from "../spot-gold";
 export const marketDataCache = new Map<string, { timestamp: number; payload: any }>();
 const inFlightRequests = new Map<string, Promise<any>>();
 
@@ -219,6 +219,17 @@ function setBoundedMap<K, V>(map: Map<K, V>, key: K, val: V, maxSize: number) {
 
 router.get("/api/market-data/price/:symbol", async (req: Request, res: Response) => {
   const symbol = String(req.params.symbol);
+
+  // 0. XAUUSD/GOLD on real spot gold: the same price the chart, AI and trade settlement use
+  //    (never the Binance PAXG token, which trades ~$10-20 away from spot)
+  if (["XAUUSD", "GOLD"].includes(symbol.toUpperCase()) && spotGoldReady()) {
+    const px = getSpotGoldPrice(60_000);
+    if (px) {
+      const ch = getSpotGoldChange24h(px);
+      return res.json({ symbol, price: px, changeAbs: ch ? Number(ch.changeAbs.toFixed(2)) : 0,
+        changePct: ch ? Number(ch.changePct.toFixed(3)) : 0, asOf: new Date().toISOString(), source: "OANDA spot (Finnhub)" });
+    }
+  }
 
   // 1. High-frequency in-memory cache (1500ms TTL for sub-millisecond repeated ticks)
   const cached = livePriceCache.get(symbol);

@@ -116,25 +116,30 @@ export default function MarketDetail() {
   const [tradeDuration, setTradeDuration] = useState(60); // default: 1m candle
   const [livePrice, setLivePrice] = useState<number | null>(null);
 
-  // ── Synchronized Price Engine (Direct LiveTradingChart Sync) ──
+  // ── Synchronized Price Engine ──
+  // The built-in chart pushes every tick (onPriceUpdate). With the TradingView chart nothing pushes
+  // prices, so poll the server price (same feed the AI and settlement use) every 3s while the chart
+  // has not sent a tick recently.
+  const lastChartTickMsRef = useRef(0);
   useEffect(() => {
     if (!instrument) return;
     let isActive = true;
-
-    // Initial fetch to seed header price before chart loads
-    const seedPrice = async () => {
+    setLivePrice(null);
+    const sym = instrument?.symbol || "BTCUSD";
+    const poll = async () => {
+      if (Date.now() - lastChartTickMsRef.current < 5000) return;
       try {
-        const sym = instrument?.symbol || "BTCUSD";
         const res = await fetch(`/api/market-data/price/${sym}`);
         if (res.ok) {
           const d = await res.json();
-          if (d.price && isActive && livePrice === null) setLivePrice(parseFloat(d.price));
+          const px = parseFloat(d.price);
+          if (isActive && px > 0) setLivePrice(px);
         }
       } catch {}
     };
-    seedPrice();
-
-    return () => { isActive = false; };
+    poll();
+    const id = setInterval(poll, 3000);
+    return () => { isActive = false; clearInterval(id); };
   }, [instrument?.symbol]);
 
   // Custom Candle Detail Hover states
@@ -1626,7 +1631,7 @@ export default function MarketDetail() {
                   assetClass={instrument.assetClass ?? ""}
                   timeframe={timeframe}
                   onPriceUpdate={(price) => {
-                    if (price > 0) setLivePrice(price);
+                    if (price > 0) { lastChartTickMsRef.current = Date.now(); setLivePrice(price); }
                   }}
                   onCandleUpdate={(candles) => {
                     lastWsCandleMsRef.current = Date.now();
