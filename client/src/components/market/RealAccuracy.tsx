@@ -73,6 +73,11 @@ export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
           );
         })}
       </div>
+      <div className="mt-1 grid grid-cols-5 gap-x-2 text-[10px] font-mono border-t border-white/10 pt-1">
+        <span className="col-span-2 text-muted-foreground/70" title="Same moments and prices as 'Signal', but keeping the call made at candle open: shows whether live switching helps">Hold open call:</span>
+        {["1m", "5m", "15m"].map(tf => { const h = data?.timeframes?.[tf]?.hold_open_call_midcandle; return (
+          <span key={tf} className={tone(h?.hit_pct, h?.n ?? 0, be)}>{tf} {h ? fmt(h.hit_pct, h.n) : "—"}</span>); })}
+      </div>
       <div className="mt-1 text-[9px] text-muted-foreground/70">
         Every result is a real candle on this site, scored at its close exactly like trades settle (count in brackets). Green = above break-even. Fewer than 20 results = grey (too early to judge).
       </div>

@@ -22,7 +22,7 @@ export interface ScorerDeps {
   getCandle: (market: string, tf: string, openSec: number) => Promise<{ open: number; close: number } | null>;
 }
 
-interface Pending { market: string; tf: string; openSec: number; closeSec: number; kind: "open" | "shown"; atSec: number; direction: Dir; strong: boolean; entry: number | null }
+interface Pending { market: string; tf: string; openSec: number; closeSec: number; kind: "open" | "shown" | "hold"; atSec: number; direction: Dir; strong: boolean; entry: number | null }
 
 // moments (seconds into the candle) when the on-screen signal is sampled
 const SAMPLE_AT: Record<string, number[]> = { "1m": [10, 25, 40], "5m": [30, 90, 150, 210], "15m": [60, 300, 540, 780], "30m": [120, 600, 1080, 1560] };
@@ -67,6 +67,9 @@ export function startSignalScorer(deps: ScorerDeps) {
           try {
             const [s, px] = await Promise.all([deps.getShown(market, tf), deps.getPrice(market)]);
             if (s && px) pending.set(sk, { market, tf, openSec: open, closeSec: open + secs, kind: "shown", atSec: at, direction: s.direction, strong: s.strong, entry: px });
+            // same moment, same price: what holding the candle-open call would have scored (fair comparison)
+            const oc = deps.getOpenCall(market, tf, open);
+            if (oc && px) pending.set(`${sk}|hold`, { market, tf, openSec: open, closeSec: open + secs, kind: "hold", atSec: at, direction: oc.direction, strong: oc.strong, entry: px });
           } catch { /* skip this sample */ }
         }
       }
@@ -128,12 +131,13 @@ export async function getRealAccuracy(market: string) {
   for (const tf of ["1m", "5m", "15m", "30m"]) {
     const sel = (kind: string, strong?: boolean) => rows.filter(r => r.tf === tf && r.kind === kind && (strong === undefined || r.strong === strong));
     const agg = (rs: any[]) => rs.reduce((a, r) => ({ n: a.n + r.n, w: a.w + r.w, n24: a.n24 + r.n24, w24: a.w24 + r.w24 }), { n: 0, w: 0, n24: 0, w24: 0 });
-    const shown = agg(sel("shown")), open = agg(sel("open")), strong = agg(sel("open", true));
+    const shown = agg(sel("shown")), open = agg(sel("open")), strong = agg(sel("open", true)), hold = agg(sel("hold"));
     const rc = (recent?.rows ?? recent ?? []).find((r: any) => r.tf === tf) || { n: 0, w: 0 };
     const since = sel("shown").concat(sel("open")).map(r => r.since).filter(Boolean).sort()[0] || null;
     out[tf] = {
       shown: { n: shown.n, hit_pct: pct(shown.w, shown.n), n_24h: shown.n24, hit_pct_24h: pct(shown.w24, shown.n24), last100_n: rc.n, last100_hit_pct: pct(rc.w, rc.n) },
       open_call: { n: open.n, hit_pct: pct(open.w, open.n) },
+      hold_open_call_midcandle: { n: hold.n, hit_pct: pct(hold.w, hold.n) },
       strong_calls: { n: strong.n, hit_pct: pct(strong.w, strong.n), n_24h: strong.n24, hit_pct_24h: pct(strong.w24, strong.n24) },
       since,
     };
