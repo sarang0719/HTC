@@ -72,25 +72,6 @@ export function TopSetupBanner({ symbol }: { symbol?: string }) {
   );
 }
 
-/** Live $100 paper test of the top setups (real candles only). */
-export function PaperTestLine({ symbol }: { symbol?: string }) {
-  const { data } = useQuery<any>({
-    queryKey: ["/api/ai/paper-test", symbol],
-    queryFn: async () => { const r = await fetch(`/api/ai/paper-test?symbol=${encodeURIComponent(symbol || "")}`); if (!r.ok) throw new Error("paper"); return r.json(); },
-    enabled: Boolean(symbol), refetchInterval: 30_000, staleTime: 15_000,
-  });
-  if (!data) return null;
-  const up = data.balance >= data.start;
-  return (
-    <div className="mb-1 px-2.5 text-[10px] font-mono text-muted-foreground flex items-center justify-between" data-testid="paper-test-line"
-      title={`${data.note} $${data.stake} per trade, ${data.payout_pct}% payout. Max drawdown $${data.max_drawdown}.`}>
-      <span>💵 LIVE $100 TEST (top setups)</span>
-      <span>{data.trades === 0 ? "waiting for first setup" : <>
-        <b className={up ? "text-emerald-400" : "text-rose-400"}>${data.balance.toFixed(2)}</b> · {data.wins}/{data.trades} won</>}</span>
-    </div>
-  );
-}
-
 /** One line under the AI signal: on-screen signal accuracy + ✓ calls for this timeframe. */
 export function RealAccuracyLine({ symbol, timeframe }: { symbol?: string; timeframe: string }) {
   const { data } = useRealAccuracy(symbol);
@@ -100,7 +81,6 @@ export function RealAccuracyLine({ symbol, timeframe }: { symbol?: string; timef
   return (
     <>
     <TopSetupBanner symbol={symbol} />
-    <PaperTestLine symbol={symbol} />
     <GoldNoEdgeLabel symbol={symbol} className="mb-1" />
     <div className="mb-2 -mt-1 px-2.5 text-[10px] font-mono text-muted-foreground flex items-center justify-between" data-testid="real-accuracy-line"
       title="Real results of the AI signal on this site, scored against actual candle closes exactly like trades settle">
