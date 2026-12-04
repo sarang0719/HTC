@@ -738,9 +738,9 @@ router.get("/api/health/api-keys", async (_req: Request, res: Response) => {
   const pyUrl = configuredPyUrl || "http://127.0.0.1:8008";
   if (skipLocalPyOnRender) {
     audit.python_ai_engine = {
-      status: "NODE_QUANTEDGE_ACTIVE",
-      mode: "single_container_512mb_optimized",
-      note: "Running integrated Node QuantEdge CVD/OrderBook/MTF engine inside 512MB container"
+      status: "NOT_CONFIGURED",
+      mode: "node_only",
+      note: "No Python service configured: the server-side auto-trade bot is idle. AI calls come from the Node LightGBM candle models."
     };
   } else {
     try {

@@ -321,7 +321,7 @@ export default function AdminDashboard() {
                        </div>
                        
                        <p className="mt-4 text-[10px] text-muted-foreground italic font-medium">
-                          The QUANTEDGE V12.1 · SMC engine will automatically halt the bot for this user once their net P&L reaches the target profit or breaches the loss limit.
+                          The QuantEdge AI engine will automatically halt the bot for this user once their net P&L reaches the target profit or breaches the loss limit.
                        </p>
                     </div>
                  </Card>

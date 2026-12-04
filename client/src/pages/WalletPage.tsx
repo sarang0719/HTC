@@ -168,7 +168,7 @@ export default function WalletPage() {
         key: data.keyId,
         amount: data.amount,
         currency: data.currency,
-        name: "QUANTEDGE V12.1 · SMC",
+        name: "QuantEdge AI",
         description: "Wallet Deposit",
         image: "/favicon.ico",
         order_id: data.orderId,

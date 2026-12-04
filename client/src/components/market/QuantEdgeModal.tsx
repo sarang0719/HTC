@@ -723,50 +723,6 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
           );
         })()}
 
-        {/* Confluence meter */}
-        <div className="space-y-1">
-          <div className="flex justify-between text-[9px] font-bold uppercase">
-            <span className="text-muted-foreground">Current Confluence</span>
-            <span className="text-emerald-400">{conf}% SCORE</span>
-          </div>
-          <div className="h-2 w-full bg-white/5 rounded-full overflow-hidden p-0.5 border border-white/5">
-            <div
-              className={cn(
-                "h-full transition-all duration-700 rounded-full",
-                isBuy
-                  ? "bg-gradient-to-r from-emerald-500 to-teal-300 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
-                  : "bg-gradient-to-r from-rose-500 to-orange-400 shadow-[0_0_8px_rgba(244,63,94,0.8)]"
-              )}
-              style={{ width: `${conf}%` }}
-            />
-          </div>
-        </div>
-
-        {/* Train AI Predictor Controls */}
-        <div className="pt-1">
-          {isTraining ? (
-            <div className="bg-white/5 border border-white/10 p-2.5 rounded-xl text-center space-y-2">
-              <div className="flex items-center justify-between text-[8px] font-black text-primary uppercase">
-                <span>Optimizing Confluence Matrix...</span>
-                <span className="animate-pulse">{trainingProgress}%</span>
-              </div>
-              <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-primary to-emerald-400 transition-all duration-300 rounded-full"
-                  style={{ width: `${trainingProgress}%` }}
-                />
-              </div>
-            </div>
-          ) : (
-            <button
-              onClick={handleTrainAI}
-              className="w-full py-1.5 bg-primary/10 hover:bg-primary/20 border border-primary/30 rounded-xl text-[9px] font-black uppercase text-primary tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-md shadow-primary/5 active:scale-95"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-primary animate-pulse" />
-              Train Predictor Weights (Maximize Accuracy)
-            </button>
-          )}
-        </div>
       </div>
 
       <Button

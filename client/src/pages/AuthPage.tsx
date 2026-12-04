@@ -82,12 +82,12 @@ export default function AuthPage() {
           if (isFallbackError) {
              try {
                 await login({ email, password });
-                toast({ title: "Institutional Sync Active", description: "Logged in via High-Fidelity Local Engine." });
+                toast({ title: "Signed in", description: "Logged in with your account." });
                 setLocation("/app");
                 return;
              } catch (localErr: any) {
                 // If local also fails, then it's a real invalid credential
-                throw new Error("Invalid institutional credentials. Please verify your email and password.");
+                throw new Error("Invalid credentials. Please check your email and password.");
              }
           }
           throw firebaseErr; // Re-throw if it's some other structural firebase error
@@ -255,7 +255,7 @@ export default function AuthPage() {
           <div className="mt-8 flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground/80 font-bold uppercase tracking-tighter">
                   <span className={cn("w-2 h-2 rounded-full", (window as any).__FIREBASE_DISABLED__ ? "bg-primary" : "bg-emerald-500 animate-pulse")} />
-                  {(window as any).__FIREBASE_DISABLED__ ? "Institutional Local Engine" : "Firebase Cloud Secured"}
+                  {(window as any).__FIREBASE_DISABLED__ ? "Local sign-in" : "Firebase Cloud Secured"}
               </span>
               <ThemeToggle />
           </div>

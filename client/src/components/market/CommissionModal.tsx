@@ -26,7 +26,7 @@ export const CommissionModal: React.FC<CommissionModalProps> = ({ open, onAgree,
           </div>
           <DialogTitle className="text-xl font-bold text-center text-white">Smart Auto-Invest Access</DialogTitle>
           <DialogDescription className="text-center text-muted-foreground text-sm leading-relaxed px-4">
-            To enable our institutional AI Quant algorithms, a <span className="text-primary font-bold">10% Company Commission</span> is applied on each investment amount. This fee ensures our high-performance infrastructure remains cutting-edge.
+            To enable Smart Auto-Invest, a <span className="text-primary font-bold">10% Company Commission</span> is applied on each investment amount. Auto-Invest has no guaranteed accuracy: short-term markets are mostly random, so trades can lose.
           </DialogDescription>
         </DialogHeader>
         <div className="bg-card px-6 py-4 border-y border-border/10 space-y-3">
@@ -34,7 +34,7 @@ export const CommissionModal: React.FC<CommissionModalProps> = ({ open, onAgree,
             <div className="h-5 w-5 rounded-full bg-emerald-500/20 flex items-center justify-center shrink-0">
               <CheckCircle className="w-3 h-3 text-emerald-400" />
             </div>
-            <p className="text-xs text-foreground font-medium">97.4% High-Accuracy Signals</p>
+            <p className="text-xs text-foreground font-medium">Signals scored live on real candles (see Real Accuracy)</p>
           </div>
           <div className="flex items-center gap-3">
             <div className="h-5 w-5 rounded-full bg-emerald-500/20 flex items-center justify-center shrink-0">

@@ -1123,7 +1123,7 @@ function LiveTradingChartComponent({
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#131722]/90 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-3">
             <div className="w-8 h-8 border-2 border-[#00e676]/30 border-t-[#00e676] rounded-full animate-spin" />
-            <span className="text-[12px] text-gray-300 font-medium tracking-wide">Loading real-time institutional market data…</span>
+            <span className="text-[12px] text-gray-300 font-medium tracking-wide">Loading live market data…</span>
           </div>
         </div>
       )}

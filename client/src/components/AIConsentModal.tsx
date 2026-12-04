@@ -35,7 +35,7 @@ export default function AIConsentModal() {
       setOpen(false);
       toast({
          title: enabled ? "AI Auto-Pilot Enabled" : "AI Auto-Pilot Disabled",
-         description: enabled ? "The QUANTEDGE V12.1 · SMC bot will now trade for you in the background." : "You can always enable it later from the AI Insights dashboard."
+         description: enabled ? "Auto-trade is enabled. It places trades only while its signal service is running." : "You can always enable it later from the AI Insights dashboard."
       });
     },
   });
@@ -51,9 +51,9 @@ export default function AIConsentModal() {
           <div className="mx-auto w-16 h-16 rounded-full bg-primary/20 flex items-center justify-center mb-6 shadow-[0_0_30px_rgba(var(--primary-rgb),0.3)]">
             <Bot className="w-8 h-8 text-primary" />
           </div>
-          <DialogTitle className="text-2xl text-center mb-2">QUANTEDGE V12.1 · SMC Institutional AI</DialogTitle>
+          <DialogTitle className="text-2xl text-center mb-2">QuantEdge Auto-Trade</DialogTitle>
           <DialogDescription className="text-center text-base">
-            We have integrated a state-of-the-art algorithmic trading bot capable of placing high-probability <strong>Buy</strong> and <strong>Sell</strong> trades entirely in the background. 
+            An optional bot that can place <strong>Buy</strong> and <strong>Sell</strong> time-trades for you in the background. It has no proven edge: short-term markets are mostly random, so it can lose. 
           </DialogDescription>
         </DialogHeader>
 
@@ -62,7 +62,7 @@ export default function AIConsentModal() {
              <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
              <div className="text-sm text-muted-foreground">
                <strong className="text-foreground block mb-1">Fully Automated Execution</strong>
-               If enabled, the AI engine scans major crypto pairs every 30 seconds for institutional confluences (such as Order Blocks, FVG, EMA crosses). Once a 9/10 signal is identified, it places an automatic 1-minute time-trade using a fixed $25 slice.
+               When its signal service is running, the bot checks BTCUSD and XAUUSD and places a 1-minute time-trade with a fixed size when its rule triggers. The signal service is currently offline, so no automatic trades are placed until it returns.
              </div>
           </div>
           

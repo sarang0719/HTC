@@ -460,7 +460,7 @@ export default function StrategyPanel({ symbol, interval = "1d", cfg: cfgProp, c
       <div className="flex items-center justify-between px-4 py-3 border-b border-border/50 bg-secondary/20">
         <div className="flex items-center gap-2 flex-wrap">
           <Zap className="w-4 h-4 text-primary shrink-0" />
-          <span className="font-bold text-sm">QUANTEDGE V12.1 · SMC</span>
+          <span className="font-bold text-sm">QuantEdge AI</span>
           <span className="text-[10px] bg-primary/20 text-primary px-2 py-0.5 rounded-full uppercase tracking-widest">AI Engine</span>
           {symbol && <span className="text-[10px] bg-secondary/60 px-2 py-0.5 rounded-full font-mono">{symbol} · {interval}</span>}
         </div>

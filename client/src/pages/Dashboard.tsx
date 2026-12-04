@@ -185,7 +185,7 @@ export default function Dashboard() {
               </div>
               <h3 className="font-bold">AI Predictions</h3>
             </div>
-            <p className="text-xs text-muted-foreground mb-4">Stay ahead with institutional-grade insights driven by our neural prediction engine.</p>
+            <p className="text-xs text-muted-foreground mb-4">AI calls for BTC and gold, each scored live against real candle closes.</p>
             <Link href="/app/insights">
               <Button className="w-full rounded-xl font-bold bg-primary text-primary-foreground hover:bg-primary/90">
                 View Analysis

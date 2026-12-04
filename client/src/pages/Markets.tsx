@@ -217,7 +217,7 @@ export default function Markets() {
 
   return (
     <AppShell title="Live Markets" subtitle="Professional fast-execution trading environment">
-      <Seo title="Markets • QUANTEDGE V12.1 · SMC" description="Trade real-time Forex, Crypto, Stocks, and OTC Markets." />
+      <Seo title="Markets • QuantEdge AI" description="Trade real-time Forex, Crypto, Stocks, and OTC Markets." />
 
       {/* Top action bar */}
       <div className="flex flex-col lg:flex-row gap-4 mb-6">

@@ -817,7 +817,7 @@ export default function MarketDetail() {
       title: isBuyDir
         ? `🐱 BUY TP HIT — ${symUpper} (${confNum.toFixed(1)}%)`
         : `🪙 SELL TP HIT — ${symUpper} (${confNum.toFixed(1)}%)`,
-      description: `Accurate TP Target Reached (+$${result.profitDelta.toFixed(2)}) | EP $${tpSlLevels.epVal.toFixed(2)} → TP $${tpSlLevels.tpVal.toFixed(2)} (Live $${displayPrice.toFixed(2)}) | SL $${tpSlLevels.slVal.toFixed(2)}`,
+      description: `TP Target Reached (+$${result.profitDelta.toFixed(2)}) | EP $${tpSlLevels.epVal.toFixed(2)} → TP $${tpSlLevels.tpVal.toFixed(2)} (Live $${displayPrice.toFixed(2)}) | SL $${tpSlLevels.slVal.toFixed(2)}`,
       variant: "default",
     });
 
@@ -1366,7 +1366,7 @@ export default function MarketDetail() {
         setFlashColor(side === "BUY" ? "bg-emerald-500" : "bg-rose-500");
         setTimeout(() => setFlashColor(null), 300);
         toast({
-          title: autoTradeActive ? "🎯 Sniper AI Order Placed" : "Trade Placed",
+          title: autoTradeActive ? "Auto-Pilot Order Placed" : "Trade Placed",
           description: `Opened a ${dur}s ${side} order on ${instrument?.symbol || 'BTCUSD'} (synchronized to candle close).`
         });
       },
@@ -2038,7 +2038,7 @@ export default function MarketDetail() {
           onSuccess={(creditsAdded) => {
             setShowPaymentModal(false);
             fetchCredits();
-            toast({ title: `✅ ${creditsAdded} AI predictions added!`, description: "You can now use the QUANTEDGE V12.1 · SMC AI bot." });
+            toast({ title: `✅ ${creditsAdded} AI predictions added!`, description: "You can now use the QuantEdge AI AI bot." });
           }}
           freePredictionsUsed={credits?.freePredictionsUsed ?? 0}
           freePredictionsLimit={credits?.freePredictionsLimit ?? 6}
