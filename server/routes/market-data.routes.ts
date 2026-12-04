@@ -7,7 +7,7 @@ const router = Router();
 
 // In-memory caches for high-frequency market data
 export const metalPriceCache = new Map<string, { price: number; time: number; changeAbs?: number; changePct?: number }>();
-import { getSpotGoldKlines, spotGoldReady, getSpotGoldPrice, getSpotGoldChange24h, isFxOpen, spotGoldStatus, spotGoldDbInfo } from "../spot-gold";
+import { getSpotGoldKlines, spotGoldReady, getSpotGoldPrice, getSpotGoldChange24h, getSpotGoldPrevClose, isFxOpen, spotGoldStatus, spotGoldDbInfo } from "../spot-gold";
 export const marketDataCache = new Map<string, { timestamp: number; payload: any }>();
 const inFlightRequests = new Map<string, Promise<any>>();
 
@@ -225,7 +225,8 @@ router.get("/api/market-data/price/:symbol", async (req: Request, res: Response)
   if (["XAUUSD", "GOLD"].includes(symbol.toUpperCase()) && spotGoldReady()) {
     const px = getSpotGoldPrice(60_000);
     if (px) {
-      const ch = getSpotGoldChange24h(px);
+      const prev = getSpotGoldPrevClose();
+      const ch = prev ? { changeAbs: px - prev, changePct: ((px - prev) / prev) * 100 } : getSpotGoldChange24h(px);
       return res.json({ symbol, price: px, changeAbs: ch ? Number(ch.changeAbs.toFixed(2)) : 0,
         changePct: ch ? Number(ch.changePct.toFixed(3)) : 0, asOf: new Date().toISOString(), source: "OANDA spot (Finnhub)" });
     }

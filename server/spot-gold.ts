@@ -203,6 +203,17 @@ export function getSpotGoldPrice(maxAgeMs = 30_000): number | undefined {
 export const SPOT_HTF_MIN_BARS = 155;
 const htfCountCache = new Map<number, { key: string; n: number }>();
 
+/** Previous session close (last bar before the most recent 17:00 New York), as on TradingView's daily change. */
+export function getSpotGoldPrevClose(now = new Date()): number | undefined {
+  const ny = new Date(now.toLocaleString("en-US", { timeZone: "America/New_York" }));
+  const offsetMs = now.getTime() - ny.getTime();             // NY wall clock -> UTC
+  const b = new Date(ny); b.setHours(17, 0, 0, 0);
+  if (ny.getTime() < b.getTime()) b.setDate(b.getDate() - 1);
+  const boundary = Math.floor((b.getTime() + offsetMs) / 1000);
+  for (let i = bars.length - 1; i >= 0; i--) if (bars[i].time < boundary) return bars[i].close;
+  return undefined;
+}
+
 /** Change vs the spot price ~24h ago (last bar at or before then), for the price header. */
 export function getSpotGoldChange24h(price: number): { changeAbs: number; changePct: number } | null {
   const t = Math.floor(Date.now() / 1000) - 86400;

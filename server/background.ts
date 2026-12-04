@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { setLiveTickPrice, getLiveTickPrice } from "./live-ticks";
-import { FINNHUB_GOLD_SYMBOL, getWsProxyAgent, ingestSpotGoldTick, spotGoldReady, startSpotGoldFeed } from "./spot-gold";
+import { getSpotGoldPrevClose, FINNHUB_GOLD_SYMBOL, getWsProxyAgent, ingestSpotGoldTick, spotGoldReady, startSpotGoldFeed } from "./spot-gold";
 import { storage } from "./storage";
 import { instruments, latestPrices, users } from "@shared/schema";
 import { eq, inArray } from "drizzle-orm";
@@ -432,8 +432,10 @@ export function startBackgroundTasks() {
               if (spotGoldReady() && isFinite(px) && px > 0) {
                 const day = Math.floor(Date.now() / 86_400_000);
                 if (!goldDayOpen || goldDayOpen.day !== day) goldDayOpen = { day, price: px };
-                const changeAbs = px - goldDayOpen.price;
-                const changePct = goldDayOpen.price > 0 ? (changeAbs / goldDayOpen.price) * 100 : 0;
+                // daily change vs the previous session close (as TradingView shows), from saved spot history
+                const ref = getSpotGoldPrevClose() ?? goldDayOpen.price;
+                const changeAbs = px - ref;
+                const changePct = ref > 0 ? (changeAbs / ref) * 100 : 0;
                 for (const gsym of ["XAUUSD", "GOLD"]) {
                   const inst = allInstruments.find((i: any) => i.symbol === gsym);
                   if (!inst) continue;
