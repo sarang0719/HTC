@@ -7,6 +7,7 @@
  */
 import React, { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { EntryAlarm } from "./EntryAlarm";
 
 type Band = { level: number; low: number; high: number; tested_pct: number; live_pct: number | null };
 const fmt = (v?: number | null) => (v == null || !isFinite(v) ? "—" : v >= 1000 ? v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v.toFixed(4));
@@ -113,6 +114,9 @@ export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: {
         🧪 = price ended inside that zone in testing · 🔴 = live on this site ({range.live_n} results).{" "}
         {range.self_calibrating ? "Widths are self-adjusting to keep live hit rates honest." : "Self-adjusting starts after 200 live results."}
       </div>
+
+      {/* alarm when the price reaches the entry */}
+      <EntryAlarm symbol={symbol} aiEntry={aiEntry} aiDirection={aiDirection} />
 
       {/* squeeze */}
       {sq && (

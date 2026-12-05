@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { RealAccuracyLine, RealScoreStrip } from "@/components/market/RealAccuracy";
 import { AiCorePanel } from "@/components/market/AiCorePanel";
+import { EntryAlarmWatcher } from "@/components/market/EntryAlarm";
 import { getLiveForexSessionAssessment } from "@/lib/forex-sessions";
 import { useRoute, Link } from "wouter";
 import AppShell from "@/components/AppShell";
@@ -1613,6 +1614,8 @@ export default function MarketDetail() {
               </span>
             </div>
           </div>
+
+          <EntryAlarmWatcher symbol={instrument?.symbol} />
 
           {/* ── Overall real score (live results only) ── */}
           <RealScoreStrip symbol={instrument?.symbol} />
