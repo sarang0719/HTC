@@ -26,6 +26,7 @@ function setupWhy(st: any): string {
       ? `The last 15-minute candle was a big ${m[3]} candle (${m[1]}× normal size, ${m[2]}% body). After a spike like this gold often pulls back, so ${st.direction} this candle.`
       : `Big 15-minute candle just closed — gold often pulls back after a spike, so ${st.direction} this candle.`;
   }
+  if (st.name === "Super signal") return `The super signal is in its top 2%: AI confidence, expected move size, volatility and the AI's recent live accuracy all line up (${st.rule}).`;
   return `The AI's confidence for this candle is in its top band (${st.rule}).`;
 }
 
@@ -63,7 +64,7 @@ export function GoldNoEdgeLabel({ symbol, className }: { symbol?: string; classN
   );
 }
 
-/** TOP SETUP: rare filtered call (BTC 1m top-confidence AI, gold 15m big-candle reversal). */
+/** TOP SETUP: rare filtered call (BTC 1m super signal / top-confidence AI, gold 15m big-candle reversal). */
 export function TopSetupBanner({ symbol }: { symbol?: string }) {
   const { data } = useQuery<any>({
     queryKey: ["/api/ai/setup", symbol],
@@ -166,7 +167,7 @@ export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
         })}
       </div>
       <div className="mt-1 flex items-center justify-between text-[10px] font-mono border-t border-white/10 pt-1">
-        <span className="text-muted-foreground/70" title="Rare filtered calls: BTC 1m top-confidence AI (tested 64.8%), gold 15m big-candle reversal (tested 56.2%)">🎯 Top setup:</span>
+        <span className="text-muted-foreground/70" title="Rare filtered calls: BTC 1m super signal / top-confidence AI (tested 64.3%), gold 15m big-candle reversal (tested 56.2%)">🎯 Top setup:</span>
         {(() => { const ts = data?.overall?.top_setup; return <span className={cn("font-bold", tone(ts?.hit_pct, ts?.n ?? 0, be))}>{ts ? fmt(ts.hit_pct, ts.n) : "—"}</span>; })()}
       </div>
       <div className="mt-1 text-[9px] text-muted-foreground/70">

@@ -270,3 +270,9 @@ export function startRangeScorer(deps: {
   setInterval(() => { db.execute(sql`DELETE FROM range_scores WHERE created_at < now() - interval '30 days'`).catch(() => {}); }, 6 * 3600_000);
   console.log("[Range] forecast-range live scoring started");
 }
+
+/** Squeeze probability (0-1) for given closed bars, for other models that use it as an input. */
+export function squeezeFor(market: string, tf: string, core: RangeCore): number | null {
+  const p = P(market, tf);
+  return p ? squeezeP(p, core.atr10 / core.atr50, core.f) : null;
+}

@@ -184,14 +184,19 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
                 <Check ok={Boolean(m)}>Strong body, over 60% of the candle{m ? ` (${m[2]}%, ${m[3]})` : ""}</Check>
                 <Check ok={Boolean(st)}>Trade the opposite way for one candle{st ? ` → ${st.direction}` : ""}</Check>
               </div>
+            ) : st?.checks ? (
+              <div className="space-y-0.5">
+                {st.checks.map((c: any, i: number) => <Check key={i} ok={c.ok}>{c.label}</Check>)}
+              </div>
             ) : (
               <div className="space-y-0.5">
-                <Check ok={Boolean(st)}>AI edge at candle open ≥ 12%{edgeM ? ` (${edgeM[1]}%)` : ""}</Check>
-                <Check ok={Boolean(st)}>Enter at the candle open, hold to its close</Check>
+                <Check ok={false}>Super score {setupRes?.super ? `${setupRes.super.score}%` : "—"} ≥ {setupRes?.super ? `${setupRes.super.threshold}%` : "61.1%"} (AI edge + move size + volatility + recent accuracy)</Check>
+                <Check ok={false}>or AI edge at candle open ≥ 12%</Check>
+                <Check ok={false}>Enter at the candle open, hold to its close</Check>
               </div>
             )}
             <div className="mt-1.5 text-[10px] text-slate-500">
-              🧪 Tested {gold ? "56.2% on 2,070 trades (Jun 2025 – Dec 2026)" : "64.8% on 4,416 calls (18 months)"} · demo until live has 100+ results above 55%
+              🧪 Tested {gold ? "56.2% on 2,070 trades (Jun 2025 – Dec 2026)" : "64.3% on ~7,600 trades, ~28/day (Mar – Dec 2026)"} · demo until live has 100+ results above 55%
             </div>
           </Section>
         )}

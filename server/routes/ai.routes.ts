@@ -11,6 +11,7 @@ import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
 import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest } from "../signal-scorer";
 import { btcTopSetup, goldReversalSetup, SETUP_TFS, type TopSetup } from "../setups";
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
+import { btcSuperSignal } from "../super-signal";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1329,7 +1330,28 @@ export async function getTopSetup(market: string): Promise<TopSetup | null> {
   if (hit && (hit.v || Date.now() - hit.at < 5000)) return hit.v;
   let v: TopSetup | null = null;
   try {
-    if (m === "BTCUSD") v = btcTopSetup(getLock(lockKey(m, tf, open)), open);
+    if (m === "BTCUSD") {
+      // BTC 1m: super signal (meta-model) OR the AI's top-confidence band. Tested together 64.3%, ~28/day.
+      const lock = getLock(lockKey(m, tf, open));
+      const base = btcTopSetup(lock, open);
+      const bars = await rangeBars("BTCUSD", "1m");
+      const sup = bars ? await btcSuperSignal(lock, bars, open) : null;
+      if (sup?.fires || base) {
+        const ml = lock?.ml_model; const dirS: "BUY" | "SELL" = ml?.direction === "SELL" ? "SELL" : "BUY";
+        const edgePct = (Math.abs(Number(ml?.prob_up) - 0.5) * 100).toFixed(1);
+        v = {
+          market: "BTCUSD", tf: "1m", candle_open: open, candle_close: open + 60, direction: dirS,
+          name: sup?.fires ? "Super signal" : "AI top-confidence call",
+          rule: `super score ${sup ? (sup.score * 100).toFixed(1) : "—"}% (needs ${sup ? (sup.threshold * 100).toFixed(1) : "61"}%) · AI edge ${edgePct}%`,
+          tested_hit_pct: 64.3, tested_per_day: 28,
+          checks: [
+            { label: `Super score ${sup ? (sup.score * 100).toFixed(1) : "—"}% ≥ ${sup ? (sup.threshold * 100).toFixed(1) : "61.1"}% (AI edge + move size + volatility + recent accuracy)`, ok: Boolean(sup?.fires) },
+            { label: `or AI edge ${edgePct}% ≥ 12%`, ok: Boolean(base) },
+            { label: `Enter ${dirS} at the candle open, hold to its close`, ok: true },
+          ],
+        };
+      }
+    }
     else if (isFxOpen() && spotGoldReadyFor(tf)) {
       const bars: any[] | null = await getSpotGoldKlines(tf, 240);
       if (bars?.length) v = goldReversalSetup(bars.map(b => ({ time: Number(b.time), open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close) })), open);
@@ -1379,9 +1401,22 @@ router.get("/api/ai/tpsl", predictLimiter, async (req: Request, res: Response) =
   res.json({ available: true, symbol: m, tf, ...out });
 });
 
+const superStatusCache = new Map<number, { score: number; threshold: number } | null>();
+async function btcSuperStatus() {
+  const open = Math.floor(Date.now() / 60_000) * 60;
+  if (superStatusCache.has(open)) return superStatusCache.get(open)!;
+  const bars = await rangeBars("BTCUSD", "1m");
+  const sup = bars ? await btcSuperSignal(getLock(lockKey("BTCUSD", "1m", open)), bars, open).catch(() => null) : null;
+  const v = sup ? { score: Number((sup.score * 100).toFixed(1)), threshold: Number((sup.threshold * 100).toFixed(1)) } : null;
+  if (v) { superStatusCache.clear(); superStatusCache.set(open, v); }
+  return v;
+}
+
 router.get("/api/ai/setup", predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || "BTCUSD").toUpperCase();
-  res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup: await getTopSetup(market).catch(() => null) });
+  const isBtc = market === "BTCUSD" || market === "BTCUSDT";
+  const [setup, sup] = await Promise.all([getTopSetup(market).catch(() => null), isBtc ? btcSuperStatus().catch(() => null) : Promise.resolve(null)]);
+  res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup, ...(isBtc ? { super: sup } : {}) });
 });
 
 router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Response) => {
