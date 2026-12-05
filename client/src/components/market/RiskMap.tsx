@@ -1,0 +1,156 @@
+/**
+ * RISK MAP: forecast range v2 for the next 12 candles.
+ *  - fan chart: 50/80/95% zones, each with its tested and live hit rate (self-calibrating)
+ *  - squeeze: chance the next 12 candles move MORE than the last 12 (size only)
+ *  - TP-before-SL odds calculator + safest noise stop
+ * Direction is never predicted here.
+ */
+import React, { useEffect, useState } from "react";
+import { cn } from "@/lib/utils";
+
+type Band = { level: number; low: number; high: number; tested_pct: number; live_pct: number | null };
+const fmt = (v?: number | null) => (v == null || !isFinite(v) ? "—" : v >= 1000 ? v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v.toFixed(4));
+const BAND_STYLE: Record<number, { fill: string; text: string }> = {
+  50: { fill: "rgba(34,211,238,0.34)", text: "text-cyan-200" },
+  80: { fill: "rgba(34,211,238,0.18)", text: "text-cyan-300/90" },
+  95: { fill: "rgba(34,211,238,0.08)", text: "text-cyan-400/80" },
+};
+
+const FanChart: React.FC<{ bands: Band[]; center: number }> = ({ bands, center }) => {
+  const outer = bands.find(b => b.level === 95) || bands[bands.length - 1];
+  const span = Math.max(outer.high - center, center - outer.low) || 1;
+  const W = 150, H = 70, x0 = 8, y0 = H / 2;
+  const y = (px: number) => y0 - ((px - center) / span) * (H / 2 - 3);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-[70px] w-[150px] shrink-0" aria-hidden>
+      {[95, 80, 50].map(l => {
+        const b = bands.find(x => x.level === l); if (!b) return null;
+        return <path key={l} d={`M${x0} ${y0} L${W - 2} ${y(b.high)} L${W - 2} ${y(b.low)} Z`} fill={BAND_STYLE[l].fill} stroke="rgba(34,211,238,0.35)" strokeWidth="0.6" />;
+      })}
+      <line x1={x0} y1={y0} x2={W - 2} y2={y0} stroke="rgb(148,163,184)" strokeDasharray="3 3" strokeWidth="1" />
+      <circle cx={x0} cy={y0} r="3" fill="rgb(34,211,238)" />
+    </svg>
+  );
+};
+
+export function RiskMap({ symbol, timeframe, range, aiDirection }: { symbol?: string; timeframe: string; range: any; aiDirection?: "BUY" | "SELL" }) {
+  const bands: Band[] = range?.bands || [];
+  const center = Number(range?.center);
+  const [side, setSide] = useState<"BUY" | "SELL">(aiDirection || "BUY");
+  const [tp, setTp] = useState(""); const [sl, setSl] = useState("");
+  const [odds, setOdds] = useState<any>(null); const [busy, setBusy] = useState(false);
+  const b50 = bands.find(b => b.level === 50), b80 = bands.find(b => b.level === 80);
+
+  // prefill: TP at the 50% zone edge, SL at the 80% zone edge (re-done when side/timeframe changes)
+  useEffect(() => {
+    if (!b50 || !b80) return;
+    setTp(String(side === "BUY" ? b50.high : b50.low));
+    setSl(String(side === "BUY" ? b80.low : b80.high));
+    setOdds(null);
+  }, [side, timeframe, symbol, Boolean(b50)]);
+
+  const check = async (slOverride?: string) => {
+    setBusy(true);
+    try {
+      const r = await fetch(`/api/ai/tpsl?symbol=${encodeURIComponent(symbol || "")}&tf=${timeframe}&side=${side}&tp=${encodeURIComponent(tp)}&sl=${encodeURIComponent(slOverride ?? sl)}`);
+      setOdds(await r.json());
+    } catch { setOdds({ error: "Could not calculate right now." }); }
+    setBusy(false);
+  };
+
+  if (!bands.length) return null;
+  const sq = range.squeeze;
+  return (
+    <div className="space-y-2">
+      {/* fan chart */}
+      <div className="flex items-center gap-2.5">
+        <FanChart bands={bands} center={center} />
+        <div className="min-w-0 flex-1 space-y-0.5 font-mono text-[10.5px]">
+          {[...bands].reverse().map(b => (
+            <div key={b.level} className="flex items-center justify-between gap-1">
+              <span className={cn("font-bold", BAND_STYLE[b.level]?.text)}>{b.level}%</span>
+              <span className="truncate text-slate-200">{fmt(b.low)} – {fmt(b.high)}</span>
+            </div>
+          ))}
+          <div className="flex items-center justify-between gap-1 border-t border-white/5 pt-0.5"><span className="text-slate-500">now</span><span className="text-cyan-200">{fmt(center)}</span></div>
+        </div>
+      </div>
+
+      {/* tested vs live per zone */}
+      <div className="grid grid-cols-3 gap-1 text-center text-[9.5px]">
+        {bands.map(b => (
+          <div key={b.level} className="rounded-md bg-white/[0.03] py-1 ring-1 ring-white/5">
+            <div className={cn("font-black", BAND_STYLE[b.level]?.text)}>{b.level}% zone</div>
+            <div className="text-slate-400">🧪 {b.tested_pct}%</div>
+            <div className="text-slate-400">🔴 {b.live_pct == null ? "—" : `${b.live_pct}%`}</div>
+          </div>
+        ))}
+      </div>
+      <div className="text-[9.5px] leading-snug text-slate-500">
+        🧪 = price ended inside that zone in testing · 🔴 = live on this site ({range.live_n} results).{" "}
+        {range.self_calibrating ? "Widths are self-adjusting to keep live hit rates honest." : "Self-adjusting starts after 200 live results."}
+      </div>
+
+      {/* squeeze */}
+      {sq && (
+        <div className={cn("flex items-center justify-between rounded-lg px-2 py-1.5 text-[10.5px] ring-1",
+          sq.alert ? "bg-amber-500/10 text-amber-200 ring-amber-400/40" : "bg-white/[0.03] text-slate-400 ring-white/5")}
+          title={sq.note}>
+          <span className="font-bold">{sq.alert ? "🔋 Bigger move likely" : "🔋 Move size: normal"}</span>
+          <span className="font-mono">{sq.p}% · tested {sq.tested_hit_pct ?? "—"}%</span>
+        </div>
+      )}
+      {sq?.alert && <div className="-mt-1 px-1 text-[9.5px] text-slate-500">The next 12 candles are likely to move more than the last 12. Size only, not direction.</div>}
+
+      {/* TP before SL */}
+      <div className="rounded-lg bg-white/[0.03] p-2 ring-1 ring-white/5">
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="text-[10px] font-black uppercase tracking-wider text-cyan-300/90">TP before SL odds</span>
+          <div className="flex overflow-hidden rounded-md ring-1 ring-white/10">
+            {(["BUY", "SELL"] as const).map(s => (
+              <button key={s} onClick={() => setSide(s)} className={cn("px-2 py-0.5 text-[10px] font-black",
+                side === s ? (s === "BUY" ? "bg-emerald-500/25 text-emerald-200" : "bg-rose-500/25 text-rose-200") : "text-slate-500")}>{s}</button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <label className="text-[9.5px] text-slate-500">Take profit
+            <input value={tp} onChange={e => setTp(e.target.value)} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-emerald-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
+          </label>
+          <label className="text-[9.5px] text-slate-500">Stop loss
+            <input value={sl} onChange={e => setSl(e.target.value)} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-rose-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
+          </label>
+        </div>
+        <button onClick={() => check()} disabled={busy} className="mt-1.5 w-full rounded-md bg-cyan-500/15 py-1 text-[10.5px] font-black text-cyan-100 ring-1 ring-cyan-400/40 hover:bg-cyan-500/25 disabled:opacity-50">
+          {busy ? "Calculating…" : "Check odds (next 12 candles)"}
+        </button>
+        {odds?.error && <div className="mt-1.5 text-[10px] text-rose-300">{odds.error}</div>}
+        {odds?.available === false && <div className="mt-1.5 text-[10px] text-slate-400">Not available for this market/timeframe right now.</div>}
+        {odds?.p_tp_first != null && (
+          <div className="mt-1.5 space-y-1">
+            <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/5">
+              <div className="bg-emerald-400/80" style={{ width: `${odds.p_tp_first}%` }} />
+              <div className="bg-slate-500/50" style={{ width: `${odds.p_neither}%` }} />
+              <div className="bg-rose-400/80" style={{ width: `${odds.p_sl_first}%` }} />
+            </div>
+            <div className="flex justify-between font-mono text-[10px]">
+              <span className="text-emerald-300">TP first {odds.p_tp_first}%</span>
+              <span className="text-slate-400">neither {odds.p_neither}%</span>
+              <span className="text-rose-300">SL first {odds.p_sl_first}%</span>
+            </div>
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-slate-400">Value per $1 risked: {Math.abs(odds.ev_per_dollar_risked) < 0.05
+                ? <b className="text-slate-300">≈ 0 (no edge)</b>
+                : <b className={odds.ev_per_dollar_risked >= 0 ? "text-emerald-300" : "text-rose-300"}>{odds.ev_per_dollar_risked >= 0 ? "+" : ""}{odds.ev_per_dollar_risked}</b>}</span>
+              <button onClick={() => { setSl(String(odds.safe_sl)); check(String(odds.safe_sl)); }} className="rounded px-1.5 py-0.5 text-[9.5px] font-bold text-cyan-200 ring-1 ring-cyan-400/30 hover:bg-cyan-500/10"
+                title="Tightest stop that normal random movement touches only 10% of the time in 12 candles">Safe SL {fmt(odds.safe_sl)}</button>
+            </div>
+            <div className="text-[9px] leading-snug text-slate-500">Assumes no direction edge (random walk), calibrated on real highs and lows; spread and fees not included. For TP/SL trading; your 1-candle trades settle on the close only.</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default RiskMap;

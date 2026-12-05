@@ -3,12 +3,13 @@
  *  - the call is the one locked at candle open (it does not change during the candle)
  *  - "tested" = walk-forward out-of-sample win rate of that confidence band (sample size shown)
  *  - "live"   = scored on this site against real candle closes (sample size shown)
- *  - forecast range = likely price range after 12 candles (tested), never a direction path
+ *  - risk map = 50/80/95% price zones after 12 candles, squeeze and TP/SL odds (tested), never a direction path
  */
 import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { useRealAccuracy } from "./RealAccuracy";
+import { RiskMap } from "./RiskMap";
 
 const TFS = ["1m", "5m", "15m", "30m"] as const;
 const BE = 54.05;
@@ -40,7 +41,6 @@ function useNow() {
 const mmss = (s: number) => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const pctTone = (p: number | null | undefined, n: number) =>
   p == null || n < 30 ? "text-slate-400" : p >= BE ? "text-emerald-300" : "text-rose-300";
-const fmtPx = (v?: number) => (v == null || !isFinite(v) ? "—" : v >= 1000 ? v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v.toFixed(4));
 
 const Section: React.FC<{ title: string; right?: React.ReactNode; children: React.ReactNode; className?: string }> = ({ title, right, children, className }) => (
   <div className={cn("rounded-xl border border-cyan-400/15 bg-[#0a1220]/80 px-3 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]", className)}>
@@ -58,21 +58,6 @@ const Check: React.FC<{ ok: boolean; children: React.ReactNode }> = ({ ok, child
       ok ? "bg-emerald-400/20 text-emerald-300 ring-1 ring-emerald-400/50" : "bg-white/5 text-slate-500 ring-1 ring-white/10")}>{ok ? "✓" : "·"}</span>
     <span className={ok ? "text-slate-200" : "text-slate-500"}>{children}</span>
   </div>
-);
-
-/** Small SVG cone: flat centre (direction is not predictable), tested width. */
-const RangeCone: React.FC<{ up: boolean | null }> = ({ up }) => (
-  <svg viewBox="0 0 120 44" className="h-11 w-[120px] shrink-0" aria-hidden>
-    <defs>
-      <linearGradient id="coneFill" x1="0" x2="1">
-        <stop offset="0" stopColor="rgb(34,211,238)" stopOpacity="0.05" />
-        <stop offset="1" stopColor="rgb(34,211,238)" stopOpacity="0.22" />
-      </linearGradient>
-    </defs>
-    <path d="M8 22 L116 3 L116 41 Z" fill="url(#coneFill)" stroke="rgb(34,211,238)" strokeOpacity="0.55" strokeWidth="1" />
-    <line x1="8" y1="22" x2="116" y2="22" stroke={up == null ? "rgb(148,163,184)" : up ? "rgb(52,211,153)" : "rgb(251,113,133)"} strokeDasharray="3 3" strokeWidth="1.5" />
-    <circle cx="8" cy="22" r="3" fill="rgb(34,211,238)" />
-  </svg>
 );
 
 export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string; timeframe: string; className?: string }) {
@@ -211,21 +196,13 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
           </Section>
         )}
 
-        {/* forecast range */}
-        <Section title="Forecast range · next 12 candles" right={range ? <span className="text-[10px] text-slate-400">tested <b className="text-cyan-200">{range.tested_inside_pct}%</b> inside</span> : undefined}>
-          {range ? (
-            <div className="flex items-center gap-3">
-              <RangeCone up={null} />
-              <div className="min-w-0 flex-1 font-mono text-[11px]">
-                <div className="flex justify-between"><span className="text-slate-500">High</span><span className="text-slate-200">{fmtPx(range.high)}</span></div>
-                <div className="flex justify-between"><span className="text-slate-500">Now</span><span className="text-cyan-200">{fmtPx(range.center)}</span></div>
-                <div className="flex justify-between"><span className="text-slate-500">Low</span><span className="text-slate-200">{fmtPx(range.low)}</span></div>
-              </div>
-            </div>
+        {/* risk map: forecast range v2 */}
+        <Section title="Risk map · next 12 candles" right={<span className="text-[9px] text-slate-500">how far, not which way</span>}>
+          {range?.bands ? (
+            <RiskMap symbol={symbol} timeframe={tf} range={range} aiDirection={hasCall ? dir : undefined} />
           ) : (
-            <div className="text-[11px] text-slate-500">{(TFS as readonly string[]).includes(tf) ? "Building range…" : `No range for ${tf}.`}</div>
+            <div className="text-[11px] text-slate-500">{(TFS as readonly string[]).includes(tf) ? "Building risk map…" : `No risk map for ${tf}.`}</div>
           )}
-          {range && <div className="mt-1 text-[10px] text-slate-500">Price ended inside this band {range.tested_inside_pct}% of the time. It shows how far price can move, not which way. Useful for stop-loss and targets.</div>}
         </Section>
 
         <div className="px-1 text-[9.5px] leading-snug text-slate-500">
