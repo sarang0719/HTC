@@ -76,6 +76,8 @@ export function RiskMap({ symbol, timeframe, range, aiDirection }: { symbol?: st
         </div>
       </div>
 
+      {range.market_closed && <div className="rounded-md bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200 ring-1 ring-amber-400/30">Market closed: zones are from the last close.</div>}
+
       {/* tested vs live per zone */}
       <div className="grid grid-cols-3 gap-1 text-center text-[9.5px]">
         {bands.map(b => (

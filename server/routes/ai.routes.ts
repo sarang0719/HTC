@@ -1356,7 +1356,14 @@ async function rangeBars(market: string, tf: string): Promise<{ time: number; op
 async function getForecastRange(market: string, tf: string) {
   const m = market.toUpperCase() === "GOLD" ? "XAUUSD" : market.toUpperCase();
   const bars = await rangeBars(m, tf);
-  return bars ? buildForecastRange(m, tf, bars) : null;
+  const r = bars ? await buildForecastRange(m, tf, bars) : null;
+  if (r && m === "XAUUSD" && !isFxOpen()) {
+    // market closed: zones are from the last close; no "bigger move" alert while nothing trades
+    if (r.squeeze) r.squeeze = { ...r.squeeze, alert: false };
+    (r as any).market_closed = true;
+    r.note = "Gold market is closed. Zones are from the last close and apply once trading resumes.";
+  }
+  return r;
 }
 
 router.get("/api/ai/tpsl", predictLimiter, async (req: Request, res: Response) => {
