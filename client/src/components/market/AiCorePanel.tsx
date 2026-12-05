@@ -199,7 +199,7 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
         {/* risk map: forecast range v2 */}
         <Section title="Risk map · next 12 candles" right={<span className="text-[9px] text-slate-500">how far, not which way</span>}>
           {range?.bands ? (
-            <RiskMap symbol={symbol} timeframe={tf} range={range} aiDirection={hasCall ? dir : undefined} />
+            <RiskMap symbol={symbol} timeframe={tf} range={range} aiDirection={hasCall ? dir : undefined} entryPrice={hasCall ? Number(cur?.entry_price) : null} />
           ) : (
             <div className="text-[11px] text-slate-500">{(TFS as readonly string[]).includes(tf) ? "Building risk map…" : `No risk map for ${tf}.`}</div>
           )}

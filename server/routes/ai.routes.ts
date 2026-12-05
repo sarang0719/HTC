@@ -1373,7 +1373,8 @@ router.get("/api/ai/tpsl", predictLimiter, async (req: Request, res: Response) =
   const tp = Number(req.query.tp), sl = Number(req.query.sl);
   if (!["1m", "5m", "15m", "30m"].includes(tf) || !(tp > 0) || !(sl > 0)) return res.status(400).json({ message: "symbol, tf (1m/5m/15m/30m), side, tp and sl are required" });
   const bars = await rangeBars(m, tf);
-  const out = bars ? tpSlOdds(m, tf, bars, side, tp, sl) : null;
+  const entry = Number(req.query.entry);
+  const out = bars ? tpSlOdds(m, tf, bars, side, tp, sl, isFinite(entry) && entry > 0 ? entry : undefined) : null;
   if (!out) return res.json({ available: false });
   res.json({ available: true, symbol: m, tf, ...out });
 });

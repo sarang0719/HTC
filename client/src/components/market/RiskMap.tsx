@@ -16,7 +16,7 @@ const BAND_STYLE: Record<number, { fill: string; text: string }> = {
   95: { fill: "rgba(34,211,238,0.08)", text: "text-cyan-400/80" },
 };
 
-const FanChart: React.FC<{ bands: Band[]; center: number }> = ({ bands, center }) => {
+const FanChart: React.FC<{ bands: Band[]; center: number; entry?: number | null; entrySide?: "BUY" | "SELL" }> = ({ bands, center, entry, entrySide }) => {
   const outer = bands.find(b => b.level === 95) || bands[bands.length - 1];
   const span = Math.max(outer.high - center, center - outer.low) || 1;
   const W = 150, H = 70, x0 = 8, y0 = H / 2;
@@ -29,30 +29,45 @@ const FanChart: React.FC<{ bands: Band[]; center: number }> = ({ bands, center }
       })}
       <line x1={x0} y1={y0} x2={W - 2} y2={y0} stroke="rgb(148,163,184)" strokeDasharray="3 3" strokeWidth="1" />
       <circle cx={x0} cy={y0} r="3" fill="rgb(34,211,238)" />
+      {entry != null && isFinite(entry) && Math.abs(entry - center) <= span && (() => {
+        const ey = y(entry), col = entrySide === "SELL" ? "rgb(251,113,133)" : "rgb(52,211,153)";
+        return <g>
+          <line x1={x0} y1={ey} x2={W - 2} y2={ey} stroke={col} strokeWidth="1" strokeOpacity="0.9" />
+          <rect x={W - 20} y={ey - 6} width="17" height="11" rx="2" fill={col} />
+          <text x={W - 11.5} y={ey + 2.5} textAnchor="middle" fontSize="7.5" fontWeight="900" fill="#04121c">EP</text>
+        </g>;
+      })()}
     </svg>
   );
 };
 
-export function RiskMap({ symbol, timeframe, range, aiDirection }: { symbol?: string; timeframe: string; range: any; aiDirection?: "BUY" | "SELL" }) {
+export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: { symbol?: string; timeframe: string; range: any; aiDirection?: "BUY" | "SELL"; entryPrice?: number | null }) {
   const bands: Band[] = range?.bands || [];
   const center = Number(range?.center);
   const [side, setSide] = useState<"BUY" | "SELL">(aiDirection || "BUY");
   const [tp, setTp] = useState(""); const [sl, setSl] = useState("");
+  const aiEntry = typeof entryPrice === "number" && isFinite(entryPrice) && entryPrice > 0 ? entryPrice : null;
+  const [entry, setEntry] = useState("");
   const [odds, setOdds] = useState<any>(null); const [busy, setBusy] = useState(false);
   const b50 = bands.find(b => b.level === 50), b80 = bands.find(b => b.level === 80);
 
   // prefill: TP at the 50% zone edge, SL at the 80% zone edge (re-done when side/timeframe changes)
+  // prefill around the entry: TP one 50%-zone half-width away, SL one 80%-zone half-width away
   useEffect(() => {
     if (!b50 || !b80) return;
-    setTp(String(side === "BUY" ? b50.high : b50.low));
-    setSl(String(side === "BUY" ? b80.low : b80.high));
+    const e = aiEntry ?? center;
+    const d = e > 1000 ? 2 : 4;
+    const h50 = (b50.high - b50.low) / 2, h80 = (b80.high - b80.low) / 2;
+    setEntry(String(Number(e.toFixed(d))));
+    setTp(String(Number((side === "BUY" ? e + h50 : e - h50).toFixed(d))));
+    setSl(String(Number((side === "BUY" ? e - h80 : e + h80).toFixed(d))));
     setOdds(null);
-  }, [side, timeframe, symbol, Boolean(b50)]);
+  }, [side, timeframe, symbol, Boolean(b50), aiEntry]);
 
   const check = async (slOverride?: string) => {
     setBusy(true);
     try {
-      const r = await fetch(`/api/ai/tpsl?symbol=${encodeURIComponent(symbol || "")}&tf=${timeframe}&side=${side}&tp=${encodeURIComponent(tp)}&sl=${encodeURIComponent(slOverride ?? sl)}`);
+      const r = await fetch(`/api/ai/tpsl?symbol=${encodeURIComponent(symbol || "")}&tf=${timeframe}&side=${side}&tp=${encodeURIComponent(tp)}&sl=${encodeURIComponent(slOverride ?? sl)}&entry=${encodeURIComponent(entry)}`);
       setOdds(await r.json());
     } catch { setOdds({ error: "Could not calculate right now." }); }
     setBusy(false);
@@ -64,7 +79,7 @@ export function RiskMap({ symbol, timeframe, range, aiDirection }: { symbol?: st
     <div className="space-y-2">
       {/* fan chart */}
       <div className="flex items-center gap-2.5">
-        <FanChart bands={bands} center={center} />
+        <FanChart bands={bands} center={center} entry={aiEntry} entrySide={aiDirection} />
         <div className="min-w-0 flex-1 space-y-0.5 font-mono text-[10.5px]">
           {[...bands].reverse().map(b => (
             <div key={b.level} className="flex items-center justify-between gap-1">
@@ -72,7 +87,13 @@ export function RiskMap({ symbol, timeframe, range, aiDirection }: { symbol?: st
               <span className="truncate text-slate-200">{fmt(b.low)} – {fmt(b.high)}</span>
             </div>
           ))}
-          <div className="flex items-center justify-between gap-1 border-t border-white/5 pt-0.5"><span className="text-slate-500">now</span><span className="text-cyan-200">{fmt(center)}</span></div>
+          {aiEntry != null && (
+            <div className="flex items-center justify-between gap-1 border-t border-white/5 pt-0.5" title="Entry price of this candle's AI call (price at candle open)">
+              <span className={cn("font-black", aiDirection === "SELL" ? "text-rose-300" : "text-emerald-300")}>EP {aiDirection === "SELL" ? "▼" : "▲"}</span>
+              <span className={aiDirection === "SELL" ? "text-rose-200" : "text-emerald-200"}>{fmt(aiEntry)}</span>
+            </div>
+          )}
+          <div className={cn("flex items-center justify-between gap-1", aiEntry == null && "border-t border-white/5 pt-0.5")}><span className="text-slate-500">last close</span><span className="text-cyan-200">{fmt(center)}</span></div>
         </div>
       </div>
 
@@ -115,7 +136,10 @@ export function RiskMap({ symbol, timeframe, range, aiDirection }: { symbol?: st
             ))}
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
+          <label className="text-[9.5px] text-slate-500">Entry
+            <input value={entry} onChange={e => setEntry(e.target.value)} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-cyan-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
+          </label>
           <label className="text-[9.5px] text-slate-500">Take profit
             <input value={tp} onChange={e => setTp(e.target.value)} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-emerald-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
           </label>
@@ -147,6 +171,7 @@ export function RiskMap({ symbol, timeframe, range, aiDirection }: { symbol?: st
               <button onClick={() => { setSl(String(odds.safe_sl)); check(String(odds.safe_sl)); }} className="rounded px-1.5 py-0.5 text-[9.5px] font-bold text-cyan-200 ring-1 ring-cyan-400/30 hover:bg-cyan-500/10"
                 title="Tightest stop that normal random movement touches only 10% of the time in 12 candles">Safe SL {fmt(odds.safe_sl)}</button>
             </div>
+            {odds.entry_source === "last close" && Number(entry) > 0 && <div className="text-[9.5px] text-amber-300">Entry too far from the market; odds were worked out from the last close ({fmt(odds.entry)}).</div>}
             <div className="text-[9px] leading-snug text-slate-500">Assumes no direction edge (random walk), calibrated on real highs and lows; spread and fees not included. For TP/SL trading; your 1-candle trades settle on the close only.</div>
           </div>
         )}

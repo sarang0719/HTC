@@ -159,13 +159,16 @@ export async function buildForecastRange(market: string, tf: string, closed: Bar
 function mulberry32(seed: number) {
   return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
-export function tpSlOdds(market: string, tf: string, closed: Bar[], side: "BUY" | "SELL", tp: number, sl: number, paths = 4000) {
+export function tpSlOdds(market: string, tf: string, closed: Bar[], side: "BUY" | "SELL", tp: number, sl: number, entry?: number, paths = 4000) {
   const p = P(market, tf);
   const core = rangeCore(market, tf, closed);
   if (!p || !core) return null;
-  const up = side === "BUY" ? tp - core.c : sl - core.c;          // distance to upper barrier
-  const dn = side === "BUY" ? core.c - sl : core.c - tp;          // distance to lower barrier
-  if (!(up > 0) || !(dn > 0)) return { error: side === "BUY" ? "For BUY, TP must be above and SL below the price." : "For SELL, TP must be below and SL above the price." };
+  // start from the trade's entry price when given (must be near the market: within one 12-candle sigma)
+  const useEntry = typeof entry === "number" && isFinite(entry) && entry > 0 && Math.abs(entry - core.c) <= core.sigma;
+  const start = useEntry ? entry! : core.c;
+  const up = side === "BUY" ? tp - start : sl - start;          // distance to upper barrier
+  const dn = side === "BUY" ? start - sl : start - tp;          // distance to lower barrier
+  if (!(up > 0) || !(dn > 0)) return { error: side === "BUY" ? "For BUY, TP must be above and SL below the entry." : "For SELL, TP must be below and SL above the entry." };
   const SUB = 10;
   const sds: number[] = [];
   for (const hp of core.nextProf) { const s = (p.kappa * core.atr50 * hp / core.pastProf) / Math.sqrt(SUB); for (let j = 0; j < SUB; j++) sds.push(s); }
@@ -194,14 +197,14 @@ export function tpSlOdds(market: string, tf: string, closed: Bar[], side: "BUY" 
     return Math.min(1, yl + (x - xl) * ((1 - yl) / Math.max(1e-6, 1 - xl)));
   };
   const pTp = calMap((side === "BUY" ? hu : hd) / paths), pSl = calMap((side === "BUY" ? hd : hu) / paths);
-  const tpDist = Math.abs(tp - core.c), slDist = Math.abs(sl - core.c);
+  const tpDist = Math.abs(tp - start), slDist = Math.abs(sl - start);
   const ev = (pTp * tpDist - pSl * slDist) / slDist;              // per $1 risked, ignoring "neither"
   // tightest stop that random noise only touches 10% of the time within 12 candles
   const q90 = (a: number[]) => a.sort((x, y) => x - y)[Math.floor(0.9 * a.length)];
-  const dp = core.c > 1000 ? 2 : 4;
-  const safeSl = side === "BUY" ? core.c - q90(minNoise) : core.c + q90(maxNoise);
+  const dp = start > 1000 ? 2 : 4;
+  const safeSl = side === "BUY" ? start - q90(minNoise) : start + q90(maxNoise);
   return {
-    price: Number(core.c.toFixed(dp)), side, tp, sl, candles: RANGE_N,
+    price: Number(start.toFixed(dp)), entry: Number(start.toFixed(dp)), entry_source: useEntry ? "entry" : "last close", side, tp, sl, candles: RANGE_N,
     p_tp_first: Number((pTp * 100).toFixed(1)), p_sl_first: Number((pSl * 100).toFixed(1)),
     p_neither: Number((Math.max(0, 1 - pTp - pSl) * 100).toFixed(1)),
     ev_per_dollar_risked: Number(ev.toFixed(2)),
