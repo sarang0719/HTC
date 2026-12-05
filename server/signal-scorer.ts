@@ -17,13 +17,13 @@ export interface ScorerDeps {
   timeframes: { tf: string; secs: number }[];
   isOpen: (market: string) => boolean;
   getOpenCall: (market: string, tf: string, openSec: number) => { direction: Dir; strong: boolean } | null;
-  getSetup?: (market: string, tf: string, openSec: number) => Promise<{ direction: Dir; strong: boolean } | null>;
+  getSetup?: (market: string, tf: string, openSec: number) => Promise<{ direction: Dir; strong: boolean; superFired?: boolean } | null>;
   getShown: (market: string, tf: string) => Promise<{ direction: Dir; strong: boolean } | null>;
   getPrice: (market: string) => Promise<number | null>;
   getCandle: (market: string, tf: string, openSec: number) => Promise<{ open: number; close: number } | null>;
 }
 
-interface Pending { market: string; tf: string; openSec: number; closeSec: number; kind: "open" | "shown" | "hold" | "setup"; atSec: number; direction: Dir; strong: boolean; entry: number | null }
+interface Pending { market: string; tf: string; openSec: number; closeSec: number; kind: "open" | "shown" | "hold" | "setup" | "super"; atSec: number; direction: Dir; strong: boolean; entry: number | null }
 
 // moments (seconds into the candle) when the on-screen signal is sampled
 const SAMPLE_AT: Record<string, number[]> = { "1m": [10, 25, 40], "5m": [30, 90, 150, 210], "15m": [60, 300, 540, 780], "30m": [120, 600, 1080, 1560] };
@@ -65,7 +65,11 @@ export function startSignalScorer(deps: ScorerDeps) {
         if (deps.getSetup && !recorded.has(tk) && el >= 3 && el <= 40) {
           try {
             const st = await deps.getSetup(market, tf, open);
-            if (st) { recorded.add(tk); pending.set(tk, { market, tf, openSec: open, closeSec: open + secs, kind: "setup", atSec: 0, direction: st.direction, strong: true, entry: null }); }
+            if (st) {
+              recorded.add(tk); pending.set(tk, { market, tf, openSec: open, closeSec: open + secs, kind: "setup", atSec: 0, direction: st.direction, strong: true, entry: null });
+              // super-signal trades are also tracked on their own (safety switch: see getSuperLive)
+              if (st.superFired) pending.set(`${tk}|super`, { market, tf, openSec: open, closeSec: open + secs, kind: "super", atSec: 0, direction: st.direction, strong: true, entry: null });
+            }
           } catch { /* retry next tick */ }
         }
         // on-screen signal samples
@@ -99,7 +103,7 @@ export function startSignalScorer(deps: ScorerDeps) {
         if (!bar) continue;
         await ensureTable();
         for (const p of list) {
-          const entry = p.kind === "open" || p.kind === "setup" ? bar.open : p.entry!;
+          const entry = p.kind === "open" || p.kind === "setup" || p.kind === "super" ? bar.open : p.entry!;
           if (!(entry > 0) || bar.close === entry) continue;
           const win = p.direction === "BUY" ? bar.close > entry : bar.close < entry;
           await db.execute(sql`INSERT INTO ai_signal_outcomes (market, tf, candle_open, kind, at_sec, direction, strong, entry, close, win)
@@ -187,4 +191,20 @@ export async function getPaperTest(market: string, start = 100, stake = 2, payou
     hit_pct: trades.length ? Number(((wins / trades.length) * 100).toFixed(1)) : null,
     balance: Number(bal.toFixed(2)), max_drawdown: Number(maxDd.toFixed(2)), recent: trades.slice(-20).reverse(),
     note: "Real live candles only. Every top setup is taken automatically at the candle open and settled at its close." };
+}
+
+/** Live record of BTC 1m super-signal trades (for the automatic safety switch). */
+let superLiveCache: { at: number; v: { n: number; wins: number; hit_pct: number | null } } | null = null;
+export async function getSuperLive() {
+  if (superLiveCache && Date.now() - superLiveCache.at < 300_000) return superLiveCache.v;
+  let v = { n: 0, wins: 0, hit_pct: null as number | null };
+  try {
+    await ensureTable();
+    const res: any = await db.execute(sql`SELECT count(*)::int AS n, sum(CASE WHEN win THEN 1 ELSE 0 END)::int AS w
+      FROM ai_signal_outcomes WHERE market = 'BTCUSD' AND tf = '1m' AND kind = 'super'`);
+    const r = (res?.rows ?? res ?? [])[0] || { n: 0, w: 0 };
+    v = { n: Number(r.n) || 0, wins: Number(r.w) || 0, hit_pct: Number(r.n) ? Number(((Number(r.w) / Number(r.n)) * 100).toFixed(1)) : null };
+  } catch { /* keep defaults */ }
+  superLiveCache = { at: Date.now(), v };
+  return v;
 }

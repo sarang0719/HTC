@@ -8,7 +8,7 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
-import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest } from "../signal-scorer";
+import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest, getSuperLive } from "../signal-scorer";
 import { btcTopSetup, goldReversalSetup, SETUP_TFS, type TopSetup } from "../setups";
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
 import { btcSuperSignal } from "../super-signal";
@@ -1318,6 +1318,7 @@ router.get("/api/ai/live", predictLimiter, async (req: Request, res: Response) =
 // Tiles and UP/DOWN indicators read this, so tapping a timeframe never "changes" its call.
 const ALL_TFS = ["1m", "5m", "15m", "30m"];
 // TOP SETUPS: rare filtered calls with the best tested win rates (see server/setups.ts)
+const SUPER_MIN_LIVE = 100, BREAKEVEN_PCT = 54.05;
 const setupCache = new Map<string, { at: number; v: TopSetup | null }>();
 export async function getTopSetup(market: string): Promise<TopSetup | null> {
   const m = market.toUpperCase() === "GOLD" ? "XAUUSD" : market.toUpperCase();
@@ -1335,7 +1336,11 @@ export async function getTopSetup(market: string): Promise<TopSetup | null> {
       const lock = getLock(lockKey(m, tf, open));
       const base = btcTopSetup(lock, open);
       const bars = await rangeBars("BTCUSD", "1m");
-      const sup = bars ? await btcSuperSignal(lock, bars, open) : null;
+      const supRaw = bars ? await btcSuperSignal(lock, bars, open) : null;
+      // safety switch: after 100 live super-signal trades below break-even, the super signal turns itself off
+      const live = await getSuperLive();
+      const superOn = !(live.n >= SUPER_MIN_LIVE && (live.hit_pct ?? 0) < BREAKEVEN_PCT);
+      const sup = supRaw ? { ...supRaw, fires: supRaw.fires && superOn } : null;
       if (sup?.fires || base) {
         const ml = lock?.ml_model; const dirS: "BUY" | "SELL" = ml?.direction === "SELL" ? "SELL" : "BUY";
         const edgePct = (Math.abs(Number(ml?.prob_up) - 0.5) * 100).toFixed(1);
@@ -1343,7 +1348,7 @@ export async function getTopSetup(market: string): Promise<TopSetup | null> {
           market: "BTCUSD", tf: "1m", candle_open: open, candle_close: open + 60, direction: dirS,
           name: sup?.fires ? "Super signal" : "AI top-confidence call",
           rule: `super score ${sup ? (sup.score * 100).toFixed(1) : "—"}% (needs ${sup ? (sup.threshold * 100).toFixed(1) : "61"}%) · AI edge ${edgePct}%`,
-          tested_hit_pct: 64.3, tested_per_day: 28,
+          tested_hit_pct: 64.3, tested_per_day: 28, super_fired: Boolean(sup?.fires),
           checks: [
             { label: `Super score ${sup ? (sup.score * 100).toFixed(1) : "—"}% ≥ ${sup ? (sup.threshold * 100).toFixed(1) : "61.1"}% (AI edge + move size + volatility + recent accuracy)`, ok: Boolean(sup?.fires) },
             { label: `or AI edge ${edgePct}% ≥ 12%`, ok: Boolean(base) },
@@ -1415,8 +1420,11 @@ async function btcSuperStatus() {
 router.get("/api/ai/setup", predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || "BTCUSD").toUpperCase();
   const isBtc = market === "BTCUSD" || market === "BTCUSDT";
-  const [setup, sup] = await Promise.all([getTopSetup(market).catch(() => null), isBtc ? btcSuperStatus().catch(() => null) : Promise.resolve(null)]);
-  res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup, ...(isBtc ? { super: sup } : {}) });
+  const [setup, sup, live] = await Promise.all([getTopSetup(market).catch(() => null), isBtc ? btcSuperStatus().catch(() => null) : Promise.resolve(null),
+    isBtc ? getSuperLive().catch(() => null) : Promise.resolve(null)]);
+  const superInfo = isBtc ? { ...(sup || {}), live, switched_off: Boolean(live && live.n >= SUPER_MIN_LIVE && (live.hit_pct ?? 0) < BREAKEVEN_PCT),
+    rule: `Turns itself off if, after ${SUPER_MIN_LIVE} live trades, it wins less than ${BREAKEVEN_PCT}%.` } : undefined;
+  res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup, ...(isBtc ? { super: superInfo } : {}) });
 });
 
 router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Response) => {
@@ -1601,7 +1609,7 @@ export function startCandleOpenScheduler() {
     getSetup: async (m, tf, openSec) => {
       if (SETUP_TFS[m] !== tf) return null;
       const st = await getTopSetup(m);
-      return st && st.candle_open === openSec ? { direction: st.direction, strong: true } : null;
+      return st && st.candle_open === openSec ? { direction: st.direction, strong: true, superFired: Boolean(st.super_fired) } : null;
     },
     getShown: async (m, tf) => {
       // the on-screen signal is the call made at candle open (fixed for the whole candle)

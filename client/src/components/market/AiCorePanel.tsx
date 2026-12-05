@@ -190,7 +190,7 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
               </div>
             ) : (
               <div className="space-y-0.5">
-                <Check ok={false}>Super score {setupRes?.super ? `${setupRes.super.score}%` : "—"} ≥ {setupRes?.super ? `${setupRes.super.threshold}%` : "61.1%"} (AI edge + move size + volatility + recent accuracy)</Check>
+                <Check ok={false}>Super score {setupRes?.super?.score != null ? `${setupRes.super.score}%` : "—"} ≥ {setupRes?.super?.threshold != null ? `${setupRes.super.threshold}%` : "61.1%"} (AI edge + move size + volatility + recent accuracy){setupRes?.super?.switched_off ? " · switched off (live below break-even)" : ""}</Check>
                 <Check ok={false}>or AI edge at candle open ≥ 12%</Check>
                 <Check ok={false}>Enter at the candle open, hold to its close</Check>
               </div>
@@ -198,6 +198,12 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
             <div className="mt-1.5 text-[10px] text-slate-500">
               🧪 Tested {gold ? "56.2% on 2,070 trades (Jun 2025 – Dec 2026)" : "64.3% on ~7,600 trades, ~28/day (Mar – Dec 2026)"} · demo until live has 100+ results above 55%
             </div>
+            {!gold && setupRes?.super?.live && (
+              <div className="mt-0.5 text-[10px] text-slate-500" title={setupRes.super.rule}>
+                Super signal live: <b className={pctTone(setupRes.super.live.hit_pct, setupRes.super.live.n)}>{setupRes.super.live.n ? `${setupRes.super.live.hit_pct}% (${setupRes.super.live.n})` : "no trades yet"}</b>
+                {" · "}{setupRes.super.switched_off ? <b className="text-rose-300">switched off</b> : "auto-off if below 54.05% after 100 trades"}
+              </div>
+            )}
           </Section>
         )}
 

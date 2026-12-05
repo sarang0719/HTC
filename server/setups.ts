@@ -15,6 +15,7 @@ export interface TopSetup {
   market: string; tf: string; candle_open: number; candle_close: number;
   direction: Dir; name: string; rule: string; tested_hit_pct: number; tested_per_day: number;
   checks?: { label: string; ok: boolean }[];
+  super_fired?: boolean;
 }
 
 export const SETUP_TFS: Record<string, string> = { BTCUSD: "1m", XAUUSD: "15m" };
