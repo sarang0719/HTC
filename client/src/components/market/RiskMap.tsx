@@ -5,7 +5,7 @@
  *  - TP-before-SL odds calculator + safest noise stop
  * Direction is never predicted here.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { EntryAlarm } from "./EntryAlarm";
 
@@ -49,13 +49,21 @@ export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: {
   const [tp, setTp] = useState(""); const [sl, setSl] = useState("");
   const aiEntry = typeof entryPrice === "number" && isFinite(entryPrice) && entryPrice > 0 ? entryPrice : null;
   const [entry, setEntry] = useState("");
+  const [risk, setRisk] = useState("1");          // max loss in $ if the stop is hit
   const [odds, setOdds] = useState<any>(null); const [busy, setBusy] = useState(false);
   const b50 = bands.find(b => b.level === 50), b80 = bands.find(b => b.level === 80);
 
   // prefill: TP at the 50% zone edge, SL at the 80% zone edge (re-done when side/timeframe changes)
-  // prefill around the entry: TP one 50%-zone half-width away, SL one 80%-zone half-width away
+  // prefill around the entry: TP one 50%-zone half-width away, SL one 80%-zone half-width away.
+  // Once the user edits anything, a new candle's entry no longer overwrites their plan
+  // (it re-fills only when side, timeframe or market changes).
+  const touched = useRef(false);
+  const lastCtx = useRef("");
   useEffect(() => {
     if (!b50 || !b80) return;
+    const ctx = `${side}|${timeframe}|${symbol}`;
+    if (ctx !== lastCtx.current) { lastCtx.current = ctx; touched.current = false; }
+    else if (touched.current) return;
     const e = aiEntry ?? center;
     const d = e > 1000 ? 2 : 4;
     const h50 = (b50.high - b50.low) / 2, h80 = (b80.high - b80.low) / 2;
@@ -66,6 +74,7 @@ export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: {
   }, [side, timeframe, symbol, Boolean(b50), aiEntry]);
 
   const check = async (slOverride?: string) => {
+    touched.current = true;
     setBusy(true);
     try {
       const r = await fetch(`/api/ai/tpsl?symbol=${encodeURIComponent(symbol || "")}&tf=${timeframe}&side=${side}&tp=${encodeURIComponent(tp)}&sl=${encodeURIComponent(slOverride ?? sl)}&entry=${encodeURIComponent(entry)}`);
@@ -142,15 +151,54 @@ export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: {
         </div>
         <div className="grid grid-cols-3 gap-1.5">
           <label className="text-[9.5px] text-slate-500">Entry
-            <input value={entry} onChange={e => setEntry(e.target.value)} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-cyan-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
+            <input value={entry} onChange={e => { touched.current = true; setEntry(e.target.value); }} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-cyan-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
           </label>
           <label className="text-[9.5px] text-slate-500">Take profit
-            <input value={tp} onChange={e => setTp(e.target.value)} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-emerald-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
+            <input value={tp} onChange={e => { touched.current = true; setTp(e.target.value); }} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-emerald-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
           </label>
           <label className="text-[9.5px] text-slate-500">Stop loss
-            <input value={sl} onChange={e => setSl(e.target.value)} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-rose-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
+            <input value={sl} onChange={e => { touched.current = true; setSl(e.target.value); }} inputMode="decimal" className="mt-0.5 w-full rounded-md bg-black/40 px-1.5 py-1 font-mono text-[11px] text-rose-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
           </label>
         </div>
+        {/* dollars: size from "max loss", profit at TP, risk:reward presets */}
+        {(() => {
+          const e = Number(entry), t = Number(tp), st = Number(sl), r = Number(risk);
+          const slD = Math.abs(e - st), tpD = Math.abs(t - e);
+          const ok = e > 0 && t > 0 && st > 0 && slD > 0 && r > 0;
+          const units = ok ? r / slD : 0, profit = units * tpD;
+          const dp = e > 1000 ? 2 : 4;
+          const setRR = (k: number) => { if (!(e > 0 && slD > 0)) return; touched.current = true; setTp(String(Number((side === "BUY" ? e + k * slD : e - k * slD).toFixed(dp)))); setOdds(null); };
+          const unit = (symbol || "").toUpperCase().startsWith("BTC") ? "BTC" : (symbol || "").toUpperCase().startsWith("XAU") ? "oz" : "units";
+          return (
+            <div className="mt-1.5 rounded-md bg-black/30 p-1.5 ring-1 ring-white/5">
+              <div className="flex items-center justify-between gap-1.5">
+                <label className="flex items-center gap-1 text-[9.5px] text-slate-500">Max loss $
+                  <input value={risk} onChange={ev => setRisk(ev.target.value)} inputMode="decimal" className="w-14 rounded bg-black/40 px-1 py-0.5 font-mono text-[11px] text-rose-200 outline-none ring-1 ring-white/10 focus:ring-cyan-400/50" />
+                </label>
+                <div className="flex gap-1">
+                  {[1, 2, 3].map(k => (
+                    <button key={k} onClick={() => setRR(k)} className={cn("rounded px-1.5 py-0.5 text-[9.5px] font-black ring-1",
+                      ok && Math.abs(tpD / slD - k) < 0.02 ? "bg-cyan-500/25 text-cyan-100 ring-cyan-400/50" : "text-slate-300 ring-white/15 hover:bg-white/5")}>1:{k}</button>
+                  ))}
+                </div>
+              </div>
+              {ok ? (
+                <>
+                  <div className="mt-1 grid grid-cols-3 gap-1 text-center">
+                    <div className="rounded bg-emerald-500/10 py-1"><div className="text-[9px] text-slate-400">Profit at TP</div><div className="font-mono text-[12px] font-black text-emerald-300">+${profit.toFixed(2)}</div></div>
+                    <div className="rounded bg-rose-500/10 py-1"><div className="text-[9px] text-slate-400">Loss at SL</div><div className="font-mono text-[12px] font-black text-rose-300">−${r.toFixed(2)}</div></div>
+                    <div className="rounded bg-white/[0.04] py-1"><div className="text-[9px] text-slate-400">Risk : reward</div><div className="font-mono text-[12px] font-black text-cyan-200">1 : {(tpD / slD).toFixed(2)}</div></div>
+                  </div>
+                  <div className="mt-1 text-[9.5px] text-slate-500">Size: {units.toFixed(e > 1000 ? 5 : 3)} {unit} (≈ ${(units * e).toFixed(2)} position) · spread and fees not included</div>
+                  {odds?.p_tp_first != null && (() => {
+                    const exp = (odds.p_tp_first / 100) * profit - (odds.p_sl_first / 100) * r;
+                    return <div className="mt-0.5 text-[10px] text-slate-400">Average result per trade with these odds: <b className={Math.abs(exp) < r * 0.05 ? "text-slate-300" : exp >= 0 ? "text-emerald-300" : "text-rose-300"}>{exp >= 0 ? "+" : "−"}${Math.abs(exp).toFixed(2)}</b>{Math.abs(exp) < r * 0.05 ? " (≈ break-even: profit must come from the direction call)" : ""}</div>;
+                  })()}
+                </>
+              ) : <div className="mt-1 text-[9.5px] text-slate-500">Enter entry, TP, SL and max loss to see dollars.</div>}
+            </div>
+          );
+        })()}
         <button onClick={() => check()} disabled={busy} className="mt-1.5 w-full rounded-md bg-cyan-500/15 py-1 text-[10.5px] font-black text-cyan-100 ring-1 ring-cyan-400/40 hover:bg-cyan-500/25 disabled:opacity-50">
           {busy ? "Calculating…" : "Check odds (next 12 candles)"}
         </button>
@@ -172,7 +220,7 @@ export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: {
               <span className="text-slate-400">Value per $1 risked: {Math.abs(odds.ev_per_dollar_risked) < 0.05
                 ? <b className="text-slate-300">≈ 0 (no edge)</b>
                 : <b className={odds.ev_per_dollar_risked >= 0 ? "text-emerald-300" : "text-rose-300"}>{odds.ev_per_dollar_risked >= 0 ? "+" : ""}{odds.ev_per_dollar_risked}</b>}</span>
-              <button onClick={() => { setSl(String(odds.safe_sl)); check(String(odds.safe_sl)); }} className="rounded px-1.5 py-0.5 text-[9.5px] font-bold text-cyan-200 ring-1 ring-cyan-400/30 hover:bg-cyan-500/10"
+              <button onClick={() => { touched.current = true; setSl(String(odds.safe_sl)); check(String(odds.safe_sl)); }} className="rounded px-1.5 py-0.5 text-[9.5px] font-bold text-cyan-200 ring-1 ring-cyan-400/30 hover:bg-cyan-500/10"
                 title="Tightest stop that normal random movement touches only 10% of the time in 12 candles">Safe SL {fmt(odds.safe_sl)}</button>
             </div>
             {odds.entry_source === "last close" && Number(entry) > 0 && <div className="text-[9.5px] text-amber-300">Entry too far from the market; odds were worked out from the last close ({fmt(odds.entry)}).</div>}
