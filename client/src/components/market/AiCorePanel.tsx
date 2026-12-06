@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { useRealAccuracy } from "./RealAccuracy";
 import { RiskMap } from "./RiskMap";
+import { OrderWalls } from "./OrderWalls";
 
 const TFS = ["1m", "5m", "15m", "30m"] as const;
 const BE = 54.05;
@@ -224,6 +225,13 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
             <div className="text-[11px] text-slate-500">{(TFS as readonly string[]).includes(tf) ? "Building risk map…" : `No risk map for ${tf}.`}</div>
           )}
         </Section>
+
+        {/* order walls (BTC only: spot gold has no public central order book) */}
+        {!gold && (
+          <Section title="Order walls · Binance" right={<span className="text-[9px] text-slate-500">where big orders wait</span>}>
+            <OrderWalls symbol={symbol} />
+          </Section>
+        )}
 
         <div className="px-1 text-[9.5px] leading-snug text-slate-500">
           Short-term prices are mostly random. Even tested setups lose 35–45% of trades. Every % here is a measured result with its sample size.

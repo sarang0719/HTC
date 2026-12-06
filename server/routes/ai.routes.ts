@@ -13,6 +13,7 @@ import { btcTopSetup, goldReversalSetup, SETUP_TFS, type TopSetup } from "../set
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
 import { btcSuperSignal } from "../super-signal";
 import { getBtcMode } from "../market-mode";
+import { getOrderBook, startOrderBookPoller } from "../order-book";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1417,6 +1418,13 @@ async function getForecastRange(market: string, tf: string) {
   return r;
 }
 
+router.get("/api/ai/orderbook", async (req: Request, res: Response) => {
+  const m = String(req.query.symbol || "BTCUSD").toUpperCase();
+  if (m !== "BTCUSD" && m !== "BTCUSDT") return res.json({ available: false, reason: "Order walls are shown for BTC only: spot gold has no public central order book." });
+  const ob = getOrderBook();
+  res.json(ob ? { available: true, ...ob } : { available: false, reason: "Loading order book…" });
+});
+
 router.get("/api/ai/tpsl", predictLimiter, async (req: Request, res: Response) => {
   const m = String(req.query.symbol || "BTCUSD").toUpperCase() === "GOLD" ? "XAUUSD" : String(req.query.symbol || "BTCUSD").toUpperCase();
   const tf = String(req.query.tf || "15m").toLowerCase();
@@ -1622,6 +1630,7 @@ export function startCandleOpenScheduler() {
     return { direction: (l.constant_direction === "SELL" ? "SELL" : "BUY") as "BUY" | "SELL", strong: l.signal === "BUY" || l.signal === "SELL" };
   };
   const binFor = (market: string, tf: string) => (market === "BTCUSD" ? "BTCUSDT" : goldSymFor(market, tf));
+  startOrderBookPoller();
   startRangeScorer({
     markets: ["BTCUSD", "XAUUSD"], tfs: ["1m", "5m", "15m", "30m"],
     isOpen: (m) => m === "BTCUSD" || isFxOpen(),

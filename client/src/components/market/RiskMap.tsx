@@ -8,6 +8,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { EntryAlarm } from "./EntryAlarm";
+import { useOrderBook, wallsOnPath } from "./OrderWalls";
 
 type Band = { level: number; low: number; high: number; tested_pct: number; live_pct: number | null };
 const fmt = (v?: number | null) => (v == null || !isFinite(v) ? "—" : v >= 1000 ? v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v.toFixed(4));
@@ -50,6 +51,7 @@ export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: {
   const aiEntry = typeof entryPrice === "number" && isFinite(entryPrice) && entryPrice > 0 ? entryPrice : null;
   const [entry, setEntry] = useState("");
   const [risk, setRisk] = useState("1");          // max loss in $ if the stop is hit
+  const { data: ob } = useOrderBook(symbol);
   const [odds, setOdds] = useState<any>(null); const [busy, setBusy] = useState(false);
   const b50 = bands.find(b => b.level === 50), b80 = bands.find(b => b.level === 80);
 
@@ -190,6 +192,13 @@ export function RiskMap({ symbol, timeframe, range, aiDirection, entryPrice }: {
                     <div className="rounded bg-white/[0.04] py-1"><div className="text-[9px] text-slate-400">Risk : reward</div><div className="font-mono text-[12px] font-black text-cyan-200">1 : {(tpD / slD).toFixed(2)}</div></div>
                   </div>
                   <div className="mt-1 text-[9.5px] text-slate-500">Size: {units.toFixed(e > 1000 ? 5 : 3)} {unit} (≈ ${(units * e).toFixed(2)} position) · spread and fees not included</div>
+                  {(() => {
+                    const { block, guard } = wallsOnPath(ob, side, e, t, st);
+                    return <>
+                      {block && <div className="mt-0.5 text-[10px] text-amber-300">⚠ A {block.btc.toFixed(1)} BTC {side === "BUY" ? "sell" : "buy"} wall at {Math.round(block.price).toLocaleString()} sits between entry and TP: price may stall there.</div>}
+                      {guard && <div className="mt-0.5 text-[10px] text-cyan-300">A {guard.btc.toFixed(1)} BTC {side === "BUY" ? "buy" : "sell"} wall at {Math.round(guard.price).toLocaleString()} sits between entry and SL (may slow a move against you; walls can be pulled).</div>}
+                    </>;
+                  })()}
                   {odds?.p_tp_first != null && (() => {
                     const exp = (odds.p_tp_first / 100) * profit - (odds.p_sl_first / 100) * r;
                     return <div className="mt-0.5 text-[10px] text-slate-400">Average result per trade with these odds: <b className={Math.abs(exp) < r * 0.05 ? "text-slate-300" : exp >= 0 ? "text-emerald-300" : "text-rose-300"}>{exp >= 0 ? "+" : "−"}${Math.abs(exp).toFixed(2)}</b>{Math.abs(exp) < r * 0.05 ? " (≈ break-even: profit must come from the direction call)" : ""}</div>;
