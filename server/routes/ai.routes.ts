@@ -438,7 +438,12 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
         {
           const tsOf = (c: any) => { const r = Number(c?.time ?? c?.timestamp ?? 0); return r > 1e11 ? Math.floor(r / 1000) : Math.floor(r); };
           const secs = win.closeSec - win.openSec;
-          const forming = candles.find((c: any) => tsOf(c) === win.openSec);
+          let forming = candles.find((c: any) => tsOf(c) === win.openSec);
+          if (!forming) {
+            // candles were fetched a moment before this candle existed: fetch the latest bars once, uncached
+            const fresh: any[] | null = await fetchBinanceKlinesFast(binSym, bInt, 3, 0).catch(() => null);
+            forming = fresh?.find((c: any) => tsOf(c) === win.openSec);
+          }
           const prev = closed[closed.length - 1];
           let openPx = forming ? Number(forming.open) : NaN, src = "candle_open";
           if (!(openPx > 0) && prev && tsOf(prev) + secs === win.openSec) { openPx = Number(prev.close); src = "previous_close"; }
