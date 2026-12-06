@@ -2,6 +2,12 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./index.css";
 
+// HTC theme (black + violet + gold) on the whole site from the first paint, unless the user chose light.
+try {
+  const t = localStorage.getItem("theme");
+  if (t !== "light") document.documentElement.classList.add("dark", "htc-theme");
+} catch { document.documentElement.classList.add("dark", "htc-theme"); }
+
 // Suppress benign ResizeObserver and network reconnection noise in Safari/Chrome
 if (typeof window !== "undefined") {
   window.addEventListener("error", (e) => {

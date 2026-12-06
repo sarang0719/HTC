@@ -112,10 +112,8 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
     [isAdmin],
   );
 
-  // HTC 3D theme everywhere EXCEPT the AI / trading pages (market detail, AI insights, strategy),
-  // which keep their current look untouched.
-  const isAiPage = /^\/(app\/)?markets\/[^/]+/.test(loc) || /^\/(market|trade)\//.test(loc) || /^\/app\/(insights|strategy)/.test(loc);
-  const themed = !isAiPage;
+  // HTC 3D theme (black + violet + gold) across the whole app.
+  const themed = true;   // HTC theme on every page (incl. trading / AI pages)
 
   return (
     <div className={cn("flex h-screen w-full bg-background overflow-hidden selection:bg-primary/20", themed && "htc-theme dark relative text-foreground")}>

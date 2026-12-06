@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 function getInitialTheme(): "light" | "dark" {
   const stored = localStorage.getItem("theme");
   if (stored === "dark" || stored === "light") return stored;
-  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+  return "dark";   // HTC theme is the default
 }
 
 export default function ThemeToggle() {
@@ -16,6 +16,7 @@ export default function ThemeToggle() {
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("dark", theme === "dark");
+    root.classList.toggle("htc-theme", theme === "dark");   // HTC colours site-wide (incl. pop-ups)
     localStorage.setItem("theme", theme);
   }, [theme]);
 

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { toast } from "@/hooks/use-toast";
 
@@ -127,6 +127,16 @@ export function RealAccuracyLine({ symbol, timeframe }: { symbol?: string; timef
   );
 }
 
+/** Time left in the current candle of a timeframe, e.g. "(0:34)". Ticks every second. */
+function CandleTimer({ tf }: { tf: string }) {
+  const secs = tf === "1m" ? 60 : parseInt(tf, 10) * 60;
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => { const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000); return () => clearInterval(id); }, []);
+  if (!(secs > 0)) return null;
+  const left = secs - (now % secs);
+  return <span className={cn("font-mono", left <= 10 ? "text-amber-300" : "text-muted-foreground/70")}>({Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")})</span>;
+}
+
 /** Full table for the prediction box: every timeframe. */
 export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
   const { data } = useRealAccuracy(symbol);
@@ -157,7 +167,7 @@ export function RealAccuracyPanel({ symbol }: { symbol?: string }) {
           if (!t) return <span key={tf} className="col-span-5 text-muted-foreground/60">{tf}: —</span>;
           return (
             <div key={tf} className="contents">
-              <span className="text-white/80">{tf}</span>
+              <span className="whitespace-nowrap text-white/80">{tf} <CandleTimer tf={tf} /></span>
               <span className={cn("font-bold", tone(t.shown.hit_pct, t.shown.n, be))}>{fmt(t.shown.hit_pct, t.shown.n)}</span>
               <span className={tone(t.shown.hit_pct_24h, t.shown.n_24h, be)}>{fmt(t.shown.hit_pct_24h, t.shown.n_24h)}</span>
               <span className={tone(t.shown.last100_hit_pct, t.shown.last100_n, be)}>{fmt(t.shown.last100_hit_pct, t.shown.last100_n)}</span>
