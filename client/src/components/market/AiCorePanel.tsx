@@ -12,6 +12,7 @@ import { useRealAccuracy } from "./RealAccuracy";
 import { RiskMap } from "./RiskMap";
 import { OrderWalls } from "./OrderWalls";
 import { GoldPositioning } from "./GoldPositioning";
+import { IntradayBox, ResultsPanel } from "./IntradayResults";
 
 const TFS = ["1m", "5m", "15m", "30m"] as const;
 const BE = 54.05;
@@ -109,6 +110,11 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
       </div>
 
       <div className="relative space-y-2">
+        {/* intraday: today's range, sessions */}
+        <Section title="Today · intraday" right={<span className="text-[9px] text-slate-500">UTC day</span>}>
+          <IntradayBox symbol={symbol} />
+        </Section>
+
         {/* signal */}
         <Section title="AI signal · this candle" right={left != null ? <span className="font-mono text-[11px] text-slate-300">closes in {mmss(left)}</span> : undefined}>
           {!hasCall ? (
@@ -240,6 +246,11 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
             <OrderWalls symbol={symbol} />
           </Section>
         )}
+
+        {/* results & backtest */}
+        <Section title="Results & backtest" right={<span className="text-[9px] text-slate-500">tested · live · replay</span>}>
+          <ResultsPanel symbol={symbol} />
+        </Section>
 
         <div className="px-1 text-[9.5px] leading-snug text-slate-500">
           Short-term prices are mostly random. Even tested setups lose 35–45% of trades. Every % here is a measured result with its sample size.

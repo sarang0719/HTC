@@ -15,6 +15,8 @@ import { btcSuperSignal } from "../super-signal";
 import { getBtcMode } from "../market-mode";
 import { getOrderBook, startOrderBookPoller } from "../order-book";
 import { getGoldCot } from "../gold-cot";
+import { getIntraday } from "../intraday";
+import { getResults } from "../results";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1418,6 +1420,21 @@ async function getForecastRange(market: string, tf: string) {
   }
   return r;
 }
+
+router.get("/api/ai/intraday", async (req: Request, res: Response) => {
+  const v = await getIntraday(String(req.query.symbol || "BTCUSD")).catch(() => null);
+  res.json(v ? { available: true, ...v } : { available: false });
+});
+
+const resultsCache = new Map<string, { at: number; v: any }>();
+router.get("/api/ai/results", async (req: Request, res: Response) => {
+  const m = String(req.query.symbol || "BTCUSD").toUpperCase();
+  const hit = resultsCache.get(m);
+  if (hit && Date.now() - hit.at < 120_000) return res.json(hit.v);
+  const v = await getResults(m).catch((e: any) => ({ error: e?.message || "failed" }));
+  resultsCache.set(m, { at: Date.now(), v });
+  res.json(v);
+});
 
 router.get("/api/ai/gold-positioning", async (_req: Request, res: Response) => {
   res.json(await getGoldCot());
