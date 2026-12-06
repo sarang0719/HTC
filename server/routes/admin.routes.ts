@@ -165,6 +165,12 @@ router.post("/api/admin/payments/:id/review", checkAdmin, async (req: any, res: 
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });
 
+// 10. Firebase connection status (Google sign-in + Firestore)
+router.get("/api/admin/firebase-status", checkAdmin, async (_req: Request, res: Response) => {
+  const { firebaseStatus } = await import("../firebase-admin");
+  res.json(firebaseStatus());
+});
+
 // 9. Manage admin accounts (passwords are stored only as hashes in the database, never in the code)
 const OWNER_EMAILS = ["saran123@gmail.com", "htctrade123@gmail.com"];
 router.get("/api/admin/admins", checkAdmin, async (_req: Request, res: Response) => {

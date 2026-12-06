@@ -121,3 +121,20 @@ export async function syncUserToFirestore(localUser: any) {
 }
 
 export default admin;
+
+/** For the admin Settings page: is Google sign-in checking on, and can the server write to Firestore? */
+export function firebaseStatus() {
+  ensureInitialized();
+  return { projectId: firebaseProjectId(), googleSignIn: initialized, firestore: hasServiceAccount,
+    hint: hasServiceAccount ? null : "Add FIREBASE_SERVICE_ACCOUNT (the service-account JSON) in Render → Environment to store users in Firestore." };
+}
+
+/** Copy every user (without password hashes) to Firestore once a service account is configured. */
+export async function backfillUsersToFirestore(allUsers: any[]) {
+  ensureInitialized();
+  if (!hasServiceAccount) return 0;
+  let n = 0;
+  for (const u of allUsers) { await syncUserToFirestore(u); n++; }
+  console.log(`[Firestore Sync] ${n} users copied to Firestore`);
+  return n;
+}

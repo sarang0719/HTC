@@ -287,6 +287,22 @@ export function PaymentsPanel() {
 }
 
 // ---------------------------------------------------------------- settings
+export function FirebaseStatusLine() {
+  const { data: fb } = useQuery<any>({ queryKey: ["/api/admin/firebase-status"] });
+  if (!fb) return null;
+  const dot = (ok: boolean) => <span className={cn("inline-block h-2 w-2 rounded-full mr-1.5", ok ? "bg-emerald-400" : "bg-amber-400")} />;
+  return (
+    <Card className="bg-card/30 border-border/40" data-testid="firebase-status">
+      <CardContent className="p-4 text-xs space-y-1">
+        <div className="font-bold uppercase tracking-widest text-muted-foreground text-[11px] mb-1">Firebase · {fb.projectId}</div>
+        <div>{dot(fb.googleSignIn)}Google sign-in & Gmail confirmation: {fb.googleSignIn ? "connected" : "not connected"}</div>
+        <div>{dot(fb.firestore)}Firestore user storage: {fb.firestore ? "connected (users copied without passwords)" : "off"}</div>
+        {fb.hint && <div className="text-amber-300/90 pt-1">{fb.hint}</div>}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function AdminSettingsPanel() {
   const { data } = useQuery<any>({ queryKey: ["/api/admin/settings"] });
   const [form, setForm] = useState<{ upi_id?: string; upi_name?: string; ai_daily_limit?: string }>({});

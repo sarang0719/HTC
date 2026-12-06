@@ -909,6 +909,11 @@ export class DatabaseStorage implements IStorage {
       }
     }
 
+    // Firestore copy of all users (only when a service account is configured; never includes password hashes)
+    import("./firebase-admin").then(async ({ backfillUsersToFirestore }) => {
+      try { await backfillUsersToFirestore(await db.select().from(users)); } catch (e: any) { console.error("[Firestore Sync] backfill failed:", e?.message); }
+    }).catch(() => {});
+
     // Institutional Calibration: Reset any outlier prices in latestPrices on boot
     try {
       const allInst = await db.select().from(instruments);
