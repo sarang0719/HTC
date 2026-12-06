@@ -328,6 +328,8 @@ export async function setupAuth(app: Express) {
       walletBalance: u.walletBalance,
       demoBalance: u.demoBalance,
       tradeMode: u.tradeMode,
+      role: u.role,
+      autoTradeEnabled: u.autoTradeEnabled,
     });
   });
 }

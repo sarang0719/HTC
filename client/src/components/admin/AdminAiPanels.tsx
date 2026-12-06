@@ -358,3 +358,52 @@ export function ChangePasswordPanel() {
     </Card>
   );
 }
+
+// ---------------------------------------------------------------- manage admin accounts
+export function ManageAdminsPanel() {
+  const { data: admins = [] } = useQuery<any[]>({ queryKey: ["/api/admin/admins"] });
+  const [email, setEmail] = useState(""); const [pw, setPw] = useState(""); const [name, setName] = useState("");
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
+  const add = useMutation({
+    mutationFn: () => send("/api/admin/admins", "POST", { email, password: pw, firstName: name || undefined }),
+    onSuccess: (d: any) => { setMsg({ ok: true, t: `${d.email} is now an admin${d.created ? " (new account)" : ""}.` }); setEmail(""); setPw(""); setName(""); queryClient.invalidateQueries({ queryKey: ["/api/admin/admins"] }); },
+    onError: (e: any) => setMsg({ ok: false, t: e.message }),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => send(`/api/admin/admins/${id}`, "DELETE"),
+    onSuccess: () => { setMsg({ ok: true, t: "Admin access removed." }); queryClient.invalidateQueries({ queryKey: ["/api/admin/admins"] }); },
+    onError: (e: any) => setMsg({ ok: false, t: e.message }),
+  });
+  const weak = pw.length > 0 && (pw.length < 12 || !/[a-zA-Z]/.test(pw) || !/[0-9]/.test(pw));
+  const inp = "h-9 rounded-lg bg-black/30 border border-border/50 px-3 outline-none text-sm";
+  return (
+    <Card className="bg-card/30 border-border/40" data-testid="manage-admins">
+      <CardHeader className="pb-3"><CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Admin accounts</CardTitle></CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <div className="divide-y divide-border/20 rounded-lg border border-border/30">
+          {admins.map(a => (
+            <div key={a.id} className="flex items-center justify-between px-3 py-2">
+              <div>
+                <div className="font-bold">{a.email}</div>
+                <div className="text-[11px] text-muted-foreground">{a.owner ? "Owner" : "Admin"}{a.firstName ? ` · ${a.firstName}` : ""}</div>
+              </div>
+              {!a.owner && (
+                <Button size="sm" variant="outline" className="h-7 text-[10px] border-rose-500/40 text-rose-300" disabled={remove.isPending}
+                  onClick={() => { if (confirm(`Remove admin access from ${a.email}? The account stays as a normal user.`)) remove.mutate(a.id); }}>Remove admin</Button>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="grid gap-2 md:grid-cols-[1.4fr_1fr_0.8fr_auto] items-start">
+          <input value={email} onChange={e => setEmail(e.target.value)} placeholder="newadmin@gmail.com" className={inp} data-testid="new-admin-email" />
+          <input type="password" autoComplete="new-password" value={pw} onChange={e => setPw(e.target.value)} placeholder="Password" className={inp} data-testid="new-admin-password" />
+          <input value={name} onChange={e => setName(e.target.value)} placeholder="Name (optional)" className={inp} />
+          <Button disabled={add.isPending || !email || pw.length < 4} onClick={() => { setMsg(null); add.mutate(); }} data-testid="new-admin-add">Add admin</Button>
+        </div>
+        {weak && <p className="text-[11px] text-amber-300">⚠ Short or simple admin passwords are easy to guess. 12+ characters with letters and numbers is much safer.</p>}
+        {msg && <p className={cn("text-xs", msg.ok ? "text-emerald-400" : "text-rose-400")}>{msg.t}</p>}
+        <p className="text-[11px] text-muted-foreground">Admins have full access: users, payments, blocking and settings. An existing account with this Gmail is promoted and its password replaced.</p>
+      </CardContent>
+    </Card>
+  );
+}

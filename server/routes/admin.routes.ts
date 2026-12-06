@@ -1,4 +1,4 @@
-import { isAdminUser, publicUser } from "../security";
+import { isAdminUser, publicUser, normalizeEmail, gmailError } from "../security";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { storage } from "../storage";
 import { z } from "zod";
@@ -162,6 +162,55 @@ router.post("/api/admin/payments/:id/review", checkAdmin, async (req: any, res: 
   try {
     const { status, adminNote } = z.object({ status: z.enum(["APPROVED", "REJECTED"]), adminNote: z.string().max(300).optional() }).parse(req.body);
     res.json(await reviewPayment(parseInt(String(req.params.id)), status, req.user, adminNote));
+  } catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+
+// 9. Manage admin accounts (passwords are stored only as hashes in the database, never in the code)
+const OWNER_EMAILS = ["saran123@gmail.com", "htctrade123@gmail.com"];
+router.get("/api/admin/admins", checkAdmin, async (_req: Request, res: Response) => {
+  try {
+    const all: any[] = await storage.getAllUsers();
+    res.json(all.filter(u => isAdminUser(u)).map(u => ({ id: u.id, email: u.email, firstName: u.firstName, role: u.role,
+      owner: OWNER_EMAILS.includes(u.email), isBlocked: !!u.isBlocked, createdAt: u.createdAt })));
+  } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.post("/api/admin/admins", checkAdmin, async (req: any, res: Response) => {
+  try {
+    const { email: rawEmail, password, firstName } = z.object({
+      email: z.string().min(3).max(254),
+      password: z.string().min(4, "Password must be at least 4 characters.").max(128),
+      firstName: z.string().max(50).optional(),
+    }).parse(req.body);
+    const email = normalizeEmail(rawEmail);
+    const gErr = gmailError(email);
+    if (gErr) return res.status(400).json({ message: gErr });
+    const { hashPassword } = await import("../auth");
+    const hashed = await hashPassword(password);
+    const existing: any = await storage.getUserByUsername(email);
+    let id: string;
+    if (existing) {
+      await storage.updateUser(existing.id, { role: "ADMIN_2", password: hashed, isBlocked: false } as any);
+      id = existing.id;
+    } else {
+      const u: any = await storage.createUser({ email, password: hashed, firstName: (firstName || "Admin").replace(/[<>]/g, "").slice(0, 50) } as any);
+      await storage.updateUser(u.id, { role: "ADMIN_2" } as any);
+      id = u.id;
+    }
+    await destroyUserSessions(id);   // any old session of that account must log in again
+    await storage.logActivity(id, "ADMIN_GRANTED", `Admin access given by ${req.user?.email}`);
+    res.json({ ok: true, id, email, created: !existing });
+  } catch (err: any) { res.status(400).json({ message: err?.errors?.[0]?.message || err.message }); }
+});
+router.delete("/api/admin/admins/:id", checkAdmin, async (req: any, res: Response) => {
+  try {
+    const target: any = await storage.getUser(String(req.params.id));
+    if (!target) return res.status(404).json({ message: "User not found" });
+    if (OWNER_EMAILS.includes(target.email)) return res.status(400).json({ message: "The owner accounts cannot be removed." });
+    if (String(target.id) === String(req.user?.id)) return res.status(400).json({ message: "You cannot remove your own admin access." });
+    await storage.updateUser(target.id, { role: "USER" } as any);
+    await destroyUserSessions(target.id);
+    await storage.logActivity(target.id, "ADMIN_REVOKED", `Admin access removed by ${req.user?.email}`);
+    res.json({ ok: true });
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });
 
