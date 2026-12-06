@@ -30,6 +30,25 @@ const Account = React.lazy(() => import("@/pages/Account"));
 const AdminDashboard = React.lazy(() => import("@/pages/AdminDashboard"));
 const ChartSandbox = React.lazy(() => import("@/pages/ChartSandbox"));
 
+// Load the main pages in the background once the first page is on screen, so moving between pages
+// never flashes a full-screen loader.
+const PRELOAD = [
+  () => import("@/pages/MarketDetail"), () => import("@/pages/AppIndex"), () => import("@/pages/Markets"),
+  () => import("@/pages/Portfolio"), () => import("@/pages/Orders"), () => import("@/pages/Watchlists"),
+  () => import("@/pages/WalletPage"), () => import("@/pages/Learn"), () => import("@/pages/Settings"), () => import("@/pages/Account"),
+];
+function preloadPages() {
+  const conn: any = (navigator as any).connection;
+  if (conn?.saveData || /(^|-)2g$/.test(conn?.effectiveType || "")) return;   // respect data saver / very slow networks
+  let i = 0;
+  const idle: (cb: () => void) => void = (window as any).requestIdleCallback
+    ? (cb) => (window as any).requestIdleCallback(cb, { timeout: 4000 })
+    : (cb) => setTimeout(cb, 600);
+  const next = () => { if (i >= PRELOAD.length) return; PRELOAD[i++]().catch(() => {}).finally(() => idle(next)); };
+  setTimeout(() => idle(next), 2500);
+}
+if (typeof window !== "undefined") window.addEventListener("load", preloadPages, { once: true });
+
 const LoadingFallback = () => (
   <div className="flex items-center justify-center min-h-screen bg-[#06080F]">
     <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />

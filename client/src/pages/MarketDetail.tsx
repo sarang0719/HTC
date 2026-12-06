@@ -72,6 +72,13 @@ function fmtPct(n?: number) {
 
 // ── Component ──────────────────────────────────────────────────────────────
 
+/** 3725 → "1h 2m 5s" (AI time allowance countdown) */
+function fmtHms(sec: number) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}h ${m}m ${s}s` : m ? `${m}m ${s}s` : `${s}s`;
+}
+
 export default function MarketDetail() {
   const [, appParams] = useRoute("/app/markets/:id");
   const [, directParams] = useRoute("/markets/:id");
@@ -231,6 +238,20 @@ export default function MarketDetail() {
   aiUnlockedRef.current = aiUnlocked;
   useEffect(() => { if (isAdmin || isUnlimited) setShowAiBotPopup(true); }, [isAdmin, isUnlimited]);
 
+  // Daily AI time allowance (set by admin): seconds left, ticking down while the AI box is open
+  const [aiSecondsLeft, setAiSecondsLeft] = useState<number | null>(null);
+  useEffect(() => { setAiSecondsLeft(typeof credits?.secondsLeft === "number" ? credits.secondsLeft : null); }, [credits?.secondsLeft]);
+  useEffect(() => {
+    if (!showAiBotPopup || isAdmin || isUnlimited || aiSecondsLeft == null) return;
+    if (aiSecondsLeft <= 0) {
+      setShowAiBotPopup(false);
+      toast({ title: "⏱ AI time for today is used up", description: "AI signals open again after midnight (IST)." });
+      return;
+    }
+    const t = setTimeout(() => setAiSecondsLeft(s => (s == null ? s : Math.max(0, s - 1))), 1000);
+    return () => clearTimeout(t);
+  }, [showAiBotPopup, isAdmin, isUnlimited, aiSecondsLeft]);
+
   // Time spent in the AI box: heartbeat every 30s while open, final report on close
   useEffect(() => {
     if (!showAiBotPopup || isAdmin || isUnlimited) return;
@@ -243,6 +264,10 @@ export default function MarketDetail() {
     };
     const id = setInterval(async () => {
       const r: any = await send("/api/ai/session/heartbeat");
+      if (r && typeof r.secondsLeft === "number") setAiSecondsLeft(r.secondsLeft);
+      if (r?.timeUp) {
+        toast({ title: "⏱ AI time for today is used up", description: "AI signals open again after midnight (IST)." });
+      }
       if (r?.locked || r?.active === false) setShowAiBotPopup(false);
     }, 30000);
     const onHide = () => { if (document.visibilityState === "hidden") send("/api/ai/session/heartbeat"); };
@@ -959,11 +984,17 @@ export default function MarketDetail() {
           setShowPaymentModal(true);
           return;
         }
-        const result = await usePrediction();
+        setIsAiRefreshing(true);   // instant feedback on the bot button while the server confirms
+        let result: any;
+        try { result = await usePrediction(); } catch { result = { granted: false, message: "Network problem. Please try again." }; }
         if (!result.granted) {
-          setShowPaymentModal(true);
+          setIsAiRefreshing(false);
+          if (result.timeUp || result.blocked) {
+            toast({ title: result.timeUp ? "⏱ AI time used up" : "AI access restricted", description: result.message, variant: result.blocked ? "destructive" : undefined });
+          } else setShowPaymentModal(true);
           return;
         }
+        if (typeof result.secondsLeft === "number") setAiSecondsLeft(result.secondsLeft);
       }
       setShowAiBotPopup(true);
     }
@@ -2132,6 +2163,7 @@ export default function MarketDetail() {
           persistentMtfDetails={persistentMtfDetails}
           candles={base1mCandles?.length >= 5 ? base1mCandles : chartCandles}
           limitedView={!isAdmin}
+          aiTimeLeft={!isAdmin && !isUnlimited ? aiSecondsLeft : null}
         />
 
         {/* Floating Bot Icon */}
@@ -2142,7 +2174,7 @@ export default function MarketDetail() {
               canUseAi ? "bg-indigo-500/10 text-indigo-400 border-indigo-500/20" : "bg-rose-500/10 text-rose-400 border-rose-500/20"
             )}>
               {canUseAi
-                ? <><Zap className="w-3 h-3 text-yellow-400" /> {freeRemaining} left today{credits?.paidCredits ? ` +${credits.paidCredits}` : ""}</>
+                ? <><Zap className="w-3 h-3 text-yellow-400" /> {freeRemaining} left today{credits?.paidCredits ? ` +${credits.paidCredits}` : ""}{aiSecondsLeft != null && <span data-testid="ai-time-left" className={cn("ml-1 font-mono", aiSecondsLeft <= 60 ? "text-rose-300" : "text-sky-300")}>· ⏱ {fmtHms(aiSecondsLeft)}</span>}</>
                 : <><Lock className="w-3 h-3" /> Limit reached</>
               }
             </div>

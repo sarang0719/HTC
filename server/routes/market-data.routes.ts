@@ -1,3 +1,4 @@
+import { requireAiAccess } from "../ai-access";
 import { Router, type Request, type Response } from "express";
 import axios from "axios";
 import { storage } from "../storage";
@@ -566,7 +567,7 @@ router.get("/api/market-data/price/:symbol", async (req: Request, res: Response)
 });
 
 // ── DEDICATED SEPARATE AI BOT PREDICTION ENDPOINT (BTCUSD & XAUUSD ONLY) ──
-router.post("/api/ai-bot/predict", async (req: Request, res: Response) => {
+router.post("/api/ai-bot/predict", requireAiAccess, async (req: Request, res: Response) => {
   const configuredPyUrl = process.env.PYTHON_AI_URL || "";
   const isRemotePy = configuredPyUrl && !configuredPyUrl.includes("127.0.0.1") && !configuredPyUrl.includes("localhost");
   const skipLocalPyOnRender = Boolean(process.env.RENDER) && process.env.ENABLE_LOCAL_PYTHON_ON_RENDER !== "true" && !isRemotePy;

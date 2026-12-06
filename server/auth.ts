@@ -6,8 +6,11 @@ import { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { storage } from "./storage";
 import { User as SelectUser } from "@shared/schema";
-import MemoryStore from "memorystore";
 import { firebaseAdmin } from "./firebase-admin";
+import { PgSessionStore, destroyUserSessions } from "./pg-session-store";
+import { gmailError, passwordError, normalizeEmail, canonicalGmail, rateLimit, isAdminUser, isAdminEmailExact } from "./security";
+import { sql } from "drizzle-orm";
+import { db } from "./db";
 
 const scryptAsync = promisify(scrypt);
 
@@ -17,26 +20,50 @@ export async function hashPassword(password: string) {
   return `${buf.toString("hex")}.${salt}`;
 }
 
-async function comparePasswords(supplied: string, stored: string) {
-  const [hashed, salt] = stored.split(".");
+export async function comparePasswords(supplied: string, stored: string) {
+  const [hashed, salt] = String(stored || "").split(".");
+  if (!hashed || !salt) return false;
   const hashedBuf = Buffer.from(hashed, "hex");
   const suppliedBuf = (await scryptAsync(supplied, salt, 64)) as Buffer;
-  return timingSafeEqual(hashedBuf, suppliedBuf);
+  return hashedBuf.length === suppliedBuf.length && timingSafeEqual(hashedBuf, suppliedBuf);
+}
+
+/** Old admin passwords that were published in this public repository. They can never be used to log in. */
+export const LEAKED_PASSWORDS = ["saran", "HTC123"];
+
+const rowsOf = (r: any): any[] => (r?.rows ?? r ?? []);
+/** Find an account by email ignoring letter case (prefers the exact spelling when several exist). */
+async function findUserByEmailInsensitive(email: string) {
+  const exact = await storage.getUserByUsername(email);
+  if (exact) return exact;
+  const r = rowsOf(await db.execute(sql`SELECT id FROM users WHERE lower(email) = ${normalizeEmail(email)} ORDER BY created_at ASC LIMIT 1`).catch(() => null));
+  return r[0] ? storage.getUser(String(r[0].id)) : undefined;
+}
+/** Another account already uses this Gmail (dots / letter case ignored, like Gmail does)? */
+async function gmailTaken(email: string) {
+  const canon = canonicalGmail(email);
+  const local = canon.split("@")[0];
+  const r = rowsOf(await db.execute(sql`SELECT id FROM users WHERE lower(email) = ${normalizeEmail(email)}
+    OR (split_part(lower(email), '@', 2) IN ('gmail.com', 'googlemail.com')
+        AND replace(split_part(split_part(lower(email), '@', 1), '+', 1), '.', '') = ${local}) LIMIT 1`).catch(() => null));
+  return r.length > 0;
 }
 
 export async function setupAuth(app: Express) {
-  const MemStore = MemoryStore(session);
-
+  const isProd = app.get("env") === "production";
   const sessionSettings: session.SessionOptions = {
     secret: process.env.SESSION_SECRET || (() => { throw new Error("SESSION_SECRET environment variable is required"); })(),
+    name: "htc.sid",
     resave: false,
     saveUninitialized: false,
-    store: new MemStore({
-      checkPeriod: 86400000, // prune expired entries every 24h
-    }),
+    rolling: true,
+    store: new PgSessionStore(),   // sessions survive deploys and can be ended by an admin
     cookie: {
       maxAge: 7 * 24 * 60 * 60 * 1000,
-    },
+      httpOnly: true,
+      sameSite: "lax",
+      secure: isProd ? "auto" : false,
+    } as any,
   };
 
   if (app.get("env") === "production") {
@@ -50,8 +77,11 @@ export async function setupAuth(app: Express) {
   passport.use(
     new LocalStrategy({ usernameField: "email" }, async (email, password, done) => {
       try {
-        const user = await storage.getUserByUsername(email);
-        if (!user || !(await comparePasswords(password, user.password!))) {
+        const user = await findUserByEmailInsensitive(String(email).trim());
+        if (!user || !user.password || !(await comparePasswords(password, user.password))) {
+          return done(null, false, { message: "Invalid email or password" });
+        }
+        if (isAdminUser(user) && LEAKED_PASSWORDS.includes(password)) {
           return done(null, false, { message: "Invalid email or password" });
         }
         if (user.isBlocked) {
@@ -81,26 +111,31 @@ export async function setupAuth(app: Express) {
   });
 
   // Override type declarations for passport user
-  app.post("/api/register", async (req, res, next) => {
+  app.post("/api/register", rateLimit("register", 5, 60 * 60_000, 30), async (req, res, next) => {
     try {
-      const { email, password, firstName, lastName } = req.body;
+      const { password, firstName, lastName } = req.body || {};
+      const email = normalizeEmail(req.body?.email);
 
       if (!email || !password) {
         return res.status(400).json({ message: "Email and password are required" });
       }
-
-      const existingUser = await storage.getUserByUsername(email);
-      if (existingUser) {
+      const emailErr = gmailError(email);
+      if (emailErr) return res.status(400).json({ message: emailErr });
+      if (isAdminEmailExact(email)) return res.status(400).json({ message: "Email already exists" });
+      const pwErr = passwordError(password);
+      if (pwErr) return res.status(400).json({ message: pwErr });
+      if (await gmailTaken(email)) {
         return res.status(400).json({ message: "Email already exists" });
       }
 
-      const hashedPassword = await hashPassword(password);
+      const clean = (v: unknown) => String(v ?? "").replace(/[<>]/g, "").trim().slice(0, 50);
+      const hashedPassword = await hashPassword(String(password));
       const user = await storage.createUser({
         email,
         password: hashedPassword,
-        firstName,
-        lastName,
-      });
+        firstName: clean(firstName) || null,
+        lastName: clean(lastName) || null,
+      } as any);
 
       req.login(user, (err) => {
         if (err) return next(err);
@@ -171,8 +206,30 @@ export async function setupAuth(app: Express) {
     })(req, res, next);
   };
 
-  app.post("/api/login", validateLogin, authenticateLocal, handleLoginSuccess);
-  app.post("/api/auth/login", validateLogin, authenticateLocal, handleLoginSuccess);
+  const loginLimit = rateLimit("login", 10, 15 * 60_000);
+  app.post("/api/login", loginLimit, validateLogin, authenticateLocal, handleLoginSuccess);
+  app.post("/api/auth/login", loginLimit, validateLogin, authenticateLocal, handleLoginSuccess);
+
+  // Change your own password (all other sessions of this account are logged out)
+  app.post("/api/account/password", rateLimit("pwchange", 10, 15 * 60_000), async (req: any, res) => {
+    if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
+    try {
+      const { currentPassword, newPassword } = req.body || {};
+      const user = await storage.getUser(req.user.id);
+      if (!user) return res.status(401).json({ message: "Unauthorized" });
+      if (user.password && !(await comparePasswords(String(currentPassword || ""), user.password))) {
+        return res.status(400).json({ message: "Current password is wrong." });
+      }
+      const err = passwordError(newPassword);
+      if (err) return res.status(400).json({ message: err });
+      if (String(newPassword).length < 12 && isAdminUser(user)) return res.status(400).json({ message: "Admin passwords must be at least 12 characters." });
+      if (LEAKED_PASSWORDS.includes(String(newPassword))) return res.status(400).json({ message: "Choose a different password." });
+      await storage.updateUser(user.id, { password: await hashPassword(String(newPassword)) } as any);
+      await destroyUserSessions(user.id, req.sessionID);
+      storage.logActivity(user.id, "PASSWORD_CHANGED", "Password changed; other sessions logged out").catch(() => {});
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
 
   app.post("/api/logout", (req, res, next) => {
     req.logout((err) => {
@@ -189,7 +246,8 @@ export async function setupAuth(app: Express) {
 
       // 1. Verify token with Firebase Admin
       const decodedToken = await firebaseAdmin.auth().verifyIdToken(idToken);
-      const { uid, email, name, picture } = decodedToken;
+      const { uid, name, picture } = decodedToken;
+      const email = decodedToken.email ? normalizeEmail(decodedToken.email) : undefined;
 
       // 2. Check if user exists in local DB by Firebase UID
       let user = await storage.getUserByFirebaseUid(uid);
@@ -207,8 +265,11 @@ export async function setupAuth(app: Express) {
            });
            user = await storage.getUser(existingByEmail.id);
         } else {
+           const gErr = email ? gmailError(email) : "Please sign in with a Gmail account.";
+           if (gErr) return res.status(400).json({ message: gErr });
+           if (email && await gmailTaken(email)) return res.status(400).json({ message: "This Gmail is already registered. Log in with your password." });
            user = await storage.createUser({
-             email: email || `${uid}@firebase.local`,
+             email,
              firstName: firstName || name?.split(" ")[0] || "User",
              lastName: lastName || name?.split(" ").slice(1).join(" ") || "",
              profileImageUrl: picture || "",

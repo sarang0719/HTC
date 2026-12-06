@@ -11,6 +11,18 @@ import { auth, googleProvider, signInWithPopup, signInWithEmailAndPassword, crea
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
+/** Same rules as the server: new accounts must use a real-format Gmail address and a reasonable password. */
+function signUpProblem(emailRaw: string, pw: string): string | null {
+  const e = emailRaw.trim().toLowerCase();
+  const m = /^([^@]+)@gmail\.com$/.exec(e);
+  if (!m) return "Please use a Gmail address (example@gmail.com). Other email providers are not accepted.";
+  const local = m[1], letters = local.replace(/\./g, "");
+  if (!/^[a-z0-9.]+$/.test(local) || /^\.|\.$|\.\./.test(local) || !/[a-z]/.test(letters)) return "That is not a valid Gmail address.";
+  if (letters.length < 6 || letters.length > 30) return "A Gmail username has 6 to 30 letters or numbers.";
+  if (pw.length < 8 || !/[a-zA-Z]/.test(pw) || !/[0-9]/.test(pw)) return "Password must be at least 8 characters and include letters and numbers.";
+  return null;
+}
+
 export default function AuthPage() {
   const [, setLocation] = useLocation();
   const { login, register, loginWithFirebase, isFirebaseWorking, isLoading: authLoading } = useAuth();
@@ -62,6 +74,13 @@ export default function AuthPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isLogin) {
+      const problem = signUpProblem(email, password);
+      if (problem) {
+        toast({ variant: "destructive", title: "Check your details", description: problem });
+        return;
+      }
+    }
     try {
       setIsFirebaseLoading(true);
       
@@ -225,11 +244,13 @@ export default function AuthPage() {
                 )}
                 <div>
                   <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-white/55">Email</label>
-                  <input ref={emailRef} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none transition-all placeholder:text-white/30 focus:border-violet-300/60 focus:ring-2 focus:ring-violet-400/30" placeholder="you@example.com" />
+                  <input ref={emailRef} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none transition-all placeholder:text-white/30 focus:border-violet-300/60 focus:ring-2 focus:ring-violet-400/30" placeholder={isLogin ? "you@gmail.com" : "yourname@gmail.com"} />
+                  {!isLogin && <p className="mt-1 text-[11px] text-white/40">Gmail accounts only (example@gmail.com).</p>}
                 </div>
                 <div>
                   <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-white/55">Password</label>
                   <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none transition-all placeholder:text-white/30 focus:border-violet-300/60 focus:ring-2 focus:ring-violet-400/30" placeholder="••••••••" />
+                  {!isLogin && <p className="mt-1 text-[11px] text-white/40">At least 8 characters, with letters and numbers.</p>}
                 </div>
                 <Button type="submit" disabled={isLoading}
                   className="mt-2 w-full rounded-xl bg-white py-6 text-sm font-bold text-black hover:bg-white/90 active:scale-[0.98]">

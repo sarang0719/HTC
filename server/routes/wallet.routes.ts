@@ -191,12 +191,13 @@ router.post("/api/razorpay/webhook", async (req: any, res: Response) => {
     const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || "";
     const signature = req.headers["x-razorpay-signature"] as string;
 
-    if (webhookSecret) {
-      const body = JSON.stringify(req.body);
-      const expected = crypto.createHmac("sha256", webhookSecret).update(body).digest("hex");
-      if (expected !== signature) {
-        return res.status(400).json({ message: "Invalid webhook signature" });
-      }
+    // Never trust an unsigned webhook: without the secret anyone could fake a "payment captured" event.
+    if (!webhookSecret) return res.status(503).json({ message: "Webhook not configured" });
+    const raw: Buffer = Buffer.isBuffer(req.rawBody) ? req.rawBody : Buffer.from(JSON.stringify(req.body));
+    const expected = crypto.createHmac("sha256", webhookSecret).update(raw).digest("hex");
+    const a = Buffer.from(expected), b = Buffer.from(String(signature || ""));
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(400).json({ message: "Invalid webhook signature" });
     }
 
     const event = req.body;

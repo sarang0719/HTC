@@ -1,3 +1,4 @@
+import { publicUser } from "../security";
 import { Router, type Request, type Response } from "express";
 import { storage } from "../storage";
 import { isAuthenticated } from "../auth";
@@ -123,7 +124,7 @@ router.patch("/api/user/settings", async (req: Request, res: Response) => {
     const { phoneNumber } = z.object({ phoneNumber: z.string().max(20) }).parse(req.body);
     const userId = (req.user as any).id || (req.user as any).claims?.sub;
     const updated = await storage.updateUser(userId, { phoneNumber });
-    res.json(updated);
+    res.json(publicUser(updated));
   } catch (err: any) {
     res.status(400).json({ message: err.message });
   }

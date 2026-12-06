@@ -871,39 +871,41 @@ export class DatabaseStorage implements IStorage {
       }
     }
 
-    // Finalize: Auto-create / update institutional Admin Accounts v2.0
+    // Owner admin accounts. Passwords are NEVER stored in the code: only one-way scrypt hashes of long random
+    // passwords (given to the owner privately), or ADMIN_1_PASSWORD / ADMIN_2_PASSWORD from the server environment.
+    // An existing admin password is left alone unless it is one of the old passwords that were published in this
+    // public repository, which are replaced so nobody can log in with them.
     const admins = [
-      { email: "saran123@gmail.com", pass: "saran", firstName: "Admin-1", role: "ADMIN_1" },
-      { email: "htctrade123@gmail.com", pass: "HTC123", firstName: "Admin-2", role: "ADMIN_1" }
+      { email: "saran123@gmail.com", envPass: process.env.ADMIN_1_PASSWORD, hash: "b23f1b491e3e1de6fba956a18c1397d2d10df3c00b3d96a81dba912cef8ebabf44641d8b84201dc70d563a640d92b159615a8686d3d25625204ba6b9c897ecb5.86dafd4c4f4848d0aa7e617a15904067", firstName: "Admin-1", role: "ADMIN_1" },
+      { email: "htctrade123@gmail.com", envPass: process.env.ADMIN_2_PASSWORD, hash: "d60990540acc2f3d209070085b155865204297f6736d32cdfda48be80772331c31854a126795e6e3fa3b38e6d144366462aee525970c04bf1b25b0ab6826498e.147394f6e1c83ef06e586c4ff26cf75d", firstName: "Admin-2", role: "ADMIN_1" }
     ];
+    const { hashPassword, comparePasswords, LEAKED_PASSWORDS } = await import("./auth");
 
     for (const adminData of admins) {
       const existingUser = await db.select().from(users).where(eq(users.email, adminData.email));
-      const { hashPassword } = await import("./auth");
-      const hashed = await hashPassword(adminData.pass);
+      const fresh = adminData.envPass ? await hashPassword(adminData.envPass) : adminData.hash;
 
       if (existingUser.length === 0) {
         const [inserted] = await db.insert(users).values({
           email: adminData.email,
-          password: hashed,
+          password: fresh,
           firstName: adminData.firstName,
           autoTradeEnabled: false,
           tradeMode: "DEMO",
           role: adminData.role,
         } as any).returning();
-        
-        await db.insert(portfolios).values({
-          userId: inserted.id,
-          name: "Institutional Portfolio",
-        } as any);
-        
-        log(`Institutional Admin created: ${adminData.email} [Role: ${adminData.role}]`);
+        await db.insert(portfolios).values({ userId: inserted.id, name: "Institutional Portfolio" } as any);
+        log(`Admin created: ${adminData.email}`);
       } else {
-        await db.update(users).set({
-          password: hashed,
-          role: adminData.role,
-        } as any).where(eq(users.email, adminData.email));
-        log(`Institutional Admin updated: ${adminData.email} [Role: ${adminData.role}]`);
+        const cur: any = existingUser[0];
+        let leaked = !cur.password;
+        for (const old of LEAKED_PASSWORDS) {
+          if (!leaked && cur.password) { try { leaked = await comparePasswords(old, cur.password); } catch { /* bad hash */ } }
+        }
+        const set: any = { role: adminData.role };
+        if (adminData.envPass || leaked) set.password = fresh;
+        await db.update(users).set(set).where(eq(users.email, adminData.email));
+        if (set.password) log(`Admin password replaced (${adminData.envPass ? "from environment" : "old published password"}): ${adminData.email}`);
       }
     }
 

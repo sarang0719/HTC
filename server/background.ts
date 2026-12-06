@@ -1,3 +1,4 @@
+import { isAdminUser } from "./security";
 import { db } from "./db";
 import { setLiveTickPrice, getLiveTickPrice } from "./live-ticks";
 import { getSpotGoldPrevClose, FINNHUB_GOLD_SYMBOL, getWsProxyAgent, ingestSpotGoldTick, spotGoldReady, startSpotGoldFeed } from "./spot-gold";
@@ -1026,7 +1027,7 @@ export function startBackgroundTasks() {
 
     // ── AI ROUND PROFIT/LOSS TRACKING (NON-ADMINS) ──
     try {
-      const isAdmin = ["saran123@gmail.com", "htctrade123@gmail.com"].includes((user?.email || "").toLowerCase());
+      const isAdmin = isAdminUser(user);
 
       if (user && !isAdmin && trade.placedBy === "AI_BOT") {
         const isWin = result === "WIN";

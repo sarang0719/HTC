@@ -1,19 +1,16 @@
+import { isAdminUser, publicUser } from "../security";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { storage } from "../storage";
 import { z } from "zod";
-import { usageReport, setUserDailyLimit, addCredits, listPayments, reviewPayment, getSettings, setSettings } from "../ai-access";
+import { usageReport, setUserDailyLimit, setUserDailySeconds, endAiSession, addCredits, listPayments, reviewPayment, getSettings, setSettings } from "../ai-access";
+import { destroyUserSessions } from "../pg-session-store";
 
 const router = Router();
 
 // ── ADMIN PRIVILEGE CHECK MIDDLEWARE ────────────────────────
 export const checkAdmin = (req: any, res: Response, next: NextFunction) => {
   if (req.isAuthenticated && req.isAuthenticated()) {
-    const email = ((req.user as any).email || "").toLowerCase();
-    const role = (req.user as any).role || "";
-    const adminEmails = ["saran123@gmail.com", "htctrade123@gmail.com"];
-    if (adminEmails.includes(email) || role === "ADMIN_1" || role === "ADMIN_2") {
-      return next();
-    }
+    if (isAdminUser(req.user)) return next();
   }
   return res.status(403).json({ message: "Access Denied: Admin privileges required." });
 };
@@ -22,7 +19,7 @@ export const checkAdmin = (req: any, res: Response, next: NextFunction) => {
 router.get("/api/admin/users", checkAdmin, async (_req: Request, res: Response) => {
   try {
     const users = await storage.getAllUsers();
-    res.json(users);
+    res.json(users.map((u: any) => publicUser(u)));
   } catch (err: any) {
     res.status(500).json({ message: err.message });
   }
@@ -43,7 +40,7 @@ router.get("/api/admin/users/:id/monitoring", checkAdmin, async (req: Request, r
     const transactions = await storage.getWalletTransactions(userId);
 
     res.json({
-      user,
+      user: publicUser(user),
       loginHistory,
       activities,
       trades: {
@@ -61,18 +58,26 @@ router.get("/api/admin/users/:id/monitoring", checkAdmin, async (req: Request, r
 router.patch("/api/admin/users/:id/control", checkAdmin, async (req: Request, res: Response) => {
   try {
     const userId = String(req.params.id);
-    const { isBlocked, isAIBlocked } = z.object({
+    const { isBlocked, isAIBlocked, reason } = z.object({
       isBlocked: z.boolean().optional(),
       isAIBlocked: z.boolean().optional(),
+      reason: z.string().max(300).optional(),
     }).parse(req.body);
+    const target = await storage.getUser(userId);
+    if (!target) return res.status(404).json({ message: "User not found" });
+    if (isAdminUser(target) && (isBlocked || isAIBlocked)) return res.status(400).json({ message: "Admin accounts cannot be blocked." });
 
-    const updated = await storage.updateUserAdminFlags(userId, { isBlocked, isAIBlocked });
+    const updated = publicUser(await storage.updateUserAdminFlags(userId, { isBlocked, isAIBlocked }));
 
+    const by = (req.user as any)?.email || "administrator";
+    const why = reason ? ` · reason: ${reason}` : "";
     if (isBlocked !== undefined) {
-      await storage.logActivity(userId, isBlocked ? "BLOCKED" : "UNBLOCKED", "Status changed by administrator");
+      if (isBlocked) { endAiSession(userId); await destroyUserSessions(userId); }   // logged out everywhere right away
+      await storage.logActivity(userId, isBlocked ? "BLOCKED" : "UNBLOCKED", `Account ${isBlocked ? "blocked" : "unblocked"} by ${by}${why}`);
     }
     if (isAIBlocked !== undefined) {
-      await storage.logActivity(userId, isAIBlocked ? "AI_RESTRICTED" : "AI_ENABLED", "AI access changed by administrator");
+      if (isAIBlocked) endAiSession(userId);
+      await storage.logActivity(userId, isAIBlocked ? "AI_RESTRICTED" : "AI_ENABLED", `AI access ${isAIBlocked ? "blocked" : "allowed"} by ${by}${why}`);
     }
 
     res.json(updated);
@@ -124,10 +129,15 @@ router.get("/api/admin/ai-usage", checkAdmin, async (_req: Request, res: Respons
 router.patch("/api/admin/users/:id/ai", checkAdmin, async (req: Request, res: Response) => {
   try {
     const userId = String(req.params.id);
-    const { dailyLimit, addCredits: add } = z.object({
+    const { dailyLimit, addCredits: add, dailySeconds } = z.object({
       dailyLimit: z.number().int().min(0).max(1000).nullable().optional(),
       addCredits: z.number().int().min(-10000).max(10000).optional(),
+      dailySeconds: z.number().int().min(0).max(86400).nullable().optional(),   // 0 = no time limit, null = default
     }).parse(req.body);
+    if (dailySeconds !== undefined) {
+      await setUserDailySeconds(userId, dailySeconds);
+      await storage.logActivity(userId, "AI_TIME_LIMIT_CHANGED", dailySeconds == null ? "Daily AI time reset to default by administrator" : dailySeconds === 0 ? "Daily AI time set to unlimited by administrator" : `Daily AI time set to ${dailySeconds}s by administrator`);
+    }
     if (dailyLimit !== undefined) {
       await setUserDailyLimit(userId, dailyLimit);
       await storage.logActivity(userId, "AI_LIMIT_CHANGED", dailyLimit == null ? "Daily AI limit reset to default by administrator" : `Daily AI limit set to ${dailyLimit} by administrator`);
@@ -161,7 +171,8 @@ router.get("/api/admin/settings", checkAdmin, async (_req: Request, res: Respons
 });
 router.put("/api/admin/settings", checkAdmin, async (req: Request, res: Response) => {
   try {
-    const input = z.object({ upi_id: z.string().max(100).optional(), upi_name: z.string().max(100).optional(), ai_daily_limit: z.number().int().min(0).max(1000).optional() }).parse(req.body);
+    const input = z.object({ upi_id: z.string().max(100).optional(), upi_name: z.string().max(100).optional(), ai_daily_limit: z.number().int().min(0).max(1000).optional(),
+      ai_daily_seconds: z.number().int().min(0).max(86400).optional() }).parse(req.body);
     res.json(await setSettings(input));
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });

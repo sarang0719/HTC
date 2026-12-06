@@ -118,7 +118,7 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
   return (
     <div className={cn("flex h-screen w-full bg-background overflow-hidden selection:bg-primary/20", themed && "htc-theme dark relative text-foreground")}>
       {themed && (
-        <div className="pointer-events-none fixed inset-0 z-0" aria-hidden>
+        <div className="pointer-events-none fixed inset-0 z-0 [contain:strict] [transform:translateZ(0)]" aria-hidden>
           <PriceRibbonScene staticOnly showCoin={false} className="absolute inset-0 h-full w-full opacity-[0.16]" />
           <div className="absolute -top-40 right-0 h-[520px] w-[720px] rounded-full bg-violet-600/15 blur-[120px]" />
           <div className="absolute -bottom-40 left-20 h-[420px] w-[560px] rounded-full bg-amber-500/[0.06] blur-[120px]" />

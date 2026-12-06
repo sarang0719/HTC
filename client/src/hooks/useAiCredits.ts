@@ -8,6 +8,11 @@ export interface AiCredits {
   isFreeTier: boolean;
   isAdmin: boolean;
   unlimited: boolean;
+  remainingToday?: number;
+  secondsToday?: number;
+  timeLimitSeconds?: number;
+  secondsLeft?: number | null;
+  blocked?: boolean;
 }
 
 export function useAiCredits() {

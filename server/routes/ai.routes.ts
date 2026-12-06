@@ -43,11 +43,7 @@ const router = Router();
 
 // AI PREDICTION CREDITS CONFIGURATION
 const FREE_LIMIT = 6;
-const ADMIN_EMAILS = new Set([
-  "saran123@gmail.com",
-  "htctrade123@gmail.com",
-]);
-const isAdmin = (email?: string | null) => !!email && ADMIN_EMAILS.has(email.toLowerCase());
+
 
 // In-flight request deduplication map & response cache for AI predictions
 interface CachedPrediction {
@@ -85,8 +81,9 @@ router.get("/api/ai/credits", isAuthenticated, async (req: any, res: Response) =
     const st: any = await accessStatus(req.user);
     if (st.isAdmin) return res.json({ freePredictionsUsed: 0, freePredictionsLimit: 0, paidCredits: 0, canUse: true, isFreeTier: false, isAdmin: true, unlimited: true, secondsToday: st.secondsToday });
     return res.json({ freePredictionsUsed: st.usedToday, freePredictionsLimit: st.dailyLimit, paidCredits: st.paidCredits,
-      canUse: !st.blocked && (st.remainingToday > 0 || st.paidCredits > 0), isFreeTier: st.remainingToday > 0, isAdmin: false, unlimited: false,
-      daily: true, remainingToday: st.remainingToday, secondsToday: st.secondsToday, sessionActive: st.sessionActive });
+      canUse: !st.blocked && (st.remainingToday > 0 || st.paidCredits > 0) && (st.secondsLeft == null || st.secondsLeft > 0), isFreeTier: st.remainingToday > 0, isAdmin: false, unlimited: false,
+      daily: true, remainingToday: st.remainingToday, secondsToday: st.secondsToday, sessionActive: st.sessionActive,
+      timeLimitSeconds: st.timeLimitSeconds, secondsLeft: st.secondsLeft, blocked: !!st.blocked });
   } catch (err: any) { return res.status(500).json({ message: err.message }); }
 });
 router.get("/api/ai/access", isAuthenticated, async (req: any, res: Response) => {
@@ -1537,8 +1534,8 @@ router.post("/api/predict", requireAiAccess, predictLimiter, handleAiPrediction)
 router.post("/api/ai/use-prediction", isAuthenticated, async (req: any, res: Response) => {
   try {
     const r: any = await openSession(req.user);
-    if (r.granted) return res.json({ granted: true, source: r.source, remaining: r.remainingToday ?? null });
-    return res.status(r.blocked ? 403 : 402).json({ granted: false, message: r.message, needPayment: !!r.needPayment });
+    if (r.granted) return res.json({ granted: true, source: r.source, remaining: r.remainingToday ?? null, timeLimitSeconds: r.timeLimitSeconds ?? 0, secondsLeft: r.secondsLeft ?? null });
+    return res.status(r.blocked ? 403 : 402).json({ granted: false, message: r.message, needPayment: !!r.needPayment, timeUp: !!r.timeUp, blocked: !!r.blocked });
   } catch (err: any) {
     return res.status(500).json({ message: err.message });
   }

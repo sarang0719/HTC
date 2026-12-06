@@ -8,13 +8,25 @@
  *  - Re-opening within 5 minutes does not use another opening.
  *  - Time with the AI box open is summed per user per day (ai_usage_daily.seconds).
  *  - Manual UPI payments: user submits UTR → PENDING → admin approves (credits added) or rejects.
+ *  - Optional daily AI TIME allowance (hours/minutes/seconds; global default + per-user override).
+ *    Time is measured by the server between heartbeats (the browser's own number is not trusted);
+ *    when it runs out the AI box closes and signals are refused until the next day.
+ *  - A "day" is the India calendar day (resets at midnight IST).
  */
 import { sql } from "drizzle-orm";
 import { db } from "./db";
 import { storage } from "./storage";
 
-const ADMIN_EMAILS = new Set(["saran123@gmail.com", "htctrade123@gmail.com"]);
-export const isAdminUser = (u: any) => !!u && (ADMIN_EMAILS.has(String(u.email || "").toLowerCase()) || u.role === "ADMIN_1" || u.role === "ADMIN_2");
+import { isAdminUser } from "./security";
+export { isAdminUser };
+
+/** Express middleware: AI signals only for admins, or users while their AI box is open. */
+export const requireAiAccess = (req: any, res: any, next: () => void) => {
+  const authed = typeof req.isAuthenticated === "function" && req.isAuthenticated();
+  if (!authed) return res.status(401).json({ locked: true, message: "Sign in to use AI signals." });
+  if (hasAiAccess(req.user)) return next();
+  return res.status(402).json({ locked: true, message: "Open the AI bot to view AI signals." });
+};
 
 export const PLANS: Record<string, { name: string; credits: number; amountInr: number }> = {
   starter: { name: "Starter", credits: 4, amountInr: 500 },
@@ -31,6 +43,8 @@ async function ensure() {
     user_id text NOT NULL, day date NOT NULL, opens integer NOT NULL DEFAULT 0, paid_opens integer NOT NULL DEFAULT 0,
     seconds integer NOT NULL DEFAULT 0, last_open_at timestamptz, PRIMARY KEY (user_id, day))`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS ai_user_limits (user_id text PRIMARY KEY, daily_limit integer NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`);
+  await db.execute(sql`ALTER TABLE ai_user_limits ADD COLUMN IF NOT EXISTS daily_seconds integer`);
+  await db.execute(sql`ALTER TABLE ai_user_limits ALTER COLUMN daily_limit DROP NOT NULL`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS app_settings (key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS manual_payments (
     id serial PRIMARY KEY, user_id text NOT NULL, plan_id text NOT NULL, amount integer NOT NULL, credits integer NOT NULL,
@@ -39,7 +53,9 @@ async function ensure() {
   ready = true;
 }
 const rows = (r: any): any[] => r?.rows ?? r ?? [];
-const today = () => new Date().toISOString().slice(0, 10);
+// India calendar day (UTC+5:30), so daily limits reset at midnight for Indian users
+const today = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+const daysAgo = (n: number) => new Date(Date.now() + 5.5 * 3600_000 - n * 86400_000).toISOString().slice(0, 10);
 
 // ---------- settings ----------
 export async function getSettings() {
@@ -50,9 +66,10 @@ export async function getSettings() {
     upi_id: m.upi_id || process.env.UPI_ID || "",
     upi_name: m.upi_name || process.env.UPI_NAME || "HTC",
     ai_daily_limit: Number(m.ai_daily_limit) > 0 ? Number(m.ai_daily_limit) : DEFAULT_DAILY_LIMIT,
+    ai_daily_seconds: Number(m.ai_daily_seconds) > 0 ? Number(m.ai_daily_seconds) : 0,   // 0 = no time limit
   };
 }
-export async function setSettings(input: { upi_id?: string; upi_name?: string; ai_daily_limit?: number }) {
+export async function setSettings(input: { upi_id?: string; upi_name?: string; ai_daily_limit?: number; ai_daily_seconds?: number }) {
   await ensure();
   for (const [k, v] of Object.entries(input)) {
     if (v === undefined || v === null) continue;
@@ -63,15 +80,34 @@ export async function setSettings(input: { upi_id?: string; upi_name?: string; a
 }
 
 // ---------- limits & usage ----------
-async function dailyLimitFor(userId: string) {
-  const r = rows(await db.execute(sql`SELECT daily_limit FROM ai_user_limits WHERE user_id = ${userId}`))[0];
-  return r ? Number(r.daily_limit) : (await getSettings()).ai_daily_limit;
+async function limitsFor(userId: string) {
+  const [r, st] = await Promise.all([
+    db.execute(sql`SELECT daily_limit, daily_seconds FROM ai_user_limits WHERE user_id = ${userId}`).then((x: any) => rows(x)[0]),
+    getSettings(),
+  ]);
+  return {
+    opens: r?.daily_limit != null ? Number(r.daily_limit) : st.ai_daily_limit,
+    seconds: r?.daily_seconds != null ? Number(r.daily_seconds) : st.ai_daily_seconds,   // 0 = unlimited
+  };
+}
+async function dailyLimitFor(userId: string) { return (await limitsFor(userId)).opens; }
+async function cleanupLimits(userId: string) {
+  await db.execute(sql`DELETE FROM ai_user_limits WHERE user_id = ${userId} AND daily_limit IS NULL AND daily_seconds IS NULL`);
 }
 export async function setUserDailyLimit(userId: string, limit: number | null) {
   await ensure();
-  if (limit == null) await db.execute(sql`DELETE FROM ai_user_limits WHERE user_id = ${userId}`);
-  else await db.execute(sql`INSERT INTO ai_user_limits (user_id, daily_limit) VALUES (${userId}, ${limit})
+  await db.execute(sql`INSERT INTO ai_user_limits (user_id, daily_limit) VALUES (${userId}, ${limit})
     ON CONFLICT (user_id) DO UPDATE SET daily_limit = EXCLUDED.daily_limit, updated_at = now()`);
+  await cleanupLimits(userId);
+}
+/** Per-user daily AI time in seconds (0 = unlimited for this user, null = use the default). */
+export async function setUserDailySeconds(userId: string, seconds: number | null) {
+  await ensure();
+  await db.execute(sql`INSERT INTO ai_user_limits (user_id, daily_seconds) VALUES (${userId}, ${seconds})
+    ON CONFLICT (user_id) DO UPDATE SET daily_seconds = EXCLUDED.daily_seconds, updated_at = now()`);
+  await cleanupLimits(userId);
+  const s = sessions.get(userId);
+  if (s) s.limit = seconds != null ? seconds : (await getSettings()).ai_daily_seconds;
 }
 async function usageToday(userId: string) {
   const r = rows(await db.execute(sql`SELECT opens, paid_opens, seconds, last_open_at FROM ai_usage_daily WHERE user_id = ${userId} AND day = ${today()}`))[0];
@@ -79,23 +115,38 @@ async function usageToday(userId: string) {
 }
 
 // ---------- sessions ----------
-const sessions = new Map<string, number>();   // userId -> expires at (ms)
+// userId -> open AI box: expiry, last time we counted, seconds used today at that moment, time allowance (0 = none)
+type Sess = { exp: number; lastBeat: number; used: number; limit: number };
+const sessions = new Map<string, Sess>();
+const liveUsed = (s: Sess) => s.used + Math.min(SESSION_TTL_MS, Math.max(0, Date.now() - s.lastBeat)) / 1000;
+export function endAiSession(userId: string) { sessions.delete(String(userId)); }
 export function hasAiAccess(user: any) {
   if (!user) return false;
   if (isAdminUser(user)) return true;
-  const exp = sessions.get(String(user.id));
-  return !!exp && exp > Date.now();
+  const s = sessions.get(String(user.id));
+  if (!s || s.exp <= Date.now()) return false;
+  if (s.limit > 0 && liveUsed(s) >= s.limit) return false;   // daily AI time used up
+  return true;
 }
+const fmtHms = (sec: number) => {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}h ${m}m${s ? ` ${s}s` : ""}` : m ? `${m}m${s ? ` ${s}s` : ""}` : `${s}s`;
+};
 
 export async function accessStatus(user: any) {
   await ensure();
   const id = String(user.id);
   if (isAdminUser(user)) return { isAdmin: true, unlimited: true, dailyLimit: null, usedToday: 0, remainingToday: null, paidCredits: 0, sessionActive: true, secondsToday: (await usageToday(id)).seconds };
-  const [limit, u, fresh] = await Promise.all([dailyLimitFor(id), usageToday(id), storage.getUser(id)]);
+  const [lim, u, fresh] = await Promise.all([limitsFor(id), usageToday(id), storage.getUser(id)]);
+  const limit = lim.opens;
   const freeUsed = Math.max(0, u.opens - u.paid_opens);
+  const s = sessions.get(id);
+  const used = s && s.exp > Date.now() ? liveUsed(s) : u.seconds;
   return {
     isAdmin: false, unlimited: false, dailyLimit: limit, usedToday: freeUsed, remainingToday: Math.max(0, limit - freeUsed),
-    paidCredits: Number((fresh as any)?.paidCredits ?? 0), sessionActive: hasAiAccess(user), secondsToday: u.seconds,
+    paidCredits: Number((fresh as any)?.paidCredits ?? 0), sessionActive: hasAiAccess(user), secondsToday: Math.round(used),
+    timeLimitSeconds: lim.seconds, secondsLeft: lim.seconds > 0 ? Math.max(0, Math.floor(lim.seconds - used)) : null,
     blocked: Boolean((fresh as any)?.isAIBlocked || (fresh as any)?.isBlocked),
   };
 }
@@ -103,14 +154,22 @@ export async function accessStatus(user: any) {
 export async function openSession(user: any) {
   await ensure();
   const id = String(user.id);
-  if (isAdminUser(user)) { sessions.set(id, Date.now() + SESSION_TTL_MS); return { granted: true, source: "admin" as const }; }
+  if (isAdminUser(user)) { sessions.set(id, { exp: Date.now() + SESSION_TTL_MS, lastBeat: Date.now(), used: 0, limit: 0 }); return { granted: true, source: "admin" as const }; }
   const fresh: any = await storage.getUser(id);
   if (!fresh || fresh.isBlocked || fresh.isAIBlocked) return { granted: false, blocked: true, message: "AI access is restricted for your account. Contact support." };
-  const [limit, u] = await Promise.all([dailyLimitFor(id), usageToday(id)]);
+  const [lim, u] = await Promise.all([limitsFor(id), usageToday(id)]);
+  const limit = lim.opens;
   const now = Date.now();
+  const prev = sessions.get(id);
+  const usedNow = prev && prev.exp > now ? liveUsed(prev) : u.seconds;
+  if (lim.seconds > 0 && usedNow >= lim.seconds) {
+    return { granted: false, timeUp: true, message: `Your AI time for today (${fmtHms(lim.seconds)}) is used up. It resets at midnight (IST).` };
+  }
+  const start = (): Sess => prev && prev.exp > now ? { ...prev, exp: now + SESSION_TTL_MS, limit: lim.seconds } : { exp: now + SESSION_TTL_MS, lastBeat: now, used: u.seconds, limit: lim.seconds };
+  const timeInfo = () => lim.seconds > 0 ? { timeLimitSeconds: lim.seconds, secondsLeft: Math.max(0, Math.floor(lim.seconds - usedNow)) } : { timeLimitSeconds: 0, secondsLeft: null };
   if (u.last_open_at && now - u.last_open_at < REOPEN_FREE_MS) {          // quick re-open: no extra charge
-    sessions.set(id, now + SESSION_TTL_MS);
-    return { granted: true, source: "reopen" as const, remainingToday: Math.max(0, limit - (u.opens - u.paid_opens)) };
+    sessions.set(id, start());
+    return { granted: true, source: "reopen" as const, remainingToday: Math.max(0, limit - (u.opens - u.paid_opens)), ...timeInfo() };
   }
   const freeUsed = u.opens - u.paid_opens;
   let source: "daily" | "paid";
@@ -119,20 +178,27 @@ export async function openSession(user: any) {
   else return { granted: false, needPayment: true, message: `You've used today's ${limit} AI openings. Buy credits for more, or come back tomorrow.` };
   await db.execute(sql`INSERT INTO ai_usage_daily (user_id, day, opens, paid_opens, last_open_at) VALUES (${id}, ${today()}, 1, ${source === "paid" ? 1 : 0}, now())
     ON CONFLICT (user_id, day) DO UPDATE SET opens = ai_usage_daily.opens + 1, paid_opens = ai_usage_daily.paid_opens + ${source === "paid" ? 1 : 0}, last_open_at = now()`);
-  sessions.set(id, now + SESSION_TTL_MS);
-  return { granted: true, source, remainingToday: Math.max(0, limit - freeUsed - (source === "daily" ? 1 : 0)) };
+  sessions.set(id, start());
+  return { granted: true, source, remainingToday: Math.max(0, limit - freeUsed - (source === "daily" ? 1 : 0)), ...timeInfo() };
 }
 
-export async function heartbeat(user: any, seconds: number, closing = false) {
+/** Count the time since the last heartbeat (measured on the server; the browser's number is only a fallback cap). */
+export async function heartbeat(user: any, _clientSeconds: number, closing = false) {
   await ensure();
   const id = String(user.id);
-  const add = Math.max(0, Math.min(60, Math.round(Number(seconds) || 0)));
-  const active = hasAiAccess(user);
-  if (active && add > 0) await db.execute(sql`INSERT INTO ai_usage_daily (user_id, day, seconds) VALUES (${id}, ${today()}, ${add})
-    ON CONFLICT (user_id, day) DO UPDATE SET seconds = ai_usage_daily.seconds + ${add}`);
-  if (closing) sessions.delete(id);
-  else if (active) sessions.set(id, Date.now() + SESSION_TTL_MS);
-  return { active: closing ? false : active };
+  const s = sessions.get(id);
+  const now = Date.now();
+  if (!s || s.exp <= now) { sessions.delete(id); return { active: false }; }
+  let add = Math.min(SESSION_TTL_MS, Math.max(0, now - s.lastBeat)) / 1000;
+  if (s.limit > 0) add = Math.min(add, Math.max(0, s.limit - s.used));      // never count past the allowance
+  const whole = Math.round(add);
+  if (whole > 0 && !isAdminUser(user)) await db.execute(sql`INSERT INTO ai_usage_daily (user_id, day, seconds) VALUES (${id}, ${today()}, ${whole})
+    ON CONFLICT (user_id, day) DO UPDATE SET seconds = ai_usage_daily.seconds + ${whole}`);
+  s.used += add; s.lastBeat = now;
+  const timeUp = s.limit > 0 && s.used >= s.limit - 0.5;
+  if (closing || timeUp) { sessions.delete(id); }
+  else s.exp = now + SESSION_TTL_MS;
+  return { active: !closing && !timeUp, timeUp, secondsLeft: s.limit > 0 ? Math.max(0, Math.floor(s.limit - s.used)) : null, secondsToday: Math.round(s.used) };
 }
 
 /** Admin: AI usage per user (today + last 7 / 30 days). */
@@ -140,16 +206,19 @@ export async function usageReport() {
   await ensure();
   const users: any[] = await storage.getAllUsers();
   const agg = rows(await db.execute(sql`SELECT user_id,
-      sum(CASE WHEN day = CURRENT_DATE THEN opens ELSE 0 END)::int AS opens_today,
-      sum(CASE WHEN day = CURRENT_DATE THEN seconds ELSE 0 END)::int AS seconds_today,
-      sum(CASE WHEN day > CURRENT_DATE - 7 THEN seconds ELSE 0 END)::int AS seconds_7d,
-      sum(CASE WHEN day > CURRENT_DATE - 30 THEN seconds ELSE 0 END)::int AS seconds_30d,
-      sum(CASE WHEN day > CURRENT_DATE - 30 THEN opens ELSE 0 END)::int AS opens_30d,
+      sum(CASE WHEN day = ${today()}::date THEN opens ELSE 0 END)::int AS opens_today,
+      sum(CASE WHEN day = ${today()}::date THEN seconds ELSE 0 END)::int AS seconds_today,
+      sum(CASE WHEN day > ${daysAgo(7)}::date THEN seconds ELSE 0 END)::int AS seconds_7d,
+      sum(CASE WHEN day > ${daysAgo(30)}::date THEN seconds ELSE 0 END)::int AS seconds_30d,
+      sum(CASE WHEN day > ${daysAgo(30)}::date THEN opens ELSE 0 END)::int AS opens_30d,
       max(last_open_at) AS last_open_at
     FROM ai_usage_daily GROUP BY user_id`));
-  const lim = rows(await db.execute(sql`SELECT user_id, daily_limit FROM ai_user_limits`));
-  const def = (await getSettings()).ai_daily_limit;
-  const by = new Map(agg.map((a: any) => [String(a.user_id), a])), lm = new Map(lim.map((l: any) => [String(l.user_id), Number(l.daily_limit)]));
+  const lim = rows(await db.execute(sql`SELECT user_id, daily_limit, daily_seconds FROM ai_user_limits`));
+  const st = await getSettings();
+  const def = st.ai_daily_limit;
+  const by = new Map(agg.map((a: any) => [String(a.user_id), a]));
+  const lm = new Map(lim.filter((l: any) => l.daily_limit != null).map((l: any) => [String(l.user_id), Number(l.daily_limit)]));
+  const ls = new Map(lim.filter((l: any) => l.daily_seconds != null).map((l: any) => [String(l.user_id), Number(l.daily_seconds)]));
   return users.map(u => {
     const a: any = by.get(String(u.id)) || {};
     return { id: u.id, email: u.email, name: [u.firstName, u.lastName].filter(Boolean).join(" "), admin: isAdminUser(u),
@@ -157,7 +226,14 @@ export async function usageReport() {
       dailyLimit: lm.get(String(u.id)) ?? def, customLimit: lm.has(String(u.id)),
       opensToday: Number(a.opens_today ?? 0), secondsToday: Number(a.seconds_today ?? 0), seconds7d: Number(a.seconds_7d ?? 0),
       seconds30d: Number(a.seconds_30d ?? 0), opens30d: Number(a.opens_30d ?? 0), lastOpenAt: a.last_open_at ?? null,
-      sessionActive: hasAiAccess(u) && !isAdminUser(u) };
+      sessionActive: hasAiAccess(u) && !isAdminUser(u),
+      dailySeconds: ls.get(String(u.id)) ?? st.ai_daily_seconds, customSeconds: ls.has(String(u.id)),
+      ...(() => {
+        const sx = sessions.get(String(u.id));
+        const used = sx && sx.exp > Date.now() ? liveUsed(sx) : Number(a.seconds_today ?? 0);
+        const lim2 = ls.get(String(u.id)) ?? st.ai_daily_seconds;
+        return { secondsTodayLive: Math.round(used), secondsLeft: lim2 > 0 && !isAdminUser(u) ? Math.max(0, Math.floor(lim2 - used)) : null };
+      })() };
   });
 }
 

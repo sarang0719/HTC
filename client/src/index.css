@@ -236,3 +236,23 @@
   }
 }
 
+
+/* ---- Smoothness ----
+   Background art is drawn once on its own layer (AppShell). On phones the frosted-glass blur is turned off:
+   panels are already ~90% opaque, and re-blurring the background every time a price ticks costs a lot of GPU. */
+@media (max-width: 1023px) {
+  .backdrop-blur, .backdrop-blur-sm, .backdrop-blur-md, .backdrop-blur-lg, .backdrop-blur-xl, .backdrop-blur-2xl, .backdrop-blur-3xl {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+/* People who ask their device for less motion get still pages */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+html { scroll-behavior: smooth; -webkit-tap-highlight-color: transparent; }

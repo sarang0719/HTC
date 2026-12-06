@@ -19,6 +19,23 @@ const fmtDur = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
 };
+/** h/m/s inputs → seconds; empty everywhere → null */
+const toSecs = (h: string, m: string, s: string) => (h === "" && m === "" && s === "") ? null
+  : Math.max(0, Math.round((Number(h) || 0) * 3600 + (Number(m) || 0) * 60 + (Number(s) || 0)));
+const splitHms = (t: number) => ({ h: String(Math.floor(t / 3600)), m: String(Math.floor((t % 3600) / 60)), s: String(t % 60) });
+const hmsClock = (t: number) => { t = Math.max(0, Math.floor(t)); return `${Math.floor(t / 3600)}h ${String(Math.floor((t % 3600) / 60)).padStart(2, "0")}m ${String(t % 60).padStart(2, "0")}s`; };
+
+function HmsInput({ value, onChange, testid }: { value: { h: string; m: string; s: string }; onChange: (v: { h: string; m: string; s: string }) => void; testid?: string }) {
+  const box = "w-11 h-7 rounded bg-black/30 border border-border/50 px-1.5 font-mono text-center";
+  return (
+    <div className="flex items-center gap-0.5 text-[10px] text-muted-foreground" data-testid={testid}>
+      <input value={value.h} onChange={e => onChange({ ...value, h: e.target.value.replace(/\D/g, "") })} placeholder="0" className={box} aria-label="hours" />h
+      <input value={value.m} onChange={e => onChange({ ...value, m: e.target.value.replace(/\D/g, "") })} placeholder="0" className={box} aria-label="minutes" />m
+      <input value={value.s} onChange={e => onChange({ ...value, s: e.target.value.replace(/\D/g, "") })} placeholder="0" className={box} aria-label="seconds" />s
+    </div>
+  );
+}
+
 async function send(url: string, method: string, body?: any) {
   const r = await fetch(url, { method, credentials: "include", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
@@ -31,13 +48,31 @@ export function AiUsagePanel() {
   const { data: rows = [], isLoading } = useQuery<any[]>({ queryKey: ["/api/admin/ai-usage"], refetchInterval: 20000 });
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<"today" | "week" | "month" | "recent">("today");
-  const [edit, setEdit] = useState<Record<string, { limit: string; add: string }>>({});
+  const [edit, setEdit] = useState<Record<string, { limit: string; add: string; h: string; m: string; s: string }>>({});
   const [msg, setMsg] = useState("");
   const save = useMutation({
     mutationFn: (v: { id: string; body: any }) => send(`/api/admin/users/${v.id}/ai`, "PATCH", v.body),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] }); setMsg("Saved."); },
     onError: (e: any) => setMsg(e.message),
   });
+  const control = useMutation({
+    mutationFn: (v: { id: string; body: any }) => send(`/api/admin/users/${v.id}/control`, "PATCH", v.body),
+    onSuccess: (_d, v) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      const b = v.body;
+      setMsg(b.isBlocked === true ? "Account blocked — the user was logged out." : b.isBlocked === false ? "Account unblocked." : b.isAIBlocked ? "AI blocked for this user." : "AI allowed again.");
+    },
+    onError: (e: any) => setMsg(e.message),
+  });
+  const askBlock = (r: any, field: "isBlocked" | "isAIBlocked", value: boolean) => {
+    const what = field === "isBlocked" ? (value ? "BLOCK the account of" : "UNBLOCK the account of") : (value ? "block AI for" : "allow AI for");
+    if (!value) { if (confirm(`${what} ${r.email}?`)) control.mutate({ id: r.id, body: { [field]: false } }); return; }
+    const reason = prompt(`${what} ${r.email}?\nReason (optional, saved in the activity log):`, "");
+    if (reason === null) return;
+    setMsg("");
+    control.mutate({ id: r.id, body: { [field]: true, reason: reason || undefined } });
+  };
 
   const list = useMemo(() => {
     const f = rows.filter(r => !q || `${r.email} ${r.name}`.toLowerCase().includes(q.toLowerCase()));
@@ -82,17 +117,18 @@ export function AiUsagePanel() {
         <CardContent className="p-0 overflow-x-auto">
           {msg && <div className="mx-4 mb-2 text-xs text-emerald-400">{msg}</div>}
           {isLoading ? <div className="p-6 text-sm text-muted-foreground">Loading…</div> : (
-          <table className="w-full text-xs min-w-[900px]">
+          <table className="w-full text-xs min-w-[1250px]">
             <thead className="text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border/30">
               <tr className="text-left">
-                <th className="p-3">User</th><th className="p-3">Openings today</th><th className="p-3">Time today</th>
+                <th className="p-3">User</th><th className="p-3">Account</th><th className="p-3">Openings today</th><th className="p-3">Time today</th>
                 <th className="p-3">7 days</th><th className="p-3">30 days</th><th className="p-3">Last opened</th>
+                <th className="p-3">AI time left today</th><th className="p-3">Daily AI time (h m s)</th>
                 <th className="p-3">Extra openings</th><th className="p-3">Daily limit</th><th className="p-3">Add openings</th><th className="p-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/20">
               {list.map(r => {
-                const e = edit[r.id] || { limit: "", add: "" };
+                const e = edit[r.id] || { limit: "", add: "", h: "", m: "", s: "" };
                 const set = (p: Partial<typeof e>) => setEdit(s => ({ ...s, [r.id]: { ...e, ...p } }));
                 return (
                   <tr key={r.id} className="hover:bg-white/[0.02]" data-testid={`ai-usage-row-${r.id}`}>
@@ -104,14 +140,41 @@ export function AiUsagePanel() {
                           <div className="text-muted-foreground">{r.email}</div>
                         </div>
                         {r.admin && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/20 text-primary font-bold">ADMIN</span>}
+                        {r.isBlocked && <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-600/30 text-rose-200 font-bold">BLOCKED</span>}
                         {r.isAIBlocked && <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">AI BLOCKED</span>}
                       </div>
+                    </td>
+                    <td className="p-3">
+                      {!r.admin && (
+                        <div className="flex flex-col gap-1">
+                          <Button size="sm" variant="outline" disabled={control.isPending} data-testid={`block-${r.id}`}
+                            className={cn("h-7 text-[10px]", r.isBlocked ? "border-emerald-500/40 text-emerald-300" : "border-rose-500/40 text-rose-300")}
+                            onClick={() => askBlock(r, "isBlocked", !r.isBlocked)}>{r.isBlocked ? "Unblock account" : "Block account"}</Button>
+                          <Button size="sm" variant="ghost" disabled={control.isPending} className="h-6 text-[10px]"
+                            onClick={() => askBlock(r, "isAIBlocked", !r.isAIBlocked)}>{r.isAIBlocked ? "Allow AI" : "Block AI only"}</Button>
+                        </div>
+                      )}
                     </td>
                     <td className="p-3 font-mono">{r.admin ? "∞" : <><b className={r.opensToday >= r.dailyLimit ? "text-rose-300" : ""}>{r.opensToday}</b> / {r.dailyLimit}</>}</td>
                     <td className="p-3 font-mono">{fmtDur(r.secondsToday)}</td>
                     <td className="p-3 font-mono">{fmtDur(r.seconds7d)}</td>
                     <td className="p-3 font-mono">{fmtDur(r.seconds30d)} <span className="text-muted-foreground">· {r.opens30d} opens</span></td>
                     <td className="p-3 text-muted-foreground">{r.lastOpenAt ? format(new Date(r.lastOpenAt), "dd MMM HH:mm") : "—"}</td>
+                    <td className="p-3 font-mono" data-testid={`time-left-${r.id}`}>
+                      {r.admin ? "∞" : r.secondsLeft == null ? <span className="text-muted-foreground">no limit</span>
+                        : <b className={r.secondsLeft <= 0 ? "text-rose-300" : r.secondsLeft < 300 ? "text-amber-300" : "text-emerald-300"}>{hmsClock(r.secondsLeft)}</b>}
+                    </td>
+                    <td className="p-3">
+                      {r.admin ? <span className="text-muted-foreground">unlimited</span> : (
+                        <div className="space-y-1">
+                          <HmsInput value={e} onChange={v => set(v)} testid={`time-input-${r.id}`} />
+                          <div className="text-[10px] text-muted-foreground">
+                            now: {r.dailySeconds > 0 ? hmsClock(r.dailySeconds) : "no limit"}{r.customSeconds ? " (custom)" : " (default)"}
+                            {r.customSeconds && <button className="ml-1 underline" onClick={() => save.mutate({ id: r.id, body: { dailySeconds: null } })}>use default</button>}
+                          </div>
+                        </div>
+                      )}
+                    </td>
                     <td className="p-3 font-mono">{r.paidCredits}</td>
                     <td className="p-3">
                       {r.admin ? <span className="text-muted-foreground">unlimited</span> : (
@@ -126,14 +189,16 @@ export function AiUsagePanel() {
                     </td>
                     <td className="p-3">
                       {!r.admin && (
-                        <Button size="sm" variant="outline" className="h-7 text-[10px]" disabled={save.isPending || (!e.limit && !e.add)}
+                        <Button size="sm" variant="outline" className="h-7 text-[10px]" disabled={save.isPending || (!e.limit && !e.add && toSecs(e.h, e.m, e.s) == null)}
                           onClick={() => {
                             const body: any = {};
+                            const secs = toSecs(e.h, e.m, e.s);
+                            if (secs != null) body.dailySeconds = Math.min(86400, secs);
                             if (e.limit !== "" && !isNaN(Number(e.limit))) body.dailyLimit = Math.max(0, Math.round(Number(e.limit)));
                             if (e.add !== "" && !isNaN(Number(e.add)) && Number(e.add) !== 0) body.addCredits = Math.round(Number(e.add));
                             if (!Object.keys(body).length) return;
                             setMsg("");
-                            save.mutate({ id: r.id, body }, { onSuccess: () => setEdit(s => ({ ...s, [r.id]: { limit: "", add: "" } })) });
+                            save.mutate({ id: r.id, body }, { onSuccess: () => setEdit(s => ({ ...s, [r.id]: { limit: "", add: "", h: "", m: "", s: "" } })) });
                           }}>Save</Button>
                       )}
                     </td>
@@ -145,7 +210,7 @@ export function AiUsagePanel() {
           )}
         </CardContent>
       </Card>
-      <p className="text-[11px] text-muted-foreground">Time is counted while a user has the AI box open (sent every 30 seconds). Re-opening within 5 minutes does not use another opening. Daily openings are used first, then extra openings.</p>
+      <p className="text-[11px] text-muted-foreground">Time is measured by the server while a user has the AI box open. When a user's daily AI time runs out, the AI box closes and signals stay locked until midnight (IST). Leave the time boxes empty to keep the current setting; enter 0h 0m 0s for no time limit. Re-opening within 5 minutes does not use another opening. Blocking an account logs the user out everywhere immediately.</p>
     </div>
   );
 }
@@ -225,14 +290,17 @@ export function PaymentsPanel() {
 export function AdminSettingsPanel() {
   const { data } = useQuery<any>({ queryKey: ["/api/admin/settings"] });
   const [form, setForm] = useState<{ upi_id?: string; upi_name?: string; ai_daily_limit?: string }>({});
+  const [hms, setHms] = useState<{ h: string; m: string; s: string } | null>(null);
+  const curHms = hms ?? splitHms(Number(data?.ai_daily_seconds || 0));
   const [msg, setMsg] = useState("");
   const v = (k: "upi_id" | "upi_name" | "ai_daily_limit") => form[k] ?? (data?.[k] != null ? String(data[k]) : "");
   const save = useMutation({
     mutationFn: () => send("/api/admin/settings", "PUT", {
       upi_id: v("upi_id").trim(), upi_name: v("upi_name").trim(),
       ai_daily_limit: Math.max(0, Math.round(Number(v("ai_daily_limit")) || 0)),
+      ai_daily_seconds: Math.min(86400, toSecs(curHms.h, curHms.m, curHms.s) ?? 0),
     }),
-    onSuccess: () => { setMsg("Settings saved."); setForm({}); queryClient.invalidateQueries({ queryKey: ["/api/admin/settings"] }); queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] }); },
+    onSuccess: () => { setMsg("Settings saved."); setForm({}); setHms(null); queryClient.invalidateQueries({ queryKey: ["/api/admin/settings"] }); queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] }); },
     onError: (e: any) => setMsg(e.message),
   });
   return (
@@ -251,9 +319,40 @@ export function AdminSettingsPanel() {
           <span className="text-xs text-muted-foreground">Free AI box openings per user per day (default for everyone)</span>
           <input value={v("ai_daily_limit")} onChange={e => setForm(f => ({ ...f, ai_daily_limit: e.target.value }))} inputMode="numeric" className="w-32 h-9 rounded-lg bg-black/30 border border-border/50 px-3 font-mono outline-none" />
         </label>
+        <div className="block space-y-1">
+          <span className="text-xs text-muted-foreground">Daily AI time per user (default for everyone; 0h 0m 0s = no time limit)</span>
+          <HmsInput value={curHms} onChange={setHms} testid="settings-ai-time" />
+        </div>
         <div className="flex items-center gap-3">
           <Button onClick={() => { setMsg(""); save.mutate(); }} disabled={save.isPending}>Save settings</Button>
           {msg && <span className="text-xs text-emerald-400">{msg}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------- change own password
+export function ChangePasswordPanel() {
+  const [cur, setCur] = useState(""); const [next, setNext] = useState(""); const [again, setAgain] = useState("");
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
+  const go = useMutation({
+    mutationFn: () => send("/api/account/password", "POST", { currentPassword: cur, newPassword: next }),
+    onSuccess: () => { setMsg({ ok: true, t: "Password changed. Other devices were logged out." }); setCur(""); setNext(""); setAgain(""); },
+    onError: (e: any) => setMsg({ ok: false, t: e.message }),
+  });
+  const inp = "w-full h-9 rounded-lg bg-black/30 border border-border/50 px-3 outline-none";
+  return (
+    <Card className="bg-card/30 border-border/40 max-w-xl" data-testid="change-password">
+      <CardHeader className="pb-3"><CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Change my password</CardTitle></CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        <input type="password" autoComplete="current-password" value={cur} onChange={e => setCur(e.target.value)} placeholder="Current password" className={inp} />
+        <input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} placeholder="New password (12+ characters, letters and numbers)" className={inp} />
+        <input type="password" autoComplete="new-password" value={again} onChange={e => setAgain(e.target.value)} placeholder="New password again" className={inp} />
+        <div className="flex items-center gap-3">
+          <Button disabled={go.isPending || !cur || next.length < 8 || next !== again} onClick={() => { setMsg(null); go.mutate(); }}>Change password</Button>
+          {next && again && next !== again && <span className="text-xs text-rose-400">Passwords do not match</span>}
+          {msg && <span className={cn("text-xs", msg.ok ? "text-emerald-400" : "text-rose-400")}>{msg.t}</span>}
         </div>
       </CardContent>
     </Card>

@@ -51,6 +51,8 @@ interface QuantEdgeModalProps {
   candles?: any[];
   /** Users see only Today · intraday and AI signal · this candle; admins see everything */
   limitedView?: boolean;
+  /** seconds of AI time left today (users with a time limit), null = no limit */
+  aiTimeLeft?: number | null;
 }
 
 /** Time left in the candle this tile's call is for (call is locked at that candle's open). */
@@ -105,6 +107,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
   persistentMtfDetails,
   candles,
   limitedView = false,
+  aiTimeLeft = null,
 }) => {
   if (!showAiBotPopup) return null;
 
@@ -235,6 +238,13 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
       </div>
 
       <div className="space-y-2.5">
+        {aiTimeLeft != null && (
+          <div data-testid="ai-time-banner" className={cn("flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-mono font-bold ring-1",
+            aiTimeLeft <= 60 ? "bg-rose-500/10 text-rose-200 ring-rose-400/40" : "bg-sky-500/10 text-sky-200 ring-sky-400/30")}>
+            <span>⏱ AI TIME LEFT TODAY</span>
+            <span>{(() => { const t = Math.max(0, Math.floor(aiTimeLeft)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60; return `${String(h).padStart(2, "0")}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`; })()}</span>
+          </div>
+        )}
         <AiCorePanel symbol={tpSlLevels?.symUpper || "XAUUSD"} timeframe={timeframe} userView={limitedView} />
         {!limitedView && <>
 

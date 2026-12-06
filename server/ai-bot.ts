@@ -1,3 +1,4 @@
+import { isAdminUser } from "./security";
 import { db } from "./db";
 import { getLiveTickPrice } from "./live-ticks";
 import { users, latestPrices, timeBasedOrders, instruments } from "@shared/schema";
@@ -100,13 +101,14 @@ export function startAiBotEngine() {
         if (!signal) continue;
 
          for (const user of activeUsers) {
+            if ((user as any).isBlocked || (user as any).isAIBlocked) continue;   // blocked accounts never auto-trade
             // Every user goes through the same checks. There is no admin bypass —
             // a prior version of this file hardcoded two admin emails that
             // skipped balance/risk checks entirely and traded with "unlimited
             // capital." That is a backdoor, not a feature, and has been removed.
 
             // ── SECURITY & COMPLIANCE CHECKS ──
-            const isAdm = user.role === "ADMIN_1" || user.role === "ADMIN_2" || ["saran123@gmail.com", "htctrade123@gmail.com"].includes((user.email || "").toLowerCase());
+            const isAdm = isAdminUser(user);
             const hasFirebase = !!process.env.FIREBASE_SERVICE_ACCOUNT;
             // 1. Mandatory Google/Firebase verification for live real money auto-trade
             if (hasFirebase && !user.firebaseUid && !isAdm && user.tradeMode !== "DEMO") {
