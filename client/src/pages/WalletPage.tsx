@@ -298,7 +298,7 @@ export default function WalletPage() {
               className={cn(
                 "flex-1 flex items-center justify-center gap-3 py-4 px-6 rounded-xl font-bold text-sm transition-all duration-300",
                 tradeMode === "REAL"
-                  ? "bg-gradient-to-r from-orange-500 to-rose-500 text-white shadow-[0_0_24px_rgba(249,115,22,0.4)]"
+                  ? "bg-gradient-to-r from-amber-300 to-amber-500 text-black shadow-[0_0_24px_rgba(251,191,36,0.4)]"
                   : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
               )}
             >
@@ -359,24 +359,24 @@ export default function WalletPage() {
           <div className={cn(
             "relative overflow-hidden rounded-2xl border p-6 transition-all duration-300",
             tradeMode === "REAL"
-              ? "border-orange-500/40 bg-gradient-to-br from-orange-950/20 to-card shadow-[0_0_30px_rgba(249,115,22,0.15)]"
+              ? "border-amber-500/40 bg-gradient-to-br from-amber-950/20 to-card shadow-[0_0_30px_rgba(251,191,36,0.15)]"
               : "border-border/40 bg-card/60"
           )}>
             <div className="flex items-start justify-between mb-4">
               <div>
                 <div className="flex items-center gap-2 mb-1">
-                  <Shield className="h-4 w-4 text-orange-400" />
-                  <span className="text-xs font-bold uppercase tracking-widest text-orange-400">Real Wallet</span>
+                  <Shield className="h-4 w-4 text-amber-400" />
+                  <span className="text-xs font-bold uppercase tracking-widest text-amber-400">Real Wallet</span>
                 </div>
                 <div className="text-3xl font-black text-foreground">
                   ${parseFloat(walletInfo?.realBalance ?? "0").toLocaleString("en-US", { minimumFractionDigits: 2 })}
                 </div>
-                <div className="text-xs font-bold text-orange-400/80 mt-0.5">
+                <div className="text-xs font-bold text-amber-400/80 mt-0.5">
                    ≈ ₹{(parseFloat(walletInfo?.realBalance ?? "0") * INR_TO_USD).toLocaleString("en-IN", { maximumFractionDigits: 0 })} INR
                 </div>
               </div>
               {tradeMode === "REAL" && (
-                <span className="flex items-center gap-1 text-[10px] font-black bg-orange-500/20 text-orange-300 border border-orange-500/30 px-2 py-1 rounded-full">
+                <span className="flex items-center gap-1 text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-1 rounded-full">
                   <Zap className="h-3 w-3" /> TRADING
                 </span>
               )}
@@ -386,7 +386,7 @@ export default function WalletPage() {
                 id="btn-quick-deposit"
                 onClick={() => setActiveTab("deposit")}
                 size="sm"
-                className="flex-1 bg-orange-500 hover:bg-orange-600 text-white font-bold"
+                className="flex-1 bg-amber-400 hover:bg-amber-300 text-black font-bold"
               >
                 <ArrowDownCircle className="h-3.5 w-3.5 mr-2" /> Deposit
               </Button>
@@ -395,7 +395,7 @@ export default function WalletPage() {
                 onClick={() => setActiveTab("withdraw")}
                 size="sm"
                 variant="outline"
-                className="flex-1 border-orange-500/30 text-orange-400 hover:bg-orange-500/10"
+                className="flex-1 border-amber-500/30 text-amber-400 hover:bg-amber-500/10"
               >
                 <ArrowUpCircle className="h-3.5 w-3.5 mr-2" /> Withdraw
               </Button>
@@ -446,7 +446,7 @@ export default function WalletPage() {
                       className={cn(
                         "py-2 text-sm font-bold rounded-xl border transition-all",
                         depositAmount === a
-                          ? "bg-primary border-primary text-primary-foreground shadow-[0_0_12px_rgba(249,115,22,0.3)]"
+                          ? "bg-primary border-primary text-primary-foreground shadow-[0_0_12px_rgba(251,191,36,0.3)]"
                           : "border-border/50 text-muted-foreground hover:border-primary/40 hover:text-foreground"
                       )}
                     >
@@ -480,7 +480,7 @@ export default function WalletPage() {
                 id="btn-deposit-now"
                 onClick={handleDeposit}
                 disabled={isDepositing}
-                className="w-full h-12 bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white font-black text-base shadow-[0_4px_20px_rgba(249,115,22,0.3)] hover:shadow-[0_4px_30px_rgba(249,115,22,0.5)] transition-all"
+                className="w-full h-12 bg-gradient-to-r from-amber-300 to-amber-500 hover:from-amber-200 hover:to-amber-400 text-black font-black text-base shadow-[0_4px_20px_rgba(251,191,36,0.3)] hover:shadow-[0_4px_30px_rgba(251,191,36,0.5)] transition-all"
               >
                 {isDepositing ? (
                   <><RefreshCw className="h-4 w-4 mr-2 animate-spin" /> Processing...</>
@@ -664,7 +664,7 @@ export default function WalletPage() {
                                 "text-[9px] font-black px-1.5 py-0.5 rounded uppercase tracking-widest",
                                 tx.mode === "DEMO"
                                   ? "bg-violet-500/20 text-violet-300"
-                                  : "bg-orange-500/20 text-orange-300"
+                                  : "bg-amber-500/20 text-amber-300"
                               )}>
                                 {tx.mode}
                               </span>

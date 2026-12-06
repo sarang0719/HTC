@@ -1,5 +1,6 @@
 import { ReactNode, useMemo, useState, useEffect, useRef } from "react";
 import { Link, useLocation } from "wouter";
+import PriceRibbonScene from "@/components/auth/PriceRibbonScene";
 import {
   Activity,
   BookOpen,
@@ -111,15 +112,31 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
     [isAdmin],
   );
 
+  // HTC 3D theme everywhere EXCEPT the AI / trading pages (market detail, AI insights, strategy),
+  // which keep their current look untouched.
+  const isAiPage = /^\/(app\/)?markets\/[^/]+/.test(loc) || /^\/(market|trade)\//.test(loc) || /^\/app\/(insights|strategy)/.test(loc);
+  const themed = !isAiPage;
+
   return (
-    <div className="flex h-screen w-full bg-background overflow-hidden selection:bg-primary/20">
+    <div className={cn("flex h-screen w-full bg-background overflow-hidden selection:bg-primary/20", themed && "htc-theme dark relative text-foreground")}>
+      {themed && (
+        <div className="pointer-events-none fixed inset-0 z-0" aria-hidden>
+          <PriceRibbonScene staticOnly showCoin={false} className="absolute inset-0 h-full w-full opacity-[0.16]" />
+          <div className="absolute -top-40 right-0 h-[520px] w-[720px] rounded-full bg-violet-600/15 blur-[120px]" />
+          <div className="absolute -bottom-40 left-20 h-[420px] w-[560px] rounded-full bg-amber-500/[0.06] blur-[120px]" />
+        </div>
+      )}
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex w-[260px] flex-col border-r border-border/40 bg-card/30 backdrop-blur-xl">
+      <aside className={cn("hidden lg:flex w-[260px] flex-col border-r border-border/40 bg-card/30 backdrop-blur-xl", themed && "relative z-[1] bg-[#07070d]/80")}>
         <div className="p-5 flex items-center gap-3 border-b border-border/40">
-          <div className="h-8 w-8 rounded-lg bg-primary shadow-[0_0_15px_rgba(185,95,55,0.4)] grid place-items-center">
-            <Briefcase className="h-4 w-4 text-primary-foreground" />
-          </div>
-          <div className="font-bold text-lg tracking-tight">Ledgerly</div>
+          {themed ? (
+            <span className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-amber-200 via-amber-400 to-amber-700 text-[10px] font-black text-amber-950 shadow-[0_0_20px_rgba(251,191,36,0.4)]">HTC</span>
+          ) : (
+            <div className="h-8 w-8 rounded-lg bg-primary shadow-[0_0_15px_rgba(185,95,55,0.4)] grid place-items-center">
+              <Briefcase className="h-4 w-4 text-primary-foreground" />
+            </div>
+          )}
+          <div className="font-bold text-lg tracking-tight">{themed ? "HTC" : "Ledgerly"}</div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-6 space-y-8 scrollbar-none">
@@ -131,7 +148,7 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
                 return (
                   <Link key={item.href} href={item.href} className={cn(
                     "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all",
-                    active ? "bg-primary/10 text-primary shadow-[0_0_10px_rgba(185,95,55,0.1)]" : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                    active ? (themed ? "bg-violet-500/15 text-violet-200 shadow-[0_0_18px_rgba(139,92,246,0.25)] ring-1 ring-violet-400/25" : "bg-primary/10 text-primary shadow-[0_0_10px_rgba(185,95,55,0.1)]") : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
                   )}>
                     {item.icon}
                     {item.label}
@@ -149,7 +166,7 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
                 return (
                   <Link key={item.href} href={item.href} className={cn(
                     "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all",
-                    active ? "bg-primary/10 text-primary shadow-[0_0_10px_rgba(185,95,55,0.1)]" : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                    active ? (themed ? "bg-violet-500/15 text-violet-200 shadow-[0_0_18px_rgba(139,92,246,0.25)] ring-1 ring-violet-400/25" : "bg-primary/10 text-primary shadow-[0_0_10px_rgba(185,95,55,0.1)]") : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
                   )}>
                     {item.icon}
                     {item.label}
@@ -167,7 +184,7 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
                 return (
                   <Link key={item.href} href={item.href} className={cn(
                     "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all",
-                    active ? "bg-primary/10 text-primary shadow-[0_0_10px_rgba(185,95,55,0.1)]" : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                    active ? (themed ? "bg-violet-500/15 text-violet-200 shadow-[0_0_18px_rgba(139,92,246,0.25)] ring-1 ring-violet-400/25" : "bg-primary/10 text-primary shadow-[0_0_10px_rgba(185,95,55,0.1)]") : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
                   )}>
                     {item.icon}
                     {item.label}
@@ -198,8 +215,8 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col min-w-0 h-full relative">
-        <header className="h-14 lg:h-16 flex items-center justify-between px-4 lg:px-8 border-b border-border/40 bg-background/80 backdrop-blur-md z-10 shrink-0">
+      <main className={cn("flex-1 flex flex-col min-w-0 h-full relative", themed && "z-[1]")}>
+        <header className={cn("h-14 lg:h-16 flex items-center justify-between px-4 lg:px-8 border-b border-border/40 bg-background/80 backdrop-blur-md z-10 shrink-0", themed && "bg-[#05050a]/70")}>
           <div className="flex items-center gap-3">
               <div className="lg:hidden h-8 w-8 rounded-lg bg-primary/10 border border-primary/20 grid place-items-center">
                  <Briefcase className="h-4 w-4 text-primary" />

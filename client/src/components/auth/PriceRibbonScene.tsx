@@ -8,8 +8,9 @@ import React, { useEffect, useState } from "react";
 // a smooth "price chart" wave from the top-left to the lower-right
 const PATH = "M -120 170 C 140 150, 260 230, 420 300 S 640 470, 820 430 S 1060 300, 1220 470 S 1420 760, 1720 820";
 
-export function PriceRibbonScene({ className = "" }: { className?: string }) {
-  const [still, setStill] = useState(false);
+export function PriceRibbonScene({ className = "", staticOnly = false, showCoin = true }: { className?: string; staticOnly?: boolean; showCoin?: boolean }) {
+  const [reduced, setStill] = useState(false);
+  const still = staticOnly || reduced;
   useEffect(() => {
     try {
       const m = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -87,7 +88,7 @@ export function PriceRibbonScene({ className = "" }: { className?: string }) {
       ))}
 
       {/* gold coin rolling along the ribbon (riding on top of it) */}
-      <g transform="translate(0 -118)">
+      {showCoin && <g transform="translate(0 -118)">
         <g>
           {!still
             ? <animateMotion dur="16s" repeatCount="indefinite" keyPoints="0;0.32;0.5;0.82;1" keyTimes="0;0.45;0.6;0.9;1" calcMode="linear"><mpath href="#rb-path" /></animateMotion>
@@ -105,7 +106,7 @@ export function PriceRibbonScene({ className = "" }: { className?: string }) {
             </g>
           </g>
         </g>
-      </g>
+      </g>}
     </svg>
   );
 }
