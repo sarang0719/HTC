@@ -157,31 +157,6 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
           )}
         </Section>
 
-        {/* multi-timeframe */}
-        <Section title="Multi-timeframe calls" right={<span className="text-[9px] text-slate-500">live = last 100 results</span>}>
-          <div className="grid grid-cols-[2.2rem_1fr_1fr_1fr] gap-x-2 gap-y-1 text-[11px]">
-            <span className="text-[9px] uppercase text-slate-500">TF</span>
-            <span className="text-[9px] uppercase text-slate-500">Call</span>
-            <span className="text-[9px] uppercase text-slate-500">Tested</span>
-            <span className="text-[9px] uppercase text-slate-500">Live</span>
-            {TFS.map(t => {
-              const a = tfs[t]; const lv = acc?.timeframes?.[t]?.shown;
-              const d = a?.direction === "SELL" ? "SELL" : "BUY";
-              const ts = a?.validated && typeof a?.confidence === "number" ? Number(a.confidence) : null;
-              return (
-                <React.Fragment key={t}>
-                  <span className={cn("font-mono font-bold", t === tf ? "text-cyan-200" : "text-slate-400")}>{t}</span>
-                  <span className={cn("font-black", !a?.available ? "text-slate-500" : d === "BUY" ? "text-emerald-300" : "text-rose-300")}>
-                    {!a?.available ? "—" : d === "BUY" ? "▲ BUY" : "▼ SELL"}{a?.available && (a.signal === "BUY" || a.signal === "SELL") ? " ✓" : ""}
-                  </span>
-                  <span className={cn("font-mono", ts == null ? "text-slate-500" : ts >= BE ? "text-emerald-300" : "text-rose-300")}>{ts != null ? `${ts}%` : "—"}</span>
-                  <span className={cn("font-mono", pctTone(lv?.last100_hit_pct, lv?.last100_n ?? 0))}>{lv?.last100_n ? `${lv.last100_hit_pct}% (${lv.last100_n})` : "—"}</span>
-                </React.Fragment>
-              );
-            })}
-          </div>
-        </Section>
-
         {/* top setup with the real reasons */}
         {stTf && (
           <Section title={`🎯 Top setup · ${stTf}`}
