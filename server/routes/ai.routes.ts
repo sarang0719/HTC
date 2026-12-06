@@ -253,7 +253,9 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
     const rawMarket = req.body?.market || req.query?.symbol || req.query?.market || "XAUUSD";
     const market = String(rawMarket).toUpperCase();
     const tf = String(req.body?.timeframe || req.query?.timeframe || req.query?.tf || "1m");
-    let candles = req.body?.candles;
+    // The locked call is SHARED by every viewer, so it is built only from the server's own exchange data:
+    // client-sent candles/prices are ignored (they could differ from the exchange, or be forged).
+    let candles: any = null;
 
     const binSym = ["XAUUSD", "PAXGUSD", "PAXGUSDT", "GOLD"].includes(market)
       ? goldSymFor(market, tf.toLowerCase() === "60m" ? "1h" : tf.toLowerCase())
@@ -317,7 +319,7 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
       });
     }
 
-    const explicitPx = req.body?.currentPrice && isFinite(Number(req.body.currentPrice)) ? Number(req.body.currentPrice) : undefined;
+    const explicitPx: number | undefined = undefined;   // client prices are not trusted for the shared call
     const lastCandle = candles[candles.length - 1];
     const lastTs = lastCandle ? (lastCandle.time || lastCandle.timestamp || 0) : 0;
 
