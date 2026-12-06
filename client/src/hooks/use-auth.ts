@@ -77,7 +77,13 @@ export function useAuth() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(args)
       });
-      if (!res.ok) throw new Error(await res.text() || "Firebase bridge failed");
+      if (!res.ok) {
+        const text = await res.text();
+        let data: any = {}; try { data = JSON.parse(text); } catch { /* plain text */ }
+        const err: any = new Error(data.message || text || "Sign-in failed");
+        err.code = data.code;
+        throw err;
+      }
       return res.json();
     },
     onSuccess: (user) => {

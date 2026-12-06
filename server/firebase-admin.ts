@@ -6,6 +6,10 @@ import { join } from "path";
 // Optimized for Vercel & Institutional Reliability
 
 let initialized = false;
+let hasServiceAccount = false;   // Firestore mirroring only with real credentials; token checks need just the project ID
+// Public Firebase project of this site (not a secret; the same ID is in the browser code)
+const DEFAULT_PROJECT_ID = "login-page-4aa4d";
+export const firebaseProjectId = () => process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID;
 
 function ensureInitialized() {
   if (initialized) return admin;
@@ -15,7 +19,7 @@ function ensureInitialized() {
   }
 
   try {
-     const projectId = process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID;
+     const projectId = firebaseProjectId();
      let serviceAccountData: any = null;
      
      // Choice A: Official Environment Variable (Vercel/Render)
@@ -49,9 +53,9 @@ function ensureInitialized() {
            projectId: serviceAccountData.project_id || projectId,
         });
         initialized = true;
+        hasServiceAccount = true;
      } else if (projectId && projectId !== "YOUR_PROJECT_ID") {
-        console.warn("[Firebase] WARNING: No Service Account detected. Google token verification WILL fail on localhost.");
-        console.log(`[Firebase] Falling back to Project ID only: ${projectId}`);
+        console.log(`[Firebase] Project ${projectId}: Google sign-in token checks enabled (no service account: Firestore mirroring off)`);
         admin.initializeApp({
            projectId,
         });
@@ -69,7 +73,7 @@ export const firebaseAdmin = {
   auth: () => ensureInitialized().auth(),
   firestore: () => {
     const app = ensureInitialized();
-    if (!app || app.apps.length === 0) return null;
+    if (!app || app.apps.length === 0 || !hasServiceAccount) return null;
     try {
       return app.firestore();
     } catch {
@@ -78,7 +82,7 @@ export const firebaseAdmin = {
   },
   messaging: () => {
     const app = ensureInitialized();
-    if (!app || app.apps.length === 0) return null;
+    if (!app || app.apps.length === 0 || !hasServiceAccount) return null;
     try {
       return app.messaging();
     } catch {
@@ -104,8 +108,9 @@ export async function syncUserToFirestore(localUser: any) {
   try {
      const docRef = firestore.collection("users").doc(localUser.id);
      if (docRef.set) {
+       const { password, ...safe } = localUser || {};   // never copy password hashes to the cloud
        await docRef.set({
-         ...localUser,
+         ...safe,
          lastSyncedAt: new Date().toISOString(),
        }, { merge: true });
        console.log(`[Firestore Sync] User ${localUser.email} archived to cloud`);

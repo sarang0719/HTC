@@ -23,6 +23,8 @@ app.use(helmet({
   // embedding origin to serve its real-time feed (otherwise it falls back to "Indicative data"
   // and its live websocket fails). Browser-standard policy: only the origin is sent cross-site.
   referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+  // Google sign-in opens a pop-up that must report back to this page; "same-origin" would cut that link.
+  crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
 }));
 
 app.use((_req, res, next) => {

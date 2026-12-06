@@ -39,6 +39,13 @@ async function findUserByEmailInsensitive(email: string) {
   const r = rowsOf(await db.execute(sql`SELECT id FROM users WHERE lower(email) = ${normalizeEmail(email)} ORDER BY created_at ASC LIMIT 1`).catch(() => null));
   return r[0] ? storage.getUser(String(r[0].id)) : undefined;
 }
+async function findUserByCanonicalGmail(email: string) {
+  const local = canonicalGmail(email).split("@")[0];
+  if (!/@(gmail|googlemail)\.com$/.test(normalizeEmail(email))) return undefined;
+  const r = rowsOf(await db.execute(sql`SELECT id FROM users WHERE split_part(lower(email), '@', 2) IN ('gmail.com', 'googlemail.com')
+    AND replace(split_part(split_part(lower(email), '@', 1), '+', 1), '.', '') = ${local} ORDER BY created_at ASC LIMIT 1`).catch(() => null));
+  return r[0] ? storage.getUser(String(r[0].id)) : undefined;
+}
 /** Another account already uses this Gmail (dots / letter case ignored, like Gmail does)? */
 async function gmailTaken(email: string) {
   const canon = canonicalGmail(email);
@@ -121,6 +128,10 @@ export async function setupAuth(app: Express) {
       }
       const emailErr = gmailError(email);
       if (emailErr) return res.status(400).json({ message: emailErr });
+      // On the live site new accounts must prove they own the Gmail (Google sign-in or the verification link)
+      if (process.env.NODE_ENV === "production" && process.env.ALLOW_UNVERIFIED_SIGNUP !== "true") {
+        return res.status(400).json({ code: "USE_VERIFIED_SIGNUP", message: "Please sign up with Google, or with your Gmail and the verification link we email you." });
+      }
       if (isAdminEmailExact(email)) return res.status(400).json({ message: "Email already exists" });
       const pwErr = passwordError(password);
       if (pwErr) return res.status(400).json({ message: pwErr });
@@ -245,17 +256,25 @@ export async function setupAuth(app: Express) {
       if (!idToken) return res.status(400).json({ message: "ID Token is required" });
 
       // 1. Verify token with Firebase Admin
-      const decodedToken = await firebaseAdmin.auth().verifyIdToken(idToken);
+      let decodedToken: any;
+      try { decodedToken = await firebaseAdmin.auth().verifyIdToken(idToken); }
+      catch (e: any) { console.error("[Firebase Auth] Verification failed:", e?.message); return res.status(401).json({ message: "Invalid Firebase token" }); }
       const { uid, name, picture } = decodedToken;
       const email = decodedToken.email ? normalizeEmail(decodedToken.email) : undefined;
+      // Only a Gmail address that Google has confirmed belongs to this person may sign in / link an account.
+      // (Without this, anyone could create an unverified Firebase account with someone else's email.)
+      if (!email) return res.status(400).json({ message: "Please sign in with a Gmail account." });
+      if (!decodedToken.email_verified) {
+        return res.status(403).json({ code: "EMAIL_NOT_VERIFIED", message: "Please confirm your Gmail first: open the verification email we sent and click the link, then sign in." });
+      }
 
       // 2. Check if user exists in local DB by Firebase UID
       let user = await storage.getUserByFirebaseUid(uid);
       
       // 3. Auto-register if not exists
       if (!user) {
-        // Fallback: check if exists by email to link legacy accounts
-        const existingByEmail = email ? await storage.getUserByUsername(email) : null;
+        // Link an existing account with the same (verified) Gmail; Gmail ignores dots and letter case
+        const existingByEmail = await findUserByEmailInsensitive(email) || await findUserByCanonicalGmail(email);
         if (existingByEmail) {
            await storage.updateUser(existingByEmail.id, { 
              firebaseUid: uid,
@@ -267,7 +286,6 @@ export async function setupAuth(app: Express) {
         } else {
            const gErr = email ? gmailError(email) : "Please sign in with a Gmail account.";
            if (gErr) return res.status(400).json({ message: gErr });
-           if (email && await gmailTaken(email)) return res.status(400).json({ message: "This Gmail is already registered. Log in with your password." });
            user = await storage.createUser({
              email,
              firstName: firstName || name?.split(" ")[0] || "User",

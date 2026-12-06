@@ -7,9 +7,33 @@ import { useAuth } from "@/hooks/use-auth";
 import { Chrome, ArrowRight } from "lucide-react";
 import Seo from "@/components/Seo";
 import ThemeToggle from "@/components/ThemeToggle";
-import { auth, googleProvider, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword } from "@/lib/firebase";
+import { auth, googleProvider, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, updateProfile, signOut } from "@/lib/firebase";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+
+/** Turn Firebase error codes into plain words. */
+function friendlyAuthError(err: any, fallback: string): string {
+  const c = String(err?.code || "");
+  const map: Record<string, string> = {
+    "auth/operation-not-allowed": "Email sign-up is not switched on yet. Please use Continue with Google.",
+    "auth/weak-password": "Password is too weak. Use at least 8 characters with letters and numbers.",
+    "auth/invalid-email": "That is not a valid email address.",
+    "auth/popup-blocked": "Your browser blocked the Google window. Allow pop-ups for this site and try again.",
+    "auth/unauthorized-domain": "Google sign-in is not allowed on this web address yet.",
+    "auth/network-request-failed": "Network problem. Check your connection and try again.",
+    "auth/too-many-requests": "Too many attempts. Please wait a few minutes and try again.",
+    "auth/account-exists-with-different-credential": "This Gmail is registered with a password. Sign in with your password.",
+  };
+  if (map[c]) return map[c];
+  return cleanServerMessage(err?.message) || fallback;
+}
+/** "401: {"message":"..."}" → "..." */
+function cleanServerMessage(m?: string): string {
+  if (!m) return "";
+  const j = m.indexOf("{");
+  if (j >= 0) { try { return JSON.parse(m.slice(j)).message || m; } catch { /* not json */ } }
+  return m.replace(/^Firebase:\s*/i, "").replace(/\s*\(auth\/[^)]+\)\.?$/, "");
+}
 
 /** Same rules as the server: new accounts must use a real-format Gmail address and a reasonable password. */
 function signUpProblem(emailRaw: string, pw: string): string | null {
@@ -35,6 +59,8 @@ export default function AuthPage() {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [isFirebaseLoading, setIsFirebaseLoading] = useState(false);
+  // "check your Gmail" notice after sign-up / unverified sign-in
+  const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
 
   const isLoading = authLoading || isFirebaseLoading || isFirebaseWorking;
   const formRef = useRef<HTMLDivElement>(null);
@@ -62,11 +88,8 @@ export default function AuthPage() {
       await loginWithFirebase({ idToken });
       setLocation("/app");
     } catch (err: any) {
-      toast({
-        variant: "destructive",
-        title: "Google Login Failed",
-        description: err.message || "Failed to sign in with Google.",
-      });
+      if (err?.code === "auth/popup-closed-by-user" || err?.code === "auth/cancelled-popup-request") return;
+      toast({ variant: "destructive", title: "Google sign-in failed", description: friendlyAuthError(err, "Could not sign in with Google.") });
     } finally {
       setIsFirebaseLoading(false);
     }
@@ -81,78 +104,78 @@ export default function AuthPage() {
         return;
       }
     }
+    setVerifyNotice(null);
+    const fbReady = !(window as any).__FIREBASE_DISABLED__;
     try {
       setIsFirebaseLoading(true);
-      
-      // Smart Fallback: Check if Firebase is actually configured
-      const isFirebaseConfigured = !(window as any).__FIREBASE_DISABLED__;
 
-      if (!isFirebaseConfigured) {
-        if (isLogin) {
-          await login({ email, password });
-        } else {
-          await register({ email, password, firstName, lastName });
-        }
+      // Firebase not available: site login only
+      if (!fbReady) {
+        if (isLogin) await login({ email, password });
+        else await register({ email, password, firstName, lastName });
         setLocation("/app");
         return;
       }
 
-      let idToken: string | null = null;
-      if (isLogin) {
-        // --- HYBRID LOGIN FLOW (v88.0) ---
+      if (!isLogin) {
+        // SIGN UP: create the Firebase account, email a confirmation link to the Gmail, and wait for the click.
         try {
-          // Priority 1: Firebase Cloud Auth
-          const result = await signInWithEmailAndPassword(auth, email, password);
-          idToken = await result.user.getIdToken();
-        } catch (firebaseErr: any) {
-          console.warn("[Auth] Firebase Cloud Login failed, attempting Institutional Local Fallback...", firebaseErr.code);
-          
-          // Institutional Fallback: If cloud fails for any common reason (Invalid, Not Found, OR Network), try local.
-          const isFallbackError = [
-            "auth/user-not-found",
-            "auth/wrong-password",
-            "auth/invalid-credential",
-            "auth/invalid-email",
-            "auth/network-request-failed",
-          ].includes(firebaseErr.code);
-          
-          if (isFallbackError) {
-             try {
-                await login({ email, password });
-                toast({ title: "Signed in", description: "Logged in with your account." });
-                setLocation("/app");
-                return;
-             } catch (localErr: any) {
-                // If local also fails, then it's a real invalid credential
-                throw new Error("Invalid credentials. Please check your email and password.");
-             }
+          const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+          const display = [firstName, lastName].filter(Boolean).join(" ").trim();
+          if (display) await updateProfile(cred.user, { displayName: display }).catch(() => {});
+          await sendEmailVerification(cred.user);
+          await signOut(auth).catch(() => {});
+          setVerifyNotice(email.trim().toLowerCase());
+          setIsLogin(true);
+          toast({ title: "Confirm your Gmail", description: `We sent a confirmation link to ${email.trim()}. Click it, then sign in.` });
+        } catch (err: any) {
+          if (err?.code === "auth/email-already-in-use") {
+            throw new Error("This Gmail already has an account. Sign in instead (or use Continue with Google).");
           }
-          throw firebaseErr; // Re-throw if it's some other structural firebase error
+          throw new Error(friendlyAuthError(err, "Could not create the account."));
         }
-      } else {
-        // Firebase Sign Up
-        const result = await createUserWithEmailAndPassword(auth, email, password);
-        idToken = await result.user.getIdToken();
+        return;
       }
 
-      // Exchange Firebase token for local session
-      if (idToken) {
-        await loginWithFirebase(
-          isLogin 
-            ? { idToken } 
-            : { idToken, firstName, lastName }
-        );
+      // SIGN IN
+      let cred: any = null;
+      try {
+        cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      } catch (fbErr: any) {
+        if (fbErr?.code === "auth/too-many-requests") throw new Error("Too many attempts. Please wait a few minutes and try again.");
+        // Accounts made before Gmail confirmation existed (and admin accounts) use the site's own login
+        try {
+          await login({ email, password });
+          setLocation("/app");
+          return;
+        } catch (localErr: any) {
+          throw new Error(cleanServerMessage(localErr?.message) || "Invalid email or password.");
+        }
       }
-      
-      if (!isLogin) {
-        toast({ title: "Welcome!", description: "Cloud account created successfully." });
+
+      if (!cred.user.emailVerified) {
+        // Existing site account with this password? let them in; otherwise ask for the Gmail confirmation
+        try {
+          await login({ email, password });
+          await signOut(auth).catch(() => {});
+          setLocation("/app");
+          return;
+        } catch { /* no site account yet */ }
+        await sendEmailVerification(cred.user).catch(() => {});
+        await signOut(auth).catch(() => {});
+        setVerifyNotice(email.trim().toLowerCase());
+        toast({ title: "Please confirm your Gmail", description: `We sent a new confirmation link to ${email.trim()}. Click it, then sign in again.` });
+        return;
       }
+
+      const idToken = await cred.user.getIdToken(true);
+      await loginWithFirebase({ idToken, firstName, lastName });
       setLocation("/app");
     } catch (err: any) {
       toast({
         variant: "destructive",
-        title: "Authentication Error",
-        description: err?.message || "Could not verify your identity. Please try again.",
+        title: isLogin ? "Sign-in failed" : "Sign-up failed",
+        description: err?.message || "Please try again.",
       });
     } finally {
       setIsFirebaseLoading(false);
@@ -252,6 +275,12 @@ export default function AuthPage() {
                   <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none transition-all placeholder:text-white/30 focus:border-violet-300/60 focus:ring-2 focus:ring-violet-400/30" placeholder="••••••••" />
                   {!isLogin && <p className="mt-1 text-[11px] text-white/40">At least 8 characters, with letters and numbers.</p>}
                 </div>
+                {verifyNotice && (
+                  <div data-testid="verify-notice" className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2.5 text-[12px] leading-snug text-emerald-200">
+                    📧 We sent a confirmation link to <b>{verifyNotice}</b>. Open your Gmail, click the link, then sign in here.
+                    <span className="block text-emerald-200/60">Can't find it? Check Spam or Promotions.</span>
+                  </div>
+                )}
                 <Button type="submit" disabled={isLoading}
                   className="mt-2 w-full rounded-xl bg-white py-6 text-sm font-bold text-black hover:bg-white/90 active:scale-[0.98]">
                   {isLoading ? "Please wait..." : (isLogin ? "Sign in" : "Create account")}
@@ -277,7 +306,7 @@ export default function AuthPage() {
               <div className="mt-6 flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/40">
                   <span className={cn("h-2 w-2 rounded-full", (window as any).__FIREBASE_DISABLED__ ? "bg-violet-400" : "animate-pulse bg-emerald-500")} />
-                  {(window as any).__FIREBASE_DISABLED__ ? "Local sign-in" : "Firebase Cloud Secured"}
+                  {(window as any).__FIREBASE_DISABLED__ ? "Local sign-in" : "Google-verified Gmail sign-in"}
                 </span>
                 <ThemeToggle />
               </div>
