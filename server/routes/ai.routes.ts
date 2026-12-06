@@ -14,6 +14,7 @@ import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
 import { btcSuperSignal } from "../super-signal";
 import { getBtcMode } from "../market-mode";
 import { getOrderBook, startOrderBookPoller } from "../order-book";
+import { getGoldCot } from "../gold-cot";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1417,6 +1418,10 @@ async function getForecastRange(market: string, tf: string) {
   }
   return r;
 }
+
+router.get("/api/ai/gold-positioning", async (_req: Request, res: Response) => {
+  res.json(await getGoldCot());
+});
 
 router.get("/api/ai/orderbook", async (req: Request, res: Response) => {
   const m = String(req.query.symbol || "BTCUSD").toUpperCase();

@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { useRealAccuracy } from "./RealAccuracy";
 import { RiskMap } from "./RiskMap";
 import { OrderWalls } from "./OrderWalls";
+import { GoldPositioning } from "./GoldPositioning";
 
 const TFS = ["1m", "5m", "15m", "30m"] as const;
 const BE = 54.05;
@@ -225,6 +226,13 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
             <div className="text-[11px] text-slate-500">{(TFS as readonly string[]).includes(tf) ? "Building risk map…" : `No risk map for ${tf}.`}</div>
           )}
         </Section>
+
+        {/* gold: big-money positioning (CFTC, weekly) */}
+        {gold && (
+          <Section title="Big money · CFTC weekly" right={<span className="text-[9px] text-slate-500">hedge funds vs banks</span>}>
+            <GoldPositioning />
+          </Section>
+        )}
 
         {/* order walls (BTC only: spot gold has no public central order book) */}
         {!gold && (
