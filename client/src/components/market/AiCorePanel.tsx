@@ -63,7 +63,7 @@ const Check: React.FC<{ ok: boolean; children: React.ReactNode }> = ({ ok, child
   </div>
 );
 
-export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string; timeframe: string; className?: string }) {
+export function AiCorePanel({ symbol, timeframe, className, userView = false }: { symbol?: string; timeframe: string; className?: string; userView?: boolean }) {
   const { data: all } = usePredictAll(symbol);
   const { data: acc } = useRealAccuracy(symbol);
   const { data: setupRes } = useSetup(symbol);
@@ -157,6 +157,7 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
           )}
         </Section>
 
+        {!userView && <>
         {/* multi-timeframe */}
         <Section title="Multi-timeframe calls" right={<span className="text-[9px] text-slate-500">live = last 100 results</span>}>
           <div className="grid grid-cols-[2.2rem_1fr_1fr_1fr] gap-x-2 gap-y-1 text-[11px]">
@@ -251,6 +252,7 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
         <Section title="Results & backtest" right={<span className="text-[9px] text-slate-500">tested · live · replay</span>}>
           <ResultsPanel symbol={symbol} />
         </Section>
+        </>}
 
         <div className="px-1 text-[9.5px] leading-snug text-slate-500">
           Short-term prices are mostly random. Even tested setups lose 35–45% of trades. Every % here is a measured result with its sample size.

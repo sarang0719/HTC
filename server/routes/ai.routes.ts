@@ -17,6 +17,15 @@ import { getOrderBook, startOrderBookPoller } from "../order-book";
 import { getGoldCot } from "../gold-cot";
 import { getIntraday } from "../intraday";
 import { getResults } from "../results";
+import { accessStatus, openSession, heartbeat as aiHeartbeat, hasAiAccess, getSettings, PLANS as AI_ACCESS_PLANS, submitManualPayment, myPayments } from "../ai-access";
+
+/** AI signals are only served to admins, or to users while their AI box is open (active session). */
+const requireAiAccess = (req: any, res: Response, next: () => void) => {
+  const authed = typeof req.isAuthenticated === "function" && req.isAuthenticated();
+  if (!authed) return res.status(401).json({ locked: true, message: "Sign in to use AI signals." });
+  if (hasAiAccess(req.user)) return next();
+  return res.status(402).json({ locked: true, message: "Open the AI bot to view AI signals." });
+};
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -73,37 +82,34 @@ function prunePredictionCache() {
 // ── GET AI CREDITS ──────────────────────────────────────────
 router.get("/api/ai/credits", isAuthenticated, async (req: any, res: Response) => {
   try {
-    const userId = req.user.claims?.sub || req.user.id;
-    const user = await storage.getUser(userId);
-    if (!user) return res.status(404).json({ message: "User not found" });
-
-    // Admins get unlimited access
-    if (isAdmin(user.email)) {
-      return res.json({
-        freePredictionsUsed: 0,
-        freePredictionsLimit: FREE_LIMIT,
-        paidCredits: 0,
-        canUse: true,
-        isFreeTier: true,
-        isAdmin: true,
-        unlimited: true,
-      });
-    }
-
-    const freePredictionsUsed = user.freePredictionsUsed ?? 0;
-    const paidCredits = user.paidCredits ?? 0;
-    return res.json({
-      freePredictionsUsed,
-      freePredictionsLimit: FREE_LIMIT,
-      paidCredits,
-      canUse: freePredictionsUsed < FREE_LIMIT || paidCredits > 0,
-      isFreeTier: freePredictionsUsed < FREE_LIMIT,
-      isAdmin: false,
-      unlimited: false,
-    });
-  } catch (err: any) {
-    return res.status(500).json({ message: err.message });
-  }
+    const st: any = await accessStatus(req.user);
+    if (st.isAdmin) return res.json({ freePredictionsUsed: 0, freePredictionsLimit: 0, paidCredits: 0, canUse: true, isFreeTier: false, isAdmin: true, unlimited: true, secondsToday: st.secondsToday });
+    return res.json({ freePredictionsUsed: st.usedToday, freePredictionsLimit: st.dailyLimit, paidCredits: st.paidCredits,
+      canUse: !st.blocked && (st.remainingToday > 0 || st.paidCredits > 0), isFreeTier: st.remainingToday > 0, isAdmin: false, unlimited: false,
+      daily: true, remainingToday: st.remainingToday, secondsToday: st.secondsToday, sessionActive: st.sessionActive });
+  } catch (err: any) { return res.status(500).json({ message: err.message }); }
+});
+router.get("/api/ai/access", isAuthenticated, async (req: any, res: Response) => {
+  try { res.json(await accessStatus(req.user)); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.post("/api/ai/session/heartbeat", isAuthenticated, async (req: any, res: Response) => {
+  try { res.json(await aiHeartbeat(req.user, Number(req.body?.seconds) || 0, false)); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.post("/api/ai/session/close", isAuthenticated, async (req: any, res: Response) => {
+  try { res.json(await aiHeartbeat(req.user, Number(req.body?.seconds) || 0, true)); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+// manual UPI payments (admin verifies and approves)
+router.get("/api/payments/config", isAuthenticated, async (_req: any, res: Response) => {
+  const st = await getSettings();
+  res.json({ upi_id: st.upi_id, upi_name: st.upi_name, daily_limit: st.ai_daily_limit,
+    plans: Object.entries(AI_ACCESS_PLANS).map(([id, p]) => ({ id, ...p })) });
+});
+router.post("/api/payments/manual", isAuthenticated, async (req: any, res: Response) => {
+  try { res.json(await submitManualPayment(req.user, String(req.body?.planId || ""), String(req.body?.utr || ""), req.body?.note)); }
+  catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+router.get("/api/payments/mine", isAuthenticated, async (req: any, res: Response) => {
+  try { res.json(await myPayments(req.user)); } catch (err: any) { res.status(500).json({ message: err.message }); }
 });
 
 import { fetchBinanceKlinesFast, fetchBinanceJson, livePriceCache } from "./market-data.routes";
@@ -1334,7 +1340,7 @@ router.get("/api/ai/real-accuracy/recent", async (req: Request, res: Response) =
   catch (e: any) { res.status(500).json({ message: e?.message || "failed" }); }
 });
 
-router.get("/api/ai/live", predictLimiter, async (req: Request, res: Response) => {
+router.get("/api/ai/live", requireAiAccess, predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || "BTCUSD").toUpperCase();
   const tf = String(req.query.tf || "5m").toLowerCase();
   const live = await getLiveCall(market, tf);
@@ -1421,7 +1427,7 @@ async function getForecastRange(market: string, tf: string) {
   return r;
 }
 
-router.get("/api/ai/intraday", async (req: Request, res: Response) => {
+router.get("/api/ai/intraday", requireAiAccess, async (req: Request, res: Response) => {
   const v = await getIntraday(String(req.query.symbol || "BTCUSD")).catch(() => null);
   res.json(v ? { available: true, ...v } : { available: false });
 });
@@ -1436,18 +1442,18 @@ router.get("/api/ai/results", async (req: Request, res: Response) => {
   res.json(v);
 });
 
-router.get("/api/ai/gold-positioning", async (_req: Request, res: Response) => {
+router.get("/api/ai/gold-positioning", requireAiAccess, async (_req: Request, res: Response) => {
   res.json(await getGoldCot());
 });
 
-router.get("/api/ai/orderbook", async (req: Request, res: Response) => {
+router.get("/api/ai/orderbook", requireAiAccess, async (req: Request, res: Response) => {
   const m = String(req.query.symbol || "BTCUSD").toUpperCase();
   if (m !== "BTCUSD" && m !== "BTCUSDT") return res.json({ available: false, reason: "Order walls are shown for BTC only: spot gold has no public central order book." });
   const ob = getOrderBook();
   res.json(ob ? { available: true, ...ob } : { available: false, reason: "Loading order book…" });
 });
 
-router.get("/api/ai/tpsl", predictLimiter, async (req: Request, res: Response) => {
+router.get("/api/ai/tpsl", requireAiAccess, predictLimiter, async (req: Request, res: Response) => {
   const m = String(req.query.symbol || "BTCUSD").toUpperCase() === "GOLD" ? "XAUUSD" : String(req.query.symbol || "BTCUSD").toUpperCase();
   const tf = String(req.query.tf || "15m").toLowerCase();
   const side = String(req.query.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
@@ -1471,7 +1477,7 @@ async function btcSuperStatus() {
   return v;
 }
 
-router.get("/api/ai/setup", predictLimiter, async (req: Request, res: Response) => {
+router.get("/api/ai/setup", requireAiAccess, predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || "BTCUSD").toUpperCase();
   const isBtc = market === "BTCUSD" || market === "BTCUSDT";
   const [setup, sup, live] = await Promise.all([getTopSetup(market).catch(() => null), isBtc ? btcSuperStatus().catch(() => null) : Promise.resolve(null),
@@ -1481,7 +1487,7 @@ router.get("/api/ai/setup", predictLimiter, async (req: Request, res: Response) 
   res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup, ...(isBtc ? { super: superInfo } : {}) });
 });
 
-router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Response) => {
+router.get("/api/ai/predict-all", requireAiAccess, predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || req.query.market || "XAUUSD").toUpperCase();
   // The on-screen signal is the candle-open call; the mid-candle live model is no longer computed
   // here (it scored worse live and cost a 1s-kline fetch + 4 model runs per request).
@@ -1522,38 +1528,17 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
   res.json({ symbol: market, generated_at: Date.now(), timeframes, setup });
 });
 
-router.get("/api/ai/predict", predictLimiter, handleAiPrediction);
-router.post("/api/ai/predict", predictLimiter, handleAiPrediction);
-router.get("/api/predict", predictLimiter, handleAiPrediction);
-router.post("/api/predict", predictLimiter, handleAiPrediction);
+router.get("/api/ai/predict", requireAiAccess, predictLimiter, handleAiPrediction);
+router.post("/api/ai/predict", requireAiAccess, predictLimiter, handleAiPrediction);
+router.get("/api/predict", requireAiAccess, predictLimiter, handleAiPrediction);
+router.post("/api/predict", requireAiAccess, predictLimiter, handleAiPrediction);
 
 // ── USE PREDICTION CREDIT ───────────────────────────────────
 router.post("/api/ai/use-prediction", isAuthenticated, async (req: any, res: Response) => {
   try {
-    const userId = req.user.claims?.sub || req.user.id;
-    const user = await storage.getUser(userId);
-    if (!user) return res.status(404).json({ message: "User not found" });
-    if (user.isAIBlocked) return res.status(403).json({
-      granted: false,
-      message: "AI prediction services are currently restricted for your account. Contact support."
-    });
-
-    // Admins: unlimited, never deduct
-    if (isAdmin(user.email)) {
-      return res.json({ granted: true, source: "admin", remaining: Infinity });
-    }
-
-    const used = user.freePredictionsUsed ?? 0;
-    const paid = user.paidCredits ?? 0;
-    if (used < FREE_LIMIT) {
-      await storage.updateAiCredits(userId, { freePredictionsUsed: used + 1 });
-      return res.json({ granted: true, source: "free", remaining: FREE_LIMIT - used - 1 });
-    } else if (paid > 0) {
-      await storage.updateAiCredits(userId, { paidCredits: paid - 1 });
-      return res.json({ granted: true, source: "paid", remaining: paid - 1 });
-    } else {
-      return res.status(402).json({ granted: false, message: "No credits remaining. Please purchase a plan." });
-    }
+    const r: any = await openSession(req.user);
+    if (r.granted) return res.json({ granted: true, source: r.source, remaining: r.remainingToday ?? null });
+    return res.status(r.blocked ? 403 : 402).json({ granted: false, message: r.message, needPayment: !!r.needPayment });
   } catch (err: any) {
     return res.status(500).json({ message: err.message });
   }

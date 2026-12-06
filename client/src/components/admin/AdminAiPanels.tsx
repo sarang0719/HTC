@@ -1,0 +1,261 @@
+/**
+ * Admin panels for the AI section:
+ *  - AiUsagePanel: openings today vs limit, time spent in the AI box (today / 7d / 30d), live sessions,
+ *    per-user daily limit and extra openings (credits)
+ *  - PaymentsPanel: manual UPI payments to verify and approve / reject
+ *  - AdminSettingsPanel: UPI details shown to users and the default daily AI limit
+ */
+import { useMemo, useState } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { queryClient } from "@/lib/queryClient";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { format } from "date-fns";
+
+const fmtDur = (s: number) => {
+  s = Math.max(0, Math.round(s || 0));
+  if (s < 60) return `${s}s`;
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+};
+async function send(url: string, method: string, body?: any) {
+  const r = await fetch(url, { method, credentials: "include", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.message || "Request failed");
+  return d;
+}
+
+// ---------------------------------------------------------------- AI usage
+export function AiUsagePanel() {
+  const { data: rows = [], isLoading } = useQuery<any[]>({ queryKey: ["/api/admin/ai-usage"], refetchInterval: 20000 });
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState<"today" | "week" | "month" | "recent">("today");
+  const [edit, setEdit] = useState<Record<string, { limit: string; add: string }>>({});
+  const [msg, setMsg] = useState("");
+  const save = useMutation({
+    mutationFn: (v: { id: string; body: any }) => send(`/api/admin/users/${v.id}/ai`, "PATCH", v.body),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] }); setMsg("Saved."); },
+    onError: (e: any) => setMsg(e.message),
+  });
+
+  const list = useMemo(() => {
+    const f = rows.filter(r => !q || `${r.email} ${r.name}`.toLowerCase().includes(q.toLowerCase()));
+    const key = (r: any) => sort === "today" ? r.secondsToday : sort === "week" ? r.seconds7d : sort === "month" ? r.seconds30d : (r.lastOpenAt ? new Date(r.lastOpenAt).getTime() : 0);
+    return [...f].sort((a, b) => key(b) - key(a));
+  }, [rows, q, sort]);
+  const users = rows.filter(r => !r.admin);
+  const live = users.filter(r => r.sessionActive).length;
+  const usedToday = users.filter(r => r.opensToday > 0).length;
+  const totalToday = users.reduce((s, r) => s + (r.secondsToday || 0), 0);
+  const total7 = users.reduce((s, r) => s + (r.seconds7d || 0), 0);
+
+  return (
+    <div className="space-y-4" data-testid="admin-ai-usage">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        {[
+          ["In AI box now", String(live)],
+          ["Users who opened AI today", String(usedToday)],
+          ["AI time today (all users)", fmtDur(totalToday)],
+          ["AI time last 7 days", fmtDur(total7)],
+        ].map(([k, v]) => (
+          <Card key={k} className="bg-card/40 border-border/40"><CardContent className="p-4">
+            <div className="text-[10px] uppercase tracking-widest text-muted-foreground font-bold">{k}</div>
+            <div className="text-2xl font-black mt-1">{v}</div>
+          </CardContent></Card>
+        ))}
+      </div>
+
+      <Card className="bg-card/30 border-border/40">
+        <CardHeader className="pb-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">AI section usage per user</CardTitle>
+          <div className="flex flex-wrap gap-2 items-center">
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search user…" className="h-8 rounded-lg bg-black/30 border border-border/50 px-3 text-xs outline-none" />
+            <select value={sort} onChange={e => setSort(e.target.value as any)} className="h-8 rounded-lg bg-black/30 border border-border/50 px-2 text-xs">
+              <option value="today">Most time today</option>
+              <option value="week">Most time 7 days</option>
+              <option value="month">Most time 30 days</option>
+              <option value="recent">Last opened</option>
+            </select>
+          </div>
+        </CardHeader>
+        <CardContent className="p-0 overflow-x-auto">
+          {msg && <div className="mx-4 mb-2 text-xs text-emerald-400">{msg}</div>}
+          {isLoading ? <div className="p-6 text-sm text-muted-foreground">Loading…</div> : (
+          <table className="w-full text-xs min-w-[900px]">
+            <thead className="text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border/30">
+              <tr className="text-left">
+                <th className="p-3">User</th><th className="p-3">Openings today</th><th className="p-3">Time today</th>
+                <th className="p-3">7 days</th><th className="p-3">30 days</th><th className="p-3">Last opened</th>
+                <th className="p-3">Extra openings</th><th className="p-3">Daily limit</th><th className="p-3">Add openings</th><th className="p-3"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/20">
+              {list.map(r => {
+                const e = edit[r.id] || { limit: "", add: "" };
+                const set = (p: Partial<typeof e>) => setEdit(s => ({ ...s, [r.id]: { ...e, ...p } }));
+                return (
+                  <tr key={r.id} className="hover:bg-white/[0.02]" data-testid={`ai-usage-row-${r.id}`}>
+                    <td className="p-3">
+                      <div className="flex items-center gap-2">
+                        <span className={cn("h-2 w-2 rounded-full shrink-0", r.sessionActive ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,.9)]" : "bg-white/15")} title={r.sessionActive ? "AI box open now" : "Not in AI box"} />
+                        <div>
+                          <div className="font-bold">{r.name || r.email}</div>
+                          <div className="text-muted-foreground">{r.email}</div>
+                        </div>
+                        {r.admin && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/20 text-primary font-bold">ADMIN</span>}
+                        {r.isAIBlocked && <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">AI BLOCKED</span>}
+                      </div>
+                    </td>
+                    <td className="p-3 font-mono">{r.admin ? "∞" : <><b className={r.opensToday >= r.dailyLimit ? "text-rose-300" : ""}>{r.opensToday}</b> / {r.dailyLimit}</>}</td>
+                    <td className="p-3 font-mono">{fmtDur(r.secondsToday)}</td>
+                    <td className="p-3 font-mono">{fmtDur(r.seconds7d)}</td>
+                    <td className="p-3 font-mono">{fmtDur(r.seconds30d)} <span className="text-muted-foreground">· {r.opens30d} opens</span></td>
+                    <td className="p-3 text-muted-foreground">{r.lastOpenAt ? format(new Date(r.lastOpenAt), "dd MMM HH:mm") : "—"}</td>
+                    <td className="p-3 font-mono">{r.paidCredits}</td>
+                    <td className="p-3">
+                      {r.admin ? <span className="text-muted-foreground">unlimited</span> : (
+                        <div className="flex items-center gap-1">
+                          <input value={e.limit} onChange={ev => set({ limit: ev.target.value })} placeholder={String(r.dailyLimit)} className="w-14 h-7 rounded bg-black/30 border border-border/50 px-2 font-mono" />
+                          {r.customLimit && <button className="text-[10px] text-muted-foreground underline" onClick={() => save.mutate({ id: r.id, body: { dailyLimit: null } })}>default</button>}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      {!r.admin && <input value={e.add} onChange={ev => set({ add: ev.target.value })} placeholder="+0" className="w-14 h-7 rounded bg-black/30 border border-border/50 px-2 font-mono" />}
+                    </td>
+                    <td className="p-3">
+                      {!r.admin && (
+                        <Button size="sm" variant="outline" className="h-7 text-[10px]" disabled={save.isPending || (!e.limit && !e.add)}
+                          onClick={() => {
+                            const body: any = {};
+                            if (e.limit !== "" && !isNaN(Number(e.limit))) body.dailyLimit = Math.max(0, Math.round(Number(e.limit)));
+                            if (e.add !== "" && !isNaN(Number(e.add)) && Number(e.add) !== 0) body.addCredits = Math.round(Number(e.add));
+                            if (!Object.keys(body).length) return;
+                            setMsg("");
+                            save.mutate({ id: r.id, body }, { onSuccess: () => setEdit(s => ({ ...s, [r.id]: { limit: "", add: "" } })) });
+                          }}>Save</Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          )}
+        </CardContent>
+      </Card>
+      <p className="text-[11px] text-muted-foreground">Time is counted while a user has the AI box open (sent every 30 seconds). Re-opening within 5 minutes does not use another opening. Daily openings are used first, then extra openings.</p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- payments
+export function PaymentsPanel() {
+  const [status, setStatus] = useState<"PENDING" | "APPROVED" | "REJECTED" | "">("PENDING");
+  const { data: list = [], isLoading } = useQuery<any[]>({
+    queryKey: ["/api/admin/payments", status],
+    queryFn: () => fetch(`/api/admin/payments${status ? `?status=${status}` : ""}`, { credentials: "include" }).then(r => r.json()),
+    refetchInterval: 20000,
+  });
+  const [notes, setNotes] = useState<Record<number, string>>({});
+  const [msg, setMsg] = useState("");
+  const review = useMutation({
+    mutationFn: (v: { id: number; status: "APPROVED" | "REJECTED"; adminNote?: string }) => send(`/api/admin/payments/${v.id}/review`, "POST", { status: v.status, adminNote: v.adminNote }),
+    onSuccess: (_d, v) => {
+      setMsg(v.status === "APPROVED" ? "Approved — openings added to the user." : "Rejected.");
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/payments"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] });
+    },
+    onError: (e: any) => setMsg(e.message),
+  });
+
+  return (
+    <Card className="bg-card/30 border-border/40" data-testid="admin-payments">
+      <CardHeader className="pb-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">UPI payment verification</CardTitle>
+        <div className="flex gap-1 bg-black/20 p-1 rounded-lg border border-border/40">
+          {(["PENDING", "APPROVED", "REJECTED", ""] as const).map(s => (
+            <button key={s || "ALL"} onClick={() => setStatus(s)} className={cn("px-3 h-7 rounded-md text-[10px] font-bold", status === s ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+              {s || "ALL"}
+            </button>
+          ))}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {msg && <div className="text-xs text-emerald-400">{msg}</div>}
+        <p className="text-[11px] text-muted-foreground">Check that the UTR and amount appear in your bank / UPI app before approving. Approving adds the plan's openings to the user right away.</p>
+        {isLoading ? <div className="text-sm text-muted-foreground">Loading…</div> : list.length === 0 ? (
+          <div className="p-8 text-center text-sm text-muted-foreground border border-dashed border-border/40 rounded-xl">No {status ? status.toLowerCase() : ""} payments.</div>
+        ) : list.map(p => (
+          <div key={p.id} className="p-4 rounded-xl border border-border/40 bg-black/20 flex flex-col md:flex-row md:items-center gap-3 justify-between" data-testid={`payment-${p.id}`}>
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-lg font-black">₹{p.amount}</span>
+                <span className="text-muted-foreground">{p.plan_id} · {p.credits} openings</span>
+                <span className={cn("text-[9px] font-black px-1.5 py-0.5 rounded",
+                  p.status === "APPROVED" ? "bg-emerald-500/20 text-emerald-300" : p.status === "REJECTED" ? "bg-rose-500/20 text-rose-300" : "bg-amber-500/20 text-amber-300")}>{p.status}</span>
+              </div>
+              <div><b>{p.name || p.email}</b> <span className="text-muted-foreground">{p.email}</span></div>
+              <div className="font-mono">UTR: <b>{p.utr}</b></div>
+              {p.note && <div className="text-muted-foreground">Note: {p.note}</div>}
+              <div className="text-muted-foreground">Sent {p.created_at ? format(new Date(p.created_at), "dd MMM yyyy HH:mm") : ""}
+                {p.reviewed_at && <> · reviewed {format(new Date(p.reviewed_at), "dd MMM HH:mm")} by {p.reviewed_by}</>}
+                {p.admin_note && <> · “{p.admin_note}”</>}</div>
+            </div>
+            {p.status === "PENDING" && (
+              <div className="flex flex-col gap-2 md:w-72">
+                <input value={notes[p.id] || ""} onChange={e => setNotes(s => ({ ...s, [p.id]: e.target.value }))} placeholder="Note to user (optional)" className="h-8 rounded-lg bg-black/30 border border-border/50 px-3 text-xs outline-none" />
+                <div className="flex gap-2">
+                  <Button size="sm" className="flex-1 bg-emerald-600 hover:bg-emerald-500 h-8 text-xs" disabled={review.isPending}
+                    onClick={() => { if (confirm(`Approve ₹${p.amount} from ${p.email}? ${p.credits} openings will be added.`)) review.mutate({ id: p.id, status: "APPROVED", adminNote: notes[p.id] }); }}>Approve</Button>
+                  <Button size="sm" variant="outline" className="flex-1 border-rose-500/40 text-rose-300 h-8 text-xs" disabled={review.isPending}
+                    onClick={() => review.mutate({ id: p.id, status: "REJECTED", adminNote: notes[p.id] })}>Reject</Button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------- settings
+export function AdminSettingsPanel() {
+  const { data } = useQuery<any>({ queryKey: ["/api/admin/settings"] });
+  const [form, setForm] = useState<{ upi_id?: string; upi_name?: string; ai_daily_limit?: string }>({});
+  const [msg, setMsg] = useState("");
+  const v = (k: "upi_id" | "upi_name" | "ai_daily_limit") => form[k] ?? (data?.[k] != null ? String(data[k]) : "");
+  const save = useMutation({
+    mutationFn: () => send("/api/admin/settings", "PUT", {
+      upi_id: v("upi_id").trim(), upi_name: v("upi_name").trim(),
+      ai_daily_limit: Math.max(0, Math.round(Number(v("ai_daily_limit")) || 0)),
+    }),
+    onSuccess: () => { setMsg("Settings saved."); setForm({}); queryClient.invalidateQueries({ queryKey: ["/api/admin/settings"] }); queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] }); },
+    onError: (e: any) => setMsg(e.message),
+  });
+  return (
+    <Card className="bg-card/30 border-border/40 max-w-xl" data-testid="admin-settings">
+      <CardHeader className="pb-3"><CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">AI access & payment settings</CardTitle></CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <label className="block space-y-1">
+          <span className="text-xs text-muted-foreground">UPI ID users pay to</span>
+          <input value={v("upi_id")} onChange={e => setForm(f => ({ ...f, upi_id: e.target.value }))} placeholder="name@bank" className="w-full h-9 rounded-lg bg-black/30 border border-border/50 px-3 font-mono outline-none" />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs text-muted-foreground">Name shown with the UPI ID</span>
+          <input value={v("upi_name")} onChange={e => setForm(f => ({ ...f, upi_name: e.target.value }))} placeholder="HTC Trade" className="w-full h-9 rounded-lg bg-black/30 border border-border/50 px-3 outline-none" />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs text-muted-foreground">Free AI box openings per user per day (default for everyone)</span>
+          <input value={v("ai_daily_limit")} onChange={e => setForm(f => ({ ...f, ai_daily_limit: e.target.value }))} inputMode="numeric" className="w-32 h-9 rounded-lg bg-black/30 border border-border/50 px-3 font-mono outline-none" />
+        </label>
+        <div className="flex items-center gap-3">
+          <Button onClick={() => { setMsg(""); save.mutate(); }} disabled={save.isPending}>Save settings</Button>
+          {msg && <span className="text-xs text-emerald-400">{msg}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

@@ -109,14 +109,14 @@ export function TopSetupBanner({ symbol }: { symbol?: string }) {
 }
 
 /** One line under the AI signal: on-screen signal accuracy + ✓ calls for this timeframe. */
-export function RealAccuracyLine({ symbol, timeframe }: { symbol?: string; timeframe: string }) {
+export function RealAccuracyLine({ symbol, timeframe, showSetup = true }: { symbol?: string; timeframe: string; showSetup?: boolean }) {
   const { data } = useRealAccuracy(symbol);
   const t = data?.timeframes?.[(timeframe || "1m").toLowerCase()];
   const be = Number(data?.breakeven_pct ?? 54.05);
-  if (!t) return <><TopSetupBanner symbol={symbol} /><GoldNoEdgeLabel symbol={symbol} className="mb-2" /></>;
+  if (!t) return <>{showSetup && <TopSetupBanner symbol={symbol} />}<GoldNoEdgeLabel symbol={symbol} className="mb-2" /></>;
   return (
     <>
-    <TopSetupBanner symbol={symbol} />
+    {showSetup && <TopSetupBanner symbol={symbol} />}
     <GoldNoEdgeLabel symbol={symbol} className="mb-1" />
     <div className="mb-2 -mt-1 px-2.5 text-[10px] font-mono text-muted-foreground flex items-center justify-between" data-testid="real-accuracy-line"
       title="Real results of the AI signal on this site, scored against actual candle closes exactly like trades settle">

@@ -29,6 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
 import { queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
+import { AiUsagePanel, PaymentsPanel, AdminSettingsPanel } from "@/components/admin/AdminAiPanels";
 
 
 type AdminUserDetail = {
@@ -47,7 +48,7 @@ export default function AdminDashboard() {
   const [, setLocation] = useLocation();
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [activeAdminTab, setActiveAdminTab] = useState<"users" | "withdrawals">("users");
+  const [activeAdminTab, setActiveAdminTab] = useState<"users" | "withdrawals" | "ai" | "payments" | "settings">("users");
   const [withdrawNotes, setWithdrawNotes] = useState("");
 
   // Institutional Gatekeeper - Full Master Admin access for saran123 and htctrade123
@@ -92,6 +93,13 @@ export default function AdminDashboard() {
     enabled: !!currentUser,
   });
 
+  const { data: pendingUpi } = useQuery<any[]>({
+    queryKey: ["/api/admin/payments", "PENDING"],
+    queryFn: () => fetch("/api/admin/payments?status=PENDING", { credentials: "include" }).then(r => r.ok ? r.json() : []),
+    enabled: !!currentUser,
+    refetchInterval: 30000,
+  });
+
   const withdrawMutation = useMutation({
     mutationFn: async ({ id, status, notes }: any) => {
       const res = await fetch(`/api/admin/withdrawals/${id}/status`, {
@@ -133,7 +141,7 @@ export default function AdminDashboard() {
             <p className="text-muted-foreground mt-1 text-sm font-medium">Monitoring {users?.length} active traders</p>
           </div>
           
-          <div className="flex bg-card/60 p-1 rounded-xl border border-border/40 gap-1 w-full md:w-fit self-end">
+          <div className="flex flex-wrap bg-card/60 p-1 rounded-xl border border-border/40 gap-1 w-full md:w-fit self-end">
              <Button 
                variant={activeAdminTab === "users" ? "default" : "ghost"} 
                size="sm" 
@@ -155,8 +163,24 @@ export default function AdminDashboard() {
                  </span>
                )}
              </Button>
+             <Button variant={activeAdminTab === "ai" ? "default" : "ghost"} size="sm" className="rounded-lg px-4" onClick={() => setActiveAdminTab("ai")} data-testid="admin-tab-ai">
+               <Cpu className="h-4 w-4 mr-2" /> AI usage
+             </Button>
+             <Button variant={activeAdminTab === "payments" ? "default" : "ghost"} size="sm" className="rounded-lg px-4 relative" onClick={() => setActiveAdminTab("payments")} data-testid="admin-tab-payments">
+               <CreditCard className="h-4 w-4 mr-2" /> UPI payments
+               {(pendingUpi?.length || 0) > 0 && (
+                 <span className="absolute -top-1 -right-1 h-4 min-w-4 px-1 bg-rose-500 text-white text-[9px] font-black rounded-full flex items-center justify-center animate-pulse">{pendingUpi!.length}</span>
+               )}
+             </Button>
+             <Button variant={activeAdminTab === "settings" ? "default" : "ghost"} size="sm" className="rounded-lg px-4" onClick={() => setActiveAdminTab("settings")} data-testid="admin-tab-settings">
+               <Settings className="h-4 w-4 mr-2" /> Settings
+             </Button>
           </div>
         </div>
+
+        {activeAdminTab === "ai" && <AiUsagePanel />}
+        {activeAdminTab === "payments" && <PaymentsPanel />}
+        {activeAdminTab === "settings" && <AdminSettingsPanel />}
 
         {activeAdminTab === "users" ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -443,7 +467,7 @@ export default function AdminDashboard() {
             )}
           </div>
           </div>
-        ) : (
+        ) : activeAdminTab === "withdrawals" ? (
           /* Withdrawal Management Tab */
           <div className="grid grid-cols-1 gap-6">
              <Card className="border-border/40 bg-card/30 backdrop-blur-md overflow-hidden">
@@ -533,7 +557,7 @@ export default function AdminDashboard() {
                 </div>
              </Card>
           </div>
-        )}
+        ) : null}
       </div>
     </AppShell>
   );

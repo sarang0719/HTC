@@ -187,7 +187,7 @@ export default function MarketDetail() {
       toast({ title: "Sync failed", variant: "destructive" });
     }
   };
-  const [showAiBotPopup, setShowAiBotPopup] = useState(true);
+  const [showAiBotPopup, setShowAiBotPopup] = useState(false);   // users: closed until they tap the AI bot
   const [showPaymentModal, setShowPaymentModal] = useState(false);
 
   // --- Auto-Invest Forced Values (Rounds) ---
@@ -225,6 +225,30 @@ export default function MarketDetail() {
   const freeRemaining = credits ? Math.max(0, credits.freePredictionsLimit - credits.freePredictionsUsed) : 6;
   const totalRemaining = credits ? freeRemaining + credits.paidCredits : 6;
   const canUseAi = isUnlimited || (credits ? credits.canUse : true); // admins always true
+  // Admins see AI signals all the time; users only while the AI box is open (each opening counts toward the daily limit)
+  const aiUnlocked = isAdmin || isUnlimited || showAiBotPopup;
+  const aiUnlockedRef = useRef(aiUnlocked);
+  aiUnlockedRef.current = aiUnlocked;
+  useEffect(() => { if (isAdmin || isUnlimited) setShowAiBotPopup(true); }, [isAdmin, isUnlimited]);
+
+  // Time spent in the AI box: heartbeat every 30s while open, final report on close
+  useEffect(() => {
+    if (!showAiBotPopup || isAdmin || isUnlimited) return;
+    let last = Date.now();
+    const send = (path: string) => {
+      const secs = Math.min(60, Math.round((Date.now() - last) / 1000));
+      last = Date.now();
+      return fetch(path, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seconds: secs }), keepalive: true })
+        .then(r => r.ok ? r.json() : r.status === 402 ? { locked: true } : null).catch(() => null);
+    };
+    const id = setInterval(async () => {
+      const r: any = await send("/api/ai/session/heartbeat");
+      if (r?.locked || r?.active === false) setShowAiBotPopup(false);
+    }, 30000);
+    const onHide = () => { if (document.visibilityState === "hidden") send("/api/ai/session/heartbeat"); };
+    document.addEventListener("visibilitychange", onHide);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", onHide); send("/api/ai/session/close"); fetchCredits(); };
+  }, [showAiBotPopup, isAdmin, isUnlimited, fetchCredits]);
 
   const queryClient = useQueryClient();
 
@@ -451,10 +475,11 @@ export default function MarketDetail() {
     queryKey: ["/api/ai/predict-all", instrument?.symbol],
     queryFn: async () => {
       const r = await fetch(`/api/ai/predict-all?symbol=${encodeURIComponent(instrument?.symbol || "")}`);
+      if (r.status === 402 || r.status === 401) { setShowAiBotPopup(false); return null; }
       if (!r.ok) throw new Error("predict-all failed");
       return r.json();
     },
-    enabled: Boolean(instrument?.symbol),
+    enabled: Boolean(instrument?.symbol) && aiUnlocked,
     refetchInterval: 3000,   // live calls update while the candle forms
     refetchIntervalInBackground: false,
     staleTime: 2000,
@@ -991,6 +1016,7 @@ export default function MarketDetail() {
     }
 
     const fetchPythonPrediction = async (liveCandles?: any[], fallbackPred?: any, forceFresh = false) => {
+      if (!aiUnlockedRef.current) return;   // users: AI signals only while the AI box is open
       try {
         let effectiveCandles = liveCandles;
         // In TradingView Pro mode LiveTradingChart isn't mounted, so pull fresh history when WS stream is idle
@@ -1876,7 +1902,18 @@ export default function MarketDetail() {
 
           {/* HTC QUANTUM CORE: real, checkable AI numbers */}
           <div className="p-3 border-b border-border/20">
-            <AiCorePanel symbol={instrument?.symbol} timeframe={timeframe} />
+            {aiUnlocked ? (
+              <AiCorePanel symbol={instrument?.symbol} timeframe={timeframe} userView={!isAdmin} />
+            ) : (
+              <button type="button" onClick={handleOpenBotPopup} data-testid="ai-core-locked"
+                className="w-full rounded-2xl border border-violet-400/25 bg-gradient-to-b from-[#120f26] to-[#0a0816] p-4 text-left hover:border-violet-300/50 transition-colors">
+                <div className="text-[13px] font-black tracking-[0.2em] text-transparent bg-clip-text bg-gradient-to-r from-cyan-200 via-sky-300 to-violet-300">HTC QUANTUM CORE</div>
+                <div className="mt-2 flex items-center gap-2 text-[12px] font-bold text-violet-200"><Lock className="w-4 h-4" /> Tap to open the AI bot and view AI signals</div>
+                <div className="mt-1 text-[10.5px] text-slate-400">
+                  {isUnlimited ? "" : `${freeRemaining} free opening${freeRemaining === 1 ? "" : "s"} left today${credits?.paidCredits ? ` · ${credits.paidCredits} extra` : ""}. Re-opening within 5 minutes is free.`}
+                </div>
+              </button>
+            )}
           </div>
 
           {/* AI COPILOT SECTION v18.0 LIGHTNING VISUALS */}
@@ -2018,6 +2055,8 @@ export default function MarketDetail() {
             placeTradePending={placeTrade.isPending}
             handlePlaceTrade={handlePlaceTrade}
             fmtUsd={fmtUsd}
+            aiLocked={!aiUnlocked}
+            onUnlockAi={handleOpenBotPopup}
           />
 
           {/* ACTIVE TRADES */}
@@ -2041,7 +2080,7 @@ export default function MarketDetail() {
           onSuccess={(creditsAdded) => {
             setShowPaymentModal(false);
             fetchCredits();
-            toast({ title: `✅ ${creditsAdded} AI predictions added!`, description: "You can now use the QuantEdge AI AI bot." });
+            toast({ title: `✅ ${creditsAdded} AI openings added!`, description: "Tap the AI bot to view AI signals." });
           }}
           freePredictionsUsed={credits?.freePredictionsUsed ?? 0}
           freePredictionsLimit={credits?.freePredictionsLimit ?? 6}
@@ -2092,6 +2131,7 @@ export default function MarketDetail() {
           toast={toast}
           persistentMtfDetails={persistentMtfDetails}
           candles={base1mCandles?.length >= 5 ? base1mCandles : chartCandles}
+          limitedView={!isAdmin}
         />
 
         {/* Floating Bot Icon */}
@@ -2102,8 +2142,8 @@ export default function MarketDetail() {
               canUseAi ? "bg-indigo-500/10 text-indigo-400 border-indigo-500/20" : "bg-rose-500/10 text-rose-400 border-rose-500/20"
             )}>
               {canUseAi
-                ? <><Zap className="w-3 h-3 text-yellow-400" /> {totalRemaining} left</>
-                : <><Lock className="w-3 h-3" /> No credits</>
+                ? <><Zap className="w-3 h-3 text-yellow-400" /> {freeRemaining} left today{credits?.paidCredits ? ` +${credits.paidCredits}` : ""}</>
+                : <><Lock className="w-3 h-3" /> Limit reached</>
               }
             </div>
           )}
@@ -2137,7 +2177,7 @@ export default function MarketDetail() {
       {/* ── MOBILE TRADING BAR (v2.0 WITH LIVE AI PREDICTION PARITY) ── */}
       {(() => {
         const mobDir = frontSignal === "SELL" ? "SELL" : "BUY";
-        const mobNoTrade = frontSignal === "WAIT";
+        const mobNoTrade = frontSignal === "WAIT" || !aiUnlocked;
         const mobConf = Math.round(aiConfluenceState.conf || 0);
         const mobLead = (prediction as any)?.earlyLead || null;
         const mobMsgLower = String(prediction?.message || "").toLowerCase();
@@ -2149,7 +2189,7 @@ export default function MarketDetail() {
 
         return (
           <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-card/95 backdrop-blur-xl border-t border-white/10 px-3 pt-2.5 pb-6 flex flex-col gap-2 shadow-[0_-10px_40px_rgba(0,0,0,0.6)]">
-            <RealAccuracyLine symbol={instrument?.symbol} timeframe={timeframe} />
+            <RealAccuracyLine symbol={instrument?.symbol} timeframe={timeframe} showSetup={isAdmin} />
             {/* Live AI Status Banner + MTF Summary */}
             <div
               onClick={handleOpenBotPopup}
@@ -2165,11 +2205,11 @@ export default function MarketDetail() {
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : `AI ⏸ WAIT${sessionWait ? ` · ${sessionWait}` : ""}`}
+                  {!aiUnlocked ? "🔒 TAP AI BOT FOR AI SIGNAL" : frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : `AI ⏸ WAIT${sessionWait ? ` · ${sessionWait}` : ""}`}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
-                {(
+                {aiUnlocked && (
                   <>
                     {(["1m", "5m", "15m", "30m"] as const).map(mtfKey => {
                       const s = aiConfluenceState.displayedTfSigs[mtfKey];

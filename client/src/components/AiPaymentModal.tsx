@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Zap, Lock, CheckCircle, X, Loader2, Star } from "lucide-react";
+import { useState, useEffect, useCallback } from "react";
+import { Zap, Lock, CheckCircle, X, Loader2, Star, Copy, Clock, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface AiPaymentModalProps {
@@ -18,7 +18,7 @@ const PLANS = [
     price: "₹500",
     credits: 4,
     amountPaise: 50000,
-    features: ["4 AI Predictions", "Next Candle Direction", "Success Rate %", "Signal Breakdown"],
+    features: ["4 extra AI box openings", "Use any day, no expiry", "Today · intraday + AI signal"],
     highlight: false,
   },
   {
@@ -27,7 +27,7 @@ const PLANS = [
     price: "₹1,000",
     credits: 10,
     amountPaise: 100000,
-    features: ["10 AI Predictions", "Next Candle Direction", "Success Rate %", "Signal Breakdown", "Priority Support"],
+    features: ["10 extra AI box openings", "Use any day, no expiry", "Today · intraday + AI signal", "Priority support"],
     highlight: true,
   },
 ];
@@ -53,8 +53,45 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
   const [paying, setPaying] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState("pro");
   const [error, setError] = useState("");
+  const [method, setMethod] = useState<"upi" | "card">("upi");
+  const [cfg, setCfg] = useState<{ upi_id?: string; upi_name?: string; daily_limit?: number } | null>(null);
+  const [utr, setUtr] = useState("");
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sentMsg, setSentMsg] = useState("");
+  const [mine, setMine] = useState<any[]>([]);
+
+  const loadUpi = useCallback(async () => {
+    try {
+      const [c, m] = await Promise.all([
+        fetch("/api/payments/config", { credentials: "include" }).then(r => r.ok ? r.json() : null),
+        fetch("/api/payments/mine", { credentials: "include" }).then(r => r.ok ? r.json() : []),
+      ]);
+      setCfg(c); setMine(Array.isArray(m) ? m : []);
+    } catch { /* offline */ }
+  }, []);
+  useEffect(() => { if (open) { loadUpi(); setSentMsg(""); setError(""); } }, [open, loadUpi]);
 
   if (!open) return null;
+
+  const plan = PLANS.find(p => p.id === selectedPlan) || PLANS[1];
+  const upiLink = cfg?.upi_id
+    ? `upi://pay?pa=${encodeURIComponent(cfg.upi_id)}&pn=${encodeURIComponent(cfg.upi_name || "HTC")}&am=${plan.amountPaise / 100}&cu=INR&tn=${encodeURIComponent(`HTC AI ${plan.name}`)}`
+    : "";
+  const submitUpi = async () => {
+    setError(""); setSentMsg(""); setSending(true);
+    try {
+      const r = await fetch("/api/payments/manual", {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planId: selectedPlan, utr, note }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || "Could not submit payment.");
+      setSentMsg("Submitted. An admin will check the payment and add your openings, usually within a few hours.");
+      setUtr(""); setNote("");
+      loadUpi();
+    } catch (e: any) { setError(e.message); } finally { setSending(false); }
+  };
 
   const freeRemaining = Math.max(0, freePredictionsLimit - freePredictionsUsed);
 
@@ -129,7 +166,7 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
 
       {/* Modal */}
-      <div className="relative w-full max-w-md bg-[#0f1420] border border-white/10 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto bg-[#0f1420] border border-white/10 rounded-2xl shadow-2xl">
         {/* Header */}
         <div className="relative px-6 pt-6 pb-4 border-b border-white/5">
           <div className="absolute inset-0 bg-gradient-to-r from-indigo-900/30 to-purple-900/30" />
@@ -137,10 +174,12 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
             <div>
               <div className="flex items-center gap-2 mb-1">
                 <Lock className="w-5 h-5 text-indigo-400" />
-                <h2 className="text-lg font-bold text-white">AI Predictions Locked</h2>
+                <h2 className="text-lg font-bold text-white">{freeRemaining > 0 ? "Get more AI openings" : "Daily AI limit reached"}</h2>
               </div>
               <p className="text-sm text-muted-foreground">
-                You've used all {freePredictionsLimit} free predictions. Upgrade to continue.
+                {freeRemaining > 0
+                  ? `You have ${freeRemaining} free AI box openings left today.`
+                  : `You've used today's ${freePredictionsLimit} free AI box openings. They reset tomorrow, or buy extra openings now.`}
               </p>
             </div>
             <button onClick={onClose} className="text-muted-foreground hover:text-white transition-colors">
@@ -153,13 +192,13 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
         <div className="px-6 py-4 flex items-center gap-4 bg-white/5 border-b border-white/5">
           <div className="flex-1">
             <div className="flex justify-between text-xs mb-1.5">
-              <span className="text-muted-foreground">Free predictions used</span>
+              <span className="text-muted-foreground">Free openings used today</span>
               <span className="font-bold text-white">{freePredictionsUsed}/{freePredictionsLimit}</span>
             </div>
             <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
               <div
                 className="h-full bg-rose-500 rounded-full"
-                style={{ width: `${(freePredictionsUsed / freePredictionsLimit) * 100}%` }}
+                style={{ width: `${Math.min(100, (freePredictionsUsed / Math.max(1, freePredictionsLimit)) * 100)}%` }}
               />
             </div>
           </div>
@@ -204,7 +243,7 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
                     "text-2xl font-black",
                     plan.highlight ? "text-indigo-400" : "text-white"
                   )}>{plan.credits}</div>
-                  <div className="text-xs text-muted-foreground">predictions</div>
+                  <div className="text-xs text-muted-foreground">openings</div>
                 </div>
               </div>
               <ul className="space-y-1">
@@ -225,7 +264,19 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
           </div>
         )}
 
-        {/* CTA */}
+        {/* Payment method */}
+        <div className="px-6 pb-3">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/5 border border-white/10 text-xs font-bold">
+            {(["upi", "card"] as const).map(m => (
+              <button key={m} onClick={() => { setMethod(m); setError(""); }} data-testid={`pay-tab-${m}`}
+                className={cn("h-8 rounded-lg transition-all", method === m ? "bg-indigo-600 text-white" : "text-muted-foreground hover:text-white")}>
+                {m === "upi" ? "UPI (admin verifies)" : "Card / Razorpay (instant)"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {method === "card" ? (
         <div className="px-6 pb-6">
           <button
             onClick={() => handlePurchase(selectedPlan)}
@@ -235,13 +286,62 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
             {paying ? (
               <><Loader2 className="w-4 h-4 animate-spin" /> Processing…</>
             ) : (
-              <><Zap className="w-4 h-4" /> Buy {PLANS.find(p => p.id === selectedPlan)?.price} Plan</>
+              <><Zap className="w-4 h-4" /> Buy {plan.price} Plan</>
             )}
           </button>
           <p className="text-center text-[10px] text-muted-foreground mt-3">
-            Secured by Razorpay · Instant credit delivery
+            Secured by Razorpay · Openings added instantly
           </p>
         </div>
+        ) : (
+        <div className="px-6 pb-6 space-y-3" data-testid="upi-pay">
+          {cfg?.upi_id ? (
+            <div className="rounded-xl border border-white/10 bg-white/5 p-3 text-xs space-y-1.5">
+              <div className="text-muted-foreground">1. Pay <b className="text-white">{plan.price}</b> by UPI to:</div>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-mono text-sm font-bold text-white break-all" data-testid="upi-id">{cfg.upi_id}</div>
+                  {cfg.upi_name && <div className="text-muted-foreground">{cfg.upi_name}</div>}
+                </div>
+                <button onClick={() => navigator.clipboard?.writeText(cfg.upi_id || "")} className="shrink-0 px-2 py-1 rounded-md border border-white/15 text-muted-foreground hover:text-white flex items-center gap-1">
+                  <Copy className="w-3 h-3" /> Copy
+                </button>
+              </div>
+              <a href={upiLink} className="sm:hidden block text-center rounded-lg bg-emerald-600/80 text-white font-bold py-2">Open UPI app</a>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">UPI payment is not set up yet. Use Card / Razorpay, or try again later.</div>
+          )}
+          <div className="text-xs text-muted-foreground">2. Enter the UTR / transaction number from your UPI app:</div>
+          <input value={utr} onChange={e => setUtr(e.target.value)} placeholder="e.g. 412345678901" data-testid="upi-utr"
+            className="w-full h-10 rounded-lg bg-black/40 border border-white/15 px-3 text-sm font-mono text-white outline-none focus:border-indigo-400" />
+          <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note (optional): your UPI name or app"
+            className="w-full h-9 rounded-lg bg-black/40 border border-white/10 px-3 text-xs text-white outline-none focus:border-indigo-400" />
+          <button onClick={submitUpi} disabled={sending || !cfg?.upi_id || utr.trim().length < 8} data-testid="upi-submit"
+            className="w-full h-11 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-bold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
+            {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending…</> : <>Submit {plan.price} payment for approval</>}
+          </button>
+          {sentMsg && <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300">{sentMsg}</div>}
+          {mine.length > 0 && (
+            <div className="pt-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">Your UPI payments</div>
+              <div className="space-y-1">
+                {mine.slice(0, 6).map(p => (
+                  <div key={p.id} className="flex items-center justify-between text-[11px] rounded-lg bg-white/5 px-2.5 py-1.5">
+                    <span className="font-mono text-muted-foreground">₹{p.amount} · {p.utr}</span>
+                    <span className={cn("flex items-center gap-1 font-bold",
+                      p.status === "APPROVED" ? "text-emerald-400" : p.status === "REJECTED" ? "text-rose-400" : "text-amber-300")}
+                      title={p.admin_note || ""}>
+                      {p.status === "APPROVED" ? <CheckCircle className="w-3 h-3" /> : p.status === "REJECTED" ? <XCircle className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                      {p.status === "APPROVED" ? `+${p.credits} added` : p.status === "REJECTED" ? "Rejected" : "Waiting"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+        )}
       </div>
     </div>
   );

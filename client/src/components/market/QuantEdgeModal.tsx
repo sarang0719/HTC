@@ -49,6 +49,8 @@ interface QuantEdgeModalProps {
   toast: any;
   persistentMtfDetails?: Record<string, { signal: "BUY" | "SELL", predicted_color: "GREEN" | "RED", confidence: number }>;
   candles?: any[];
+  /** Users see only Today · intraday and AI signal · this candle; admins see everything */
+  limitedView?: boolean;
 }
 
 /** Time left in the candle this tile's call is for (call is locked at that candle's open). */
@@ -102,6 +104,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
   toast,
   persistentMtfDetails,
   candles,
+  limitedView = false,
 }) => {
   if (!showAiBotPopup) return null;
 
@@ -232,7 +235,8 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
       </div>
 
       <div className="space-y-2.5">
-        <AiCorePanel symbol={tpSlLevels?.symUpper || "XAUUSD"} timeframe={timeframe} />
+        <AiCorePanel symbol={tpSlLevels?.symUpper || "XAUUSD"} timeframe={timeframe} userView={limitedView} />
+        {!limitedView && <>
 
         {/* TRUE accuracy: real candle closes, saved in the database (survives restarts) */}
         <RealAccuracyPanel symbol={tpSlLevels?.symUpper || "XAUUSD"} />
@@ -618,6 +622,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
             </div>
           );
         })()}
+        </>}
 
       </div>
 
@@ -626,7 +631,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
         className="w-full h-8 text-[10px] font-black uppercase mt-4 bg-primary/20 hover:bg-primary/30 text-primary border border-primary/30"
         onClick={() => setShowPaymentModal(true)}
       >
-        AI Credits: {totalRemaining} Remaining
+        {limitedView ? `AI openings left: ${totalRemaining} · Buy more` : `AI Credits: ${totalRemaining} Remaining`}
       </Button>
     </div>
   );

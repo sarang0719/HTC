@@ -1,6 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { storage } from "../storage";
 import { z } from "zod";
+import { usageReport, setUserDailyLimit, addCredits, listPayments, reviewPayment, getSettings, setSettings } from "../ai-access";
 
 const router = Router();
 
@@ -112,6 +113,57 @@ router.post("/api/admin/withdrawals/:id/status", checkAdmin, async (req: Request
   } catch (err: any) {
     res.status(400).json({ message: err.message });
   }
+});
+
+// 5. AI usage monitor: openings, daily limit, credits and time spent in the AI section per user
+router.get("/api/admin/ai-usage", checkAdmin, async (_req: Request, res: Response) => {
+  try { res.json(await usageReport()); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
+// 6. Per-user AI limit and credits
+router.patch("/api/admin/users/:id/ai", checkAdmin, async (req: Request, res: Response) => {
+  try {
+    const userId = String(req.params.id);
+    const { dailyLimit, addCredits: add } = z.object({
+      dailyLimit: z.number().int().min(0).max(1000).nullable().optional(),
+      addCredits: z.number().int().min(-10000).max(10000).optional(),
+    }).parse(req.body);
+    if (dailyLimit !== undefined) {
+      await setUserDailyLimit(userId, dailyLimit);
+      await storage.logActivity(userId, "AI_LIMIT_CHANGED", dailyLimit == null ? "Daily AI limit reset to default by administrator" : `Daily AI limit set to ${dailyLimit} by administrator`);
+    }
+    let paidCredits: number | undefined;
+    if (add) {
+      paidCredits = await addCredits(userId, add);
+      await storage.logActivity(userId, "AI_CREDITS_CHANGED", `${add > 0 ? "+" : ""}${add} AI credits by administrator (now ${paidCredits})`);
+    }
+    res.json({ ok: true, paidCredits });
+  } catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+
+// 7. Payment verification and approval (manual UPI)
+router.get("/api/admin/payments", checkAdmin, async (req: Request, res: Response) => {
+  try {
+    const st = String(req.query.status || "").toUpperCase();
+    res.json(await listPayments(["PENDING", "APPROVED", "REJECTED"].includes(st) ? st : undefined));
+  } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.post("/api/admin/payments/:id/review", checkAdmin, async (req: any, res: Response) => {
+  try {
+    const { status, adminNote } = z.object({ status: z.enum(["APPROVED", "REJECTED"]), adminNote: z.string().max(300).optional() }).parse(req.body);
+    res.json(await reviewPayment(parseInt(String(req.params.id)), status, req.user, adminNote));
+  } catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+
+// 8. Settings: UPI details shown to users, default daily AI limit
+router.get("/api/admin/settings", checkAdmin, async (_req: Request, res: Response) => {
+  try { res.json(await getSettings()); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.put("/api/admin/settings", checkAdmin, async (req: Request, res: Response) => {
+  try {
+    const input = z.object({ upi_id: z.string().max(100).optional(), upi_name: z.string().max(100).optional(), ai_daily_limit: z.number().int().min(0).max(1000).optional() }).parse(req.body);
+    res.json(await setSettings(input));
+  } catch (err: any) { res.status(400).json({ message: err.message }); }
 });
 
 export default router;

@@ -25,6 +25,9 @@ interface TradingOrderPanelProps {
   placeTradePending: boolean;
   handlePlaceTrade: (side: "BUY" | "SELL") => void;
   fmtUsd: (n?: number) => string;
+  /** Users must tap the AI bot to see AI signals */
+  aiLocked?: boolean;
+  onUnlockAi?: () => void;
 }
 
 /** Small AI indicator inside the UP / DOWN buttons: shown only on the side the AI points to. */
@@ -58,14 +61,18 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
   earlyLead = null,
   probUp = null,
   probDown = null,
-  frontSignal = "WAIT",
+  frontSignal: rawFrontSignal = "WAIT",
   marketSymbol,
   waitReason = null,
   prediction,
   placeTradePending,
   handlePlaceTrade,
   fmtUsd,
+  aiLocked = false,
+  onUnlockAi,
 }) => {
+  // when locked, no side is highlighted and no AI chip is shown
+  const frontSignal = (aiLocked ? "LOCKED" : rawFrontSignal) as "BUY" | "SELL" | "WAIT";
   return (
     <div className="p-4 border-b border-border/20">
       {/* Amount Input */}
@@ -168,6 +175,17 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
 
       {/* BIG UP / DOWN BUTTONS WITH AI RECOMMENDATIONS */}
       {/* AI signal for this candle (fixed at candle open): BUY / SELL, or WAIT */}
+      {aiLocked ? (
+        <button
+          type="button"
+          onClick={onUnlockAi}
+          className="mb-2 w-full px-2.5 py-1.5 rounded-lg border text-[12px] font-mono font-black flex items-center justify-between bg-violet-500/10 border-violet-400/40 text-violet-200 hover:bg-violet-500/20"
+          data-testid="ai-locked-banner"
+        >
+          <span>AI SIGNAL · {timeframe}</span>
+          <span>🔒 Tap the AI bot to view</span>
+        </button>
+      ) : (
       <div
         className={
           "mb-2 px-2.5 py-1.5 rounded-lg border text-[12px] font-mono font-black flex items-center justify-between " +
@@ -182,7 +200,8 @@ export const TradingOrderPanel: React.FC<TradingOrderPanelProps> = ({
         <span>AI SIGNAL · {timeframe}</span>
         <span>{frontSignal === "BUY" ? "▲ BUY" : frontSignal === "SELL" ? "▼ SELL" : `⏸ WAIT${waitReason ? ` · ${waitReason}` : ""}`}</span>
       </div>
-      <RealAccuracyLine symbol={marketSymbol} timeframe={timeframe} />
+      )}
+      <RealAccuracyLine symbol={marketSymbol} timeframe={timeframe} showSetup={isAdmin} />
       <div className="flex flex-col gap-2 relative">
         <button
           disabled={placeTradePending}
