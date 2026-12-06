@@ -81,6 +81,7 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
     : gold && setupRes?.setup && setupRes?.timeframe === tf ? { t: "SETUP ACTIVE", c: "text-cyan-100 bg-cyan-500/15 ring-cyan-400/40", d: "Follow the 🎯 setup below, not the normal call." }
     : gold ? { t: "NO PROVEN EDGE", c: "text-rose-200 bg-rose-500/15 ring-rose-400/40", d: "Gold tests ~51% on its normal call. Practice only." }
     : tested != null && tested >= 55 && (liveP == null || liveN < 30 || liveP >= BE) ? { t: "TRADEABLE", c: "text-emerald-200 bg-emerald-500/15 ring-emerald-400/40", d: "Confidence band above break-even in testing." }
+    : cur?.mode?.favourable && (liveP == null || liveN < 30 || liveP >= BE) ? { t: "QUIET MARKET +", c: "text-emerald-200 bg-emerald-500/15 ring-emerald-400/40", d: `Quiet market: the 1m AI tested ${cur.mode.tested_pct}% in this mode (break-even 54.05%). Small edge, trade small.` }
     : { t: "WEAK EDGE", c: "text-amber-200 bg-amber-500/15 ring-amber-400/40", d: "Close to a coin flip. Trade small or skip." };
   const left = hasCall && cur?.candle_close ? cur.candle_close - now : null;
   const range = cur?.range;
@@ -119,6 +120,14 @@ export function AiCorePanel({ symbol, timeframe, className }: { symbol?: string;
                 {verdict && <span className={cn("rounded-md px-2 py-1 text-[10px] font-black tracking-wider ring-1", verdict.c)}>{verdict.t}</span>}
               </div>
               <div className="mt-0.5 text-[10px] text-slate-400">Fixed at candle open, does not change until the close. {verdict?.d}</div>
+              {cur?.mode && (
+                <div className={cn("mt-1.5 flex items-center justify-between rounded-md px-2 py-1 text-[10.5px] ring-1",
+                  cur.mode.favourable ? "bg-emerald-500/10 text-emerald-200 ring-emerald-400/30" : cur.mode.mode === "volatile" ? "bg-rose-500/10 text-rose-200 ring-rose-400/30" : "bg-white/[0.03] text-slate-300 ring-white/10")}
+                  title="Volatility now vs the last 2 days. AI accuracy by mode tested Mar–Dec 2026 on unseen data.">
+                  <span className="font-bold">Market mode: {String(cur.mode.mode).toUpperCase()}</span>
+                  <span className="font-mono">AI tested {cur.mode.tested_pct}% here</span>
+                </div>
+              )}
               <div className="mt-2 grid grid-cols-3 gap-1.5 text-center">
                 <div className="rounded-lg bg-white/[0.03] py-1.5 ring-1 ring-white/5">
                   <div className="text-[9px] uppercase tracking-wider text-slate-500">🧪 Tested</div>

@@ -12,6 +12,7 @@ import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest, ge
 import { btcTopSetup, goldReversalSetup, SETUP_TFS, type TopSetup } from "../setups";
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
 import { btcSuperSignal } from "../super-signal";
+import { getBtcMode } from "../market-mode";
 import { loadMlModel, runMlPrediction, type MlBar, type MlPrediction } from "../ml-candle-model";
 import { getSpotGoldKlines, getSpotGoldPrice, isFxOpen, spotGoldReady, spotGoldReadyFor } from "../spot-gold";
 
@@ -1462,7 +1463,8 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
       range: ranges[i],
     };
   });
-  const setup = await getTopSetup(market).catch(() => null);
+  const [setup, mode] = await Promise.all([getTopSetup(market).catch(() => null), market === "BTCUSD" ? getBtcMode().catch(() => null) : Promise.resolve(null)]);
+  if (mode && timeframes["1m"]?.available) timeframes["1m"].mode = mode;          // tested for BTC 1m only
   res.json({ symbol: market, generated_at: Date.now(), timeframes, setup });
 });
 
