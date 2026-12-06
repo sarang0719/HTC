@@ -8,7 +8,7 @@ import { storage } from "./storage";
 import { User as SelectUser } from "@shared/schema";
 import { firebaseAdmin } from "./firebase-admin";
 import { PgSessionStore, destroyUserSessions } from "./pg-session-store";
-import { gmailError, passwordError, normalizeEmail, canonicalGmail, rateLimit, isAdminUser, isAdminEmailExact } from "./security";
+import { gmailError, passwordError, normalizeEmail, canonicalGmail, rateLimit, isAdminUser, isAdminEmailExact, clientIp } from "./security";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
 
@@ -169,7 +169,7 @@ export async function setupAuth(app: Express) {
     const ua = req.headers["user-agent"];
     const browser = req.headers["sec-ch-ua"];
     storage.logLogin(u.id, {
-      ip: req.ip,
+      ip: clientIp(req),
       device: Array.isArray(ua) ? ua[0] : ua || "unknown",
       browser: Array.isArray(browser) ? browser[0] : browser || "standard browser"
     }).catch(e => console.error("[Background logLogin error]", e));
@@ -290,7 +290,7 @@ export async function setupAuth(app: Express) {
         const ua = req.headers["user-agent"];
         const browser = req.headers["sec-ch-ua"];
         await storage.logLogin(user!.id, {
-          ip: req.ip,
+          ip: clientIp(req),
           device: Array.isArray(ua) ? ua[0] : ua || "unknown",
           browser: Array.isArray(browser) ? browser[0] : browser || "standard browser"
         });
