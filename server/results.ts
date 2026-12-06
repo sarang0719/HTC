@@ -80,9 +80,12 @@ export async function getResults(market: string) {
         eq.push({ t: nxt.time, v: Number(cum.toFixed(2)) });
       }
       const w = out.filter(x => x.win).length;
+      const CUT = Date.UTC(2026, 11, 2) / 1000;          // rule designed on data up to 1 Dec 2026
+      const part = (xs: any[]) => ({ n: xs.length, wins: xs.filter(x => x.win).length, hit: xs.length ? Number(((xs.filter(x => x.win).length / xs.length) * 100).toFixed(1)) : null });
       replay = { name: "🎯 Gold big-candle reversal, re-run on recent spot candles", tf: "15m", from: out[0]?.time ?? null, to: out[out.length - 1]?.time ?? null,
         n: out.length, wins: w, hit: out.length ? Number(((w / out.length) * 100).toFixed(1)) : null, pnl_10: pnl(w, out.length),
         trades: out.slice(-25).reverse(), equity: eq,
+        split: { research_period: part(out.filter(x => x.time < CUT)), unseen: part(out.filter(x => x.time >= CUT)) },
         note: "Each trade uses only candles available before it. Days after 1 Dec 2026 were never used to design the rule." };
     }
   }

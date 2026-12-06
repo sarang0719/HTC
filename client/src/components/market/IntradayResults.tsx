@@ -152,7 +152,15 @@ export function ResultsPanel({ symbol }: { symbol?: string }) {
                   <span className={x.win ? "text-emerald-300" : "text-rose-300"}>{x.win ? "WIN" : "LOSS"}</span>
                 </div>))}
             </div>
-            <div className="text-[9.5px] text-slate-500">{data.replay.note}</div>
+            {data.replay.split && (
+              <div className="grid grid-cols-2 gap-1 text-center text-[10px]">
+                <div className="rounded bg-white/[0.03] py-1 ring-1 ring-white/5"><div className="text-[9px] text-slate-500">Inside research period (≤ 1 Dec)</div>
+                  <div className={cn("font-mono font-bold", tone(data.replay.split.research_period.hit, data.replay.split.research_period.n))}>{data.replay.split.research_period.wins}/{data.replay.split.research_period.n} · {data.replay.split.research_period.hit ?? "—"}%</div></div>
+                <div className="rounded bg-white/[0.03] py-1 ring-1 ring-white/5"><div className="text-[9px] text-slate-500">Unseen days (from 2 Dec)</div>
+                  <div className={cn("font-mono font-bold", tone(data.replay.split.unseen.hit, data.replay.split.unseen.n))}>{data.replay.split.unseen.wins}/{data.replay.split.unseen.n} · {data.replay.split.unseen.hit ?? "—"}%</div></div>
+              </div>
+            )}
+            <div className="text-[9.5px] text-slate-500">{data.replay.note} Only the unseen part is a fair test.</div>
           </>
         ) : <div className="text-slate-500">{data.market === "BTCUSD" ? "BTC setups need the AI model on every past candle, so their past results are shown in 🔴 Live (real trades on this site) and 🧪 Tested." : "Replay needs more spot history; try again shortly."}</div>
       )}
