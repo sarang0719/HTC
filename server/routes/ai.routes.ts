@@ -430,6 +430,22 @@ export const handleAiPrediction = async (req: Request, res: Response) => {
             data.probabilities = { buy: Number(((up / 100) * (1 - nt)).toFixed(3)), sell: Number(((1 - up / 100) * (1 - nt)).toFixed(3)), no_trade: nt };
           }
         }
+        // EP = the real OPEN price of the candle this call is for, not the price at the moment the call was
+        // computed (that drifted a few dollars, and by hundreds when a call was rebuilt mid-candle after a
+        // restart). TP/SL are then re-anchored to it by applyCandleLevels.
+        {
+          const tsOf = (c: any) => { const r = Number(c?.time ?? c?.timestamp ?? 0); return r > 1e11 ? Math.floor(r / 1000) : Math.floor(r); };
+          const secs = win.closeSec - win.openSec;
+          const forming = candles.find((c: any) => tsOf(c) === win.openSec);
+          const prev = closed[closed.length - 1];
+          let openPx = forming ? Number(forming.open) : NaN, src = "candle_open";
+          if (!(openPx > 0) && prev && tsOf(prev) + secs === win.openSec) { openPx = Number(prev.close); src = "previous_close"; }
+          const ep0 = Number(data.entry_price);
+          if (openPx > 0 && (!(ep0 > 0) || Math.abs(openPx - ep0) / openPx <= 0.03)) {
+            data.entry_price = openPx; data.optimal_entry_price = openPx; data.entry_source = src;
+          }
+          data.computed_after_open_sec = Math.max(0, Math.round(Date.now() / 1000 - win.openSec));
+        }
         data = applyCandleLevels(data, market, tf, closed);
         data.market_flow = computeMarketFlow(closed, data, market, tf);
         // Keep the active timeframe's MTF entry consistent with the final call
@@ -1454,6 +1470,7 @@ router.get("/api/ai/predict-all", predictLimiter, async (req: Request, res: Resp
       candle_close: p.candle_close,
       seconds_remaining: p.seconds_remaining,
       entry_price: p.entry_price,
+      entry_source: p.entry_source ?? null,
       tp1_price: p.tp1_price,
       target_price: p.target_price,
       stop_loss: p.stop_loss,
