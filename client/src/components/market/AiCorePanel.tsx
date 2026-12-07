@@ -93,7 +93,8 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
   const gold = isGold(symbol);
   // Gold: no tested edge on the normal call → show NO TRADE unless a tested setup fires on this timeframe or the call is strong
   const goldSetupHere = gold && setupRes?.setup && setupRes?.timeframe === tf;
-  const goldNoTrade = gold && hasCall && !goldSetupHere && !strong;
+  const goldNoTrade = false;   // gold shows the real call; the badge below says how reliable it is
+  void goldSetupHere;
   const verdict = !hasCall ? null
     : gold && setupRes?.setup && setupRes?.timeframe === tf ? { t: "SETUP ACTIVE", c: "text-cyan-100 bg-cyan-500/15 ring-cyan-400/40", d: "Follow the 🎯 setup below, not the normal call." }
     : gold ? { t: "NO PROVEN EDGE", c: "text-rose-200 bg-rose-500/15 ring-rose-400/40", d: "Gold's normal call won 49.6% of 1,354 live 1m candles (4–7 Dec) and ~51% in testing: a coin flip, below the 54.05% break-even. Wait for a 🎯 setup." }
@@ -193,7 +194,7 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
               return (
                 <React.Fragment key={t}>
                   <span className={cn("font-mono font-bold", t === tf ? "text-cyan-200" : "text-slate-400")}>{t}</span>
-                  {gold && a?.available && !(a.signal === "BUY" || a.signal === "SELL") ? (
+                  {false ? (
                     <span className="font-bold text-slate-500" title="Gold's normal call has no tested edge: shown as a lean, not a signal">lean {d === "BUY" ? "▲" : "▼"} · no trade</span>
                   ) : (
                   <span className={cn("font-black", !a?.available ? "text-slate-500" : d === "BUY" ? "text-emerald-300" : "text-rose-300")}>

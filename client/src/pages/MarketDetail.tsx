@@ -597,14 +597,16 @@ export default function MarketDetail() {
     ? allTf[activeTfKey].signal : null;
   const goldLean: "BUY" | "SELL" = aiSignals[activeTfKey] === "SELL" ? "SELL" : "BUY";
   const aiDataMissing = !(aiSignals[activeTfKey] === "BUY" || aiSignals[activeTfKey] === "SELL");
-  const frontSignal: "BUY" | "SELL" | "WAIT" = isGoldSym ? (goldSetupDir || goldStrongDir || "WAIT") : (aiSignals[activeTfKey] || "WAIT");
+  // Gold shows the AI's real call (a tested setup on this timeframe takes priority over the normal call)
+  const frontSignal: "BUY" | "SELL" | "WAIT" = isGoldSym ? (goldSetupDir || goldStrongDir || aiSignals[activeTfKey] || "WAIT") : (aiSignals[activeTfKey] || "WAIT");
   // 🎯 Top setup alert (dog bark + vibration + message) the moment a setup fires, for admins and for users
   // while their AI box is open. announceSetup ignores repeats of the same candle.
   useEffect(() => {
     const st = allTfPred?.setup;
     if (aiUnlocked && st?.candle_open) announceSetup(st);
   }, [aiUnlocked, allTfPred?.setup?.candle_open, allTfPred?.setup?.market]);
-  const waitLabel: string | null = aiDataMissing ? "AI LOADING…" : isGoldSym && frontSignal === "WAIT" ? `NO EDGE · lean ${goldLean} (coin flip)` : sessionWait;
+  void goldLean;
+  const waitLabel: string | null = aiDataMissing ? "AI LOADING…" : sessionWait;
 
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
@@ -2101,7 +2103,7 @@ export default function MarketDetail() {
             setTradeDuration={setTradeDuration}
             stableBankDir={frontSignal === "SELL" ? "SELL" : "BUY"}
             frontSignal={frontSignal}
-            waitReason={aiDataMissing ? "AI loading…" : isGoldSym && frontSignal === "WAIT" ? "NO TRADE · gold has no edge" : null}
+            waitReason={aiDataMissing ? "AI loading…" : null}
             marketSymbol={instrument?.symbol}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
@@ -2264,11 +2266,11 @@ export default function MarketDetail() {
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {!aiUnlocked ? "🔒 TAP AI BOT FOR AI SIGNAL" : frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : aiDataMissing ? "AI ⏸ WAIT · LOADING…" : isGoldSym ? "AI ⏸ NO TRADE · NO EDGE" : `AI ⏸ WAIT${waitLabel ? ` · ${waitLabel}` : ""}`}
+                  {!aiUnlocked ? "🔒 TAP AI BOT FOR AI SIGNAL" : frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : aiDataMissing ? "AI ⏸ WAIT · LOADING…" : `AI ⏸ WAIT${waitLabel ? ` · ${waitLabel}` : ""}`}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
-                {aiUnlocked && !isGoldSym && (
+                {aiUnlocked && (
                   <>
                     {(["1m", "5m", "15m", "30m"] as const).map(mtfKey => {
                       const s = allTf?.[mtfKey]?.available ? aiConfluenceState.displayedTfSigs[mtfKey] : undefined;
