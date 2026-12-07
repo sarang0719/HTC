@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { RealAccuracyLine, RealScoreStrip, announceSetup } from "@/components/market/RealAccuracy";
+import { BigMoveWarning } from "@/components/market/BigMoveWarning";
 import { AiCorePanel } from "@/components/market/AiCorePanel";
 import { EntryAlarmWatcher } from "@/components/market/EntryAlarm";
 import { getLiveForexSessionAssessment } from "@/lib/forex-sessions";
@@ -2088,6 +2089,7 @@ export default function MarketDetail() {
           </div>
 
           {/* TRADING FORM */}
+          <BigMoveWarning className="mx-4 mt-3" symbol={instrument?.symbol} candles1m={base1mCandles?.length >= 61 ? base1mCandles : (timeframe === "1m" ? chartCandles : undefined)} />
           <TradingOrderPanel
             user={user}
             tradeAmount={tradeAmount}
@@ -2246,6 +2248,7 @@ export default function MarketDetail() {
         return (
           <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-card/95 backdrop-blur-xl border-t border-white/10 px-3 pt-2.5 pb-6 flex flex-col gap-2 shadow-[0_-10px_40px_rgba(0,0,0,0.6)]">
             <RealAccuracyLine symbol={instrument?.symbol} timeframe={timeframe} showSetup={isAdmin} />
+            <BigMoveWarning symbol={instrument?.symbol} candles1m={base1mCandles?.length >= 61 ? base1mCandles : (timeframe === "1m" ? chartCandles : undefined)} />
             {/* Live AI Status Banner + MTF Summary */}
             <div
               onClick={handleOpenBotPopup}

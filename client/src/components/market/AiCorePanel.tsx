@@ -223,8 +223,11 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
             )}
             {gold ? (
               <div className="space-y-0.5">
+                <div className="text-[10px] font-bold text-slate-400">A · Big-candle reversal (tested 56%)</div>
                 <Check ok={Boolean(m)}>Last 15m candle at least 1.5× normal size{m ? ` (${m[1]}×)` : ""}</Check>
                 <Check ok={Boolean(m)}>Strong body, over 60% of the candle{m ? ` (${m[2]}%, ${m[3]})` : ""}</Check>
+                <div className="pt-1 text-[10px] font-bold text-slate-400">or B · Breakout pullback (tested 57%, new)</div>
+                <Check ok={st?.name === "Breakout pullback"}>Last 15m candle closed beyond the 20-candle high or low</Check>
                 <Check ok={Boolean(st)}>Trade the opposite way for one candle{st ? ` → ${st.direction}` : ""}</Check>
               </div>
             ) : st?.checks ? (

@@ -52,3 +52,29 @@ export function goldReversalSetup(bars: { time: number; open: number; high: numb
     tested_hit_pct: 56.2, tested_per_day: 5,
   };
 }
+
+/**
+ * Gold 15m "breakout pullback": the 15m candle that just closed broke the high (or low) of the 20 candles before it
+ * → bet on the next 15m candle going the other way. Gold tends to pull back after a range break.
+ * Tested on 60 days of Dukascopy spot gold (Oct–Dec 2026): research 55.8% (n=267), unseen 59.0% (n=195),
+ * all 57.1% ±4.5 (n=462), above break-even in 6 of 10 weeks; ~10 per day. Continuation lost (41–48%).
+ */
+export const GOLD_BREAKOUT_N = 20;
+export function goldBreakoutPullbackSetup(bars: { time: number; open: number; high: number; low: number; close: number }[], openSec: number): TopSetup | null {
+  const closed = bars.filter(b => Number(b.time) < openSec && b.high > b.low);
+  if (closed.length < GOLD_BREAKOUT_N + 1) return null;
+  const last = closed[closed.length - 1];
+  if (Number(last.time) !== openSec - 900) return null;            // must be the candle that just closed
+  const prior = closed.slice(-GOLD_BREAKOUT_N - 1, -1);
+  const hi = Math.max(...prior.map(b => b.high)), lo = Math.min(...prior.map(b => b.low));
+  let dir: Dir | null = null, what = "";
+  if (last.close > hi) { dir = "SELL"; what = `closed above the ${GOLD_BREAKOUT_N}-candle high (${hi.toFixed(2)})`; }
+  else if (last.close < lo) { dir = "BUY"; what = `closed below the ${GOLD_BREAKOUT_N}-candle low (${lo.toFixed(2)})`; }
+  if (!dir) return null;
+  return {
+    market: "XAUUSD", tf: "15m", candle_open: openSec, candle_close: openSec + 900, direction: dir,
+    name: "Breakout pullback",
+    rule: `last 15m candle ${what} → pullback ${dir}`,
+    tested_hit_pct: 57.1, tested_per_day: 10,
+  };
+}

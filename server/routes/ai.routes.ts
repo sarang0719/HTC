@@ -1,3 +1,5 @@
+import { db } from "../db";
+import { sql } from "drizzle-orm";
 import { Router, type Request, type Response } from "express";
 import fs from "fs";
 import rateLimit from "express-rate-limit";
@@ -9,7 +11,7 @@ import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
 import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest, getSuperLive } from "../signal-scorer";
-import { btcTopSetup, goldReversalSetup, SETUP_TFS, type TopSetup } from "../setups";
+import { btcTopSetup, goldReversalSetup, goldBreakoutPullbackSetup, SETUP_TFS, type TopSetup } from "../setups";
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
 import { btcSuperSignal } from "../super-signal";
 import { getBtcMode } from "../market-mode";
@@ -1351,6 +1353,23 @@ const ALL_TFS = ["1m", "5m", "15m", "30m"];
 // TOP SETUPS: rare filtered calls with the best tested win rates (see server/setups.ts)
 const SUPER_MIN_LIVE = 100, BREAKEVEN_PCT = 54.05;
 const setupCache = new Map<string, { at: number; v: TopSetup | null }>();
+// Safety switch for the gold breakout-pullback setup: counted from the day it went live; after 100 live gold
+// setup trades below break-even it turns itself off.
+const GOLD_BREAKOUT_LIVE_FROM = Date.UTC(2026, 11, 7, 7, 0) / 1000;
+let goldBrkCache: { at: number; ok: boolean } | null = null;
+async function goldBreakoutLiveOk(): Promise<boolean> {
+  if (goldBrkCache && Date.now() - goldBrkCache.at < 10 * 60_000) return goldBrkCache.ok;
+  let ok = true;
+  try {
+    const r: any = await db.execute(sql`SELECT count(*)::int AS n, sum(CASE WHEN win THEN 1 ELSE 0 END)::int AS w
+      FROM ai_signal_outcomes WHERE market = 'XAUUSD' AND kind = 'setup' AND candle_open >= ${GOLD_BREAKOUT_LIVE_FROM}`);
+    const row = (r?.rows ?? r ?? [])[0];
+    const n = Number(row?.n ?? 0), w = Number(row?.w ?? 0);
+    ok = !(n >= 100 && (w / n) * 100 < BREAKEVEN_PCT);
+  } catch { /* keep on if the record cannot be read */ }
+  goldBrkCache = { at: Date.now(), ok };
+  return ok;
+}
 export async function getTopSetup(market: string): Promise<TopSetup | null> {
   const m = market.toUpperCase() === "GOLD" ? "XAUUSD" : market.toUpperCase();
   const tf = SETUP_TFS[m];
@@ -1390,7 +1409,10 @@ export async function getTopSetup(market: string): Promise<TopSetup | null> {
     }
     else if (isFxOpen() && spotGoldReadyFor(tf)) {
       const bars: any[] | null = await getSpotGoldKlines(tf, 240);
-      if (bars?.length) v = goldReversalSetup(bars.map(b => ({ time: Number(b.time), open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close) })), open);
+      if (bars?.length) {
+        const bb = bars.map(b => ({ time: Number(b.time), open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close) }));
+        v = goldReversalSetup(bb, open) || ((await goldBreakoutLiveOk()) ? goldBreakoutPullbackSetup(bb, open) : null);
+      }
     }
   } catch { v = null; }
   setupCache.set(ck, { at: Date.now(), v });
