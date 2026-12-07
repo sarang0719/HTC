@@ -165,6 +165,19 @@ router.post("/api/admin/payments/:id/review", checkAdmin, async (req: any, res: 
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });
 
+// 11. Full live record of scored AI calls (for accuracy research), admin only
+router.get("/api/admin/outcomes", checkAdmin, async (req: Request, res: Response) => {
+  try {
+    const market = String(req.query.market || "XAUUSD").toUpperCase();
+    const limit = Math.min(50000, Math.max(1, Number(req.query.limit) || 20000));
+    const { db } = await import("../db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT tf, candle_open, kind, at_sec, direction, strong, entry, close, win
+      FROM ai_signal_outcomes WHERE market = ${market} ORDER BY candle_open DESC LIMIT ${limit}`);
+    res.json(r?.rows ?? r ?? []);
+  } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
 // 10. Firebase connection status (Google sign-in + Firestore)
 router.get("/api/admin/firebase-status", checkAdmin, async (_req: Request, res: Response) => {
   const { firebaseStatus } = await import("../firebase-admin");
