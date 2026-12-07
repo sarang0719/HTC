@@ -80,9 +80,12 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
   const liveP = liveTf?.last100_n ? liveTf.last100_hit_pct : null;
   const liveN = liveTf?.last100_n ?? 0;
   const gold = isGold(symbol);
+  // Gold: no tested edge on the normal call → show NO TRADE unless a tested setup fires on this timeframe or the call is strong
+  const goldSetupHere = gold && setupRes?.setup && setupRes?.timeframe === tf;
+  const goldNoTrade = gold && hasCall && !goldSetupHere && !strong;
   const verdict = !hasCall ? null
     : gold && setupRes?.setup && setupRes?.timeframe === tf ? { t: "SETUP ACTIVE", c: "text-cyan-100 bg-cyan-500/15 ring-cyan-400/40", d: "Follow the 🎯 setup below, not the normal call." }
-    : gold ? { t: "NO PROVEN EDGE", c: "text-rose-200 bg-rose-500/15 ring-rose-400/40", d: "Gold tests ~51% on its normal call. Practice only." }
+    : gold ? { t: "NO PROVEN EDGE", c: "text-rose-200 bg-rose-500/15 ring-rose-400/40", d: "Gold's normal call won 49.6% of 1,354 live 1m candles (4–7 Dec) and ~51% in testing: a coin flip, below the 54.05% break-even. Wait for a 🎯 setup." }
     : tested != null && tested >= 55 && (liveP == null || liveN < 30 || liveP >= BE) ? { t: "TRADEABLE", c: "text-emerald-200 bg-emerald-500/15 ring-emerald-400/40", d: "Confidence band above break-even in testing." }
     : cur?.mode?.favourable && (liveP == null || liveN < 30 || liveP >= BE) ? { t: "QUIET MARKET +", c: "text-emerald-200 bg-emerald-500/15 ring-emerald-400/40", d: `Quiet market: the 1m AI tested ${cur.mode.tested_pct}% in this mode (break-even 54.05%). Small edge, trade small.` }
     : { t: "WEAK EDGE", c: "text-amber-200 bg-amber-500/15 ring-amber-400/40", d: "Close to a coin flip. Trade small or skip." };
@@ -122,9 +125,16 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
           ) : (
             <>
               <div className="flex items-center justify-between">
+                {goldNoTrade ? (
+                  <div data-testid="gold-no-trade">
+                    <div className="text-3xl font-black tracking-tight text-amber-200">⏸ NO TRADE</div>
+                    <div className="text-[11px] text-slate-400">AI lean: {buy ? "▲ BUY" : "▼ SELL"} · coin flip, not a signal</div>
+                  </div>
+                ) : (
                 <div className={cn("text-3xl font-black tracking-tight", buy ? "text-emerald-300 drop-shadow-[0_0_14px_rgba(52,211,153,0.45)]" : "text-rose-300 drop-shadow-[0_0_14px_rgba(251,113,133,0.45)]")}>
                   {buy ? "▲ BUY" : "▼ SELL"}{strong && <span className="ml-1.5 align-middle text-base text-cyan-200">✓</span>}
                 </div>
+                )}
                 {verdict && <span className={cn("rounded-md px-2 py-1 text-[10px] font-black tracking-wider ring-1", verdict.c)}>{verdict.t}</span>}
               </div>
               <div className="mt-0.5 text-[10px] text-slate-400">Fixed at candle open, does not change until the close. {verdict?.d}</div>
@@ -172,9 +182,13 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
               return (
                 <React.Fragment key={t}>
                   <span className={cn("font-mono font-bold", t === tf ? "text-cyan-200" : "text-slate-400")}>{t}</span>
+                  {gold && a?.available && !(a.signal === "BUY" || a.signal === "SELL") ? (
+                    <span className="font-bold text-slate-500" title="Gold's normal call has no tested edge: shown as a lean, not a signal">lean {d === "BUY" ? "▲" : "▼"} · no trade</span>
+                  ) : (
                   <span className={cn("font-black", !a?.available ? "text-slate-500" : d === "BUY" ? "text-emerald-300" : "text-rose-300")}>
                     {!a?.available ? "—" : d === "BUY" ? "▲ BUY" : "▼ SELL"}{a?.available && (a.signal === "BUY" || a.signal === "SELL") ? " ✓" : ""}
                   </span>
+                  )}
                   <span className={cn("font-mono", ts == null ? "text-slate-500" : ts >= BE ? "text-emerald-300" : "text-rose-300")}>{ts != null ? `${ts}%` : "—"}</span>
                   <span className={cn("font-mono", pctTone(lv?.last100_hit_pct, lv?.last100_n ?? 0))}>{lv?.last100_n ? `${lv.last100_hit_pct}% (${lv.last100_n})` : "—"}</span>
                 </React.Fragment>

@@ -351,6 +351,8 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               {(() => {
                 const k = (timeframe || "1m").toLowerCase();
                 const ai = aiSignals[k] || "WAIT";
+                const goldSym = /^(XAU|GOLD|PAXG)/i.test(String(tpSlLevels?.symUpper || ""));
+                if (goldSym && !aiStrong[k]) return <>AI ⏸ NO TRADE · lean {ai === "SELL" ? "SELL" : "BUY"} (no edge)</>;
                 return <>AI {ai === "BUY" ? "▲ BUY" : ai === "SELL" ? "▼ SELL" : "⏸ WAIT"}{ai !== "WAIT" ? (aiIsLive[k] ? " · LIVE" : " · at open") : ""}</>;
               })()}
             </span>

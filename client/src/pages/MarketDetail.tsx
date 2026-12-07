@@ -585,7 +585,16 @@ export default function MarketDetail() {
     for (const tf of ["1m", "5m", "15m", "30m"]) out[tf] = false; // signal is the candle-open call
     return out;
   }, [allTfPred]);
-  const frontSignal: "BUY" | "SELL" | "WAIT" = aiSignals[activeTfKey] || "BUY";
+  // GOLD: the normal AI call scores ~50% live (no edge), so it is NOT shown as BUY/SELL. A direction is shown only
+  // when the server says the call is strong, or a tested top setup fires on this timeframe; otherwise NO TRADE.
+  const isGoldSym = /^(XAU|GOLD|PAXG)/i.test(instrument?.symbol || "");
+  const goldSetupDir: "BUY" | "SELL" | null = isGoldSym && allTfPred?.setup && String(allTfPred.setup.tf).toLowerCase() === activeTfKey
+    ? (allTfPred.setup.direction === "SELL" ? "SELL" : "BUY") : null;
+  const goldStrongDir: "BUY" | "SELL" | null = isGoldSym && (allTf?.[activeTfKey]?.signal === "BUY" || allTf?.[activeTfKey]?.signal === "SELL")
+    ? allTf[activeTfKey].signal : null;
+  const goldLean: "BUY" | "SELL" = aiSignals[activeTfKey] === "SELL" ? "SELL" : "BUY";
+  const frontSignal: "BUY" | "SELL" | "WAIT" = isGoldSym ? (goldSetupDir || goldStrongDir || "WAIT") : (aiSignals[activeTfKey] || "BUY");
+  const waitLabel: string | null = isGoldSym && frontSignal === "WAIT" ? `NO EDGE · lean ${goldLean} (coin flip)` : sessionWait;
 
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
@@ -2075,7 +2084,7 @@ export default function MarketDetail() {
             setTradeDuration={setTradeDuration}
             stableBankDir={frontSignal === "SELL" ? "SELL" : "BUY"}
             frontSignal={frontSignal}
-            waitReason={null}
+            waitReason={isGoldSym && frontSignal === "WAIT" ? "NO TRADE · gold has no edge" : null}
             marketSymbol={instrument?.symbol}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
@@ -2237,11 +2246,11 @@ export default function MarketDetail() {
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {!aiUnlocked ? "🔒 TAP AI BOT FOR AI SIGNAL" : frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : `AI ⏸ WAIT${sessionWait ? ` · ${sessionWait}` : ""}`}
+                  {!aiUnlocked ? "🔒 TAP AI BOT FOR AI SIGNAL" : frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : isGoldSym ? "AI ⏸ NO TRADE · NO EDGE" : `AI ⏸ WAIT${waitLabel ? ` · ${waitLabel}` : ""}`}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
-                {aiUnlocked && (
+                {aiUnlocked && !isGoldSym && (
                   <>
                     {(["1m", "5m", "15m", "30m"] as const).map(mtfKey => {
                       const s = aiConfluenceState.displayedTfSigs[mtfKey];
