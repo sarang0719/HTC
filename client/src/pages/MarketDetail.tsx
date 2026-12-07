@@ -315,9 +315,13 @@ export default function MarketDetail() {
   const [trainingProgress, setTrainingProgress] = useState(0);
   const [trainCount, setTrainCount] = useState(0);
 
+  const [base1mCandles, setBase1mCandles] = useState<any[]>([]);
+  const [chartCandles, setChartCandles] = useState<any[]>([]);
   const liveVolatility = useMemo(() => {
-    if (candlesRef.current && candlesRef.current.length >= 7) {
-      const candles = candlesRef.current;
+    const src = (candlesRef.current && candlesRef.current.length >= 7) ? candlesRef.current
+      : (chartCandles?.length >= 7 ? chartCandles : (base1mCandles?.length >= 7 ? base1mCandles : null));
+    if (src) {
+      const candles = src;
       const n = candles.length - 1;
       const recentRanges = candles.slice(Math.max(0, n - 7), n + 1).map((c: any) => c.high - c.low);
       const avgATR = recentRanges.reduce((a: number, b: number) => a + b, 0) / Math.max(1, recentRanges.length);
@@ -337,12 +341,12 @@ export default function MarketDetail() {
     }
 
     return {
-      atrValue: "0.00",
+      atrValue: "—",
       ratio: 1.0,
       isHigh: Boolean(hasHighImpactNews),
       label: hasHighImpactNews ? `🔴 HIGH (NEWS SPIKE)` : `🟢 NORMAL (1.0x ATR)`
     };
-  }, [prediction, hasHighImpactNews, candlesRef.current?.length]);
+  }, [prediction, hasHighImpactNews, candlesRef.current?.length, chartCandles?.length, base1mCandles?.length]);
 
   // --- Manual Sound Alert & Entry Voice Toggle States (off until manually activated) ---
   const [isSoundEnabled, setIsSoundEnabled] = useState<boolean>(() => {
@@ -393,8 +397,6 @@ export default function MarketDetail() {
     }
   }, [displayPrice, candlesRef.current?.length, instrument?.symbol, isSoundEnabled]);
 
-  const [base1mCandles, setBase1mCandles] = useState<any[]>([]);
-  const [chartCandles, setChartCandles] = useState<any[]>([]);
 
   // --- Browser Audio Context Auto-Unlock & Test Sound Engine ---
   useEffect(() => {
@@ -566,9 +568,9 @@ export default function MarketDetail() {
     for (const tf of ["1m", "5m", "15m", "30m"]) {
       const a = allTf?.[tf];
       const dir = a?.available ? a.direction : lastAiDirRef.current[tf];
-      const d: "BUY" | "SELL" = dir === "SELL" ? "SELL" : "BUY";
-      lastAiDirRef.current[tf] = d;
-      out[tf] = d;
+      if (dir !== "BUY" && dir !== "SELL") { out[tf] = "WAIT"; continue; }   // no data yet: never invent a direction
+      lastAiDirRef.current[tf] = dir;
+      out[tf] = dir;
     }
     return out;
   }, [allTfPred]);
@@ -593,14 +595,15 @@ export default function MarketDetail() {
   const goldStrongDir: "BUY" | "SELL" | null = isGoldSym && (allTf?.[activeTfKey]?.signal === "BUY" || allTf?.[activeTfKey]?.signal === "SELL")
     ? allTf[activeTfKey].signal : null;
   const goldLean: "BUY" | "SELL" = aiSignals[activeTfKey] === "SELL" ? "SELL" : "BUY";
-  const frontSignal: "BUY" | "SELL" | "WAIT" = isGoldSym ? (goldSetupDir || goldStrongDir || "WAIT") : (aiSignals[activeTfKey] || "BUY");
+  const aiDataMissing = !(aiSignals[activeTfKey] === "BUY" || aiSignals[activeTfKey] === "SELL");
+  const frontSignal: "BUY" | "SELL" | "WAIT" = isGoldSym ? (goldSetupDir || goldStrongDir || "WAIT") : (aiSignals[activeTfKey] || "WAIT");
   // 🎯 Top setup alert (dog bark + vibration + message) the moment a setup fires, for admins and for users
   // while their AI box is open. announceSetup ignores repeats of the same candle.
   useEffect(() => {
     const st = allTfPred?.setup;
     if (aiUnlocked && st?.candle_open) announceSetup(st);
   }, [aiUnlocked, allTfPred?.setup?.candle_open, allTfPred?.setup?.market]);
-  const waitLabel: string | null = isGoldSym && frontSignal === "WAIT" ? `NO EDGE · lean ${goldLean} (coin flip)` : sessionWait;
+  const waitLabel: string | null = aiDataMissing ? "AI LOADING…" : isGoldSym && frontSignal === "WAIT" ? `NO EDGE · lean ${goldLean} (coin flip)` : sessionWait;
 
   const aiConfluenceState = useMemo(() => {
     const cleanTf = (timeframe || "1m").toLowerCase();
@@ -813,10 +816,15 @@ export default function MarketDetail() {
       epVal = displayPrice;
     }
     // Levels must follow the AI's actual call for this candle (not a separate MTF state)
+    // Levels follow the call SHOWN on screen. The server's levels are used only when they were made for that same
+    // direction; otherwise they are rebuilt for the shown call (never a BUY label with SELL levels).
     const predDir = (prediction as any)?.constant_direction || prediction?.direction;
-    const isBuy = predDir === "BUY" || predDir === "SELL" ? predDir === "BUY" : aiConfluenceState.currentTfDir === "BUY";
-    let tpVal = prediction?.targetPrice ?? (isBuy ? epVal + tpDistVal : epVal - tpDistVal);
-    let slVal = prediction?.stopLossPrice ?? (isBuy ? epVal - slDistVal : epVal + slDistVal);
+    const shownDir = frontSignal === "BUY" || frontSignal === "SELL" ? frontSignal : null;
+    const noTrade = !shownDir;
+    const isBuy = shownDir ? shownDir === "BUY" : (predDir === "BUY");
+    const levelsMatch = shownDir != null && predDir === shownDir;
+    let tpVal = (levelsMatch ? prediction?.targetPrice : undefined) ?? (isBuy ? epVal + tpDistVal : epVal - tpDistVal);
+    let slVal = (levelsMatch ? prediction?.stopLossPrice : undefined) ?? (isBuy ? epVal - slDistVal : epVal + slDistVal);
     const tpInvalid =
       !isFinite(tpVal) ||
       tpVal <= 0 ||
@@ -837,7 +845,7 @@ export default function MarketDetail() {
     const { ptsStr: slPtsStr, pipsStr: slPipsStr } = formatPointsAndPips(symUpper, slDiff);
     const { ptsStr: tpPtsStr, pipsStr: tpPipsStr } = formatPointsAndPips(symUpper, tpDiff);
 
-    return { is3to1, symUpper, isGold, isBtc, isForex, epVal, tpVal, slVal, slPtsStr, slPipsStr, tpPtsStr, tpPipsStr };
+    return { is3to1, symUpper, isGold, isBtc, isForex, epVal, tpVal, slVal, slPtsStr, slPipsStr, tpPtsStr, tpPipsStr, noTrade, isBuy };
   }, [
     instrument?.symbol,
     timeframe,
@@ -848,7 +856,8 @@ export default function MarketDetail() {
     prediction?.stopLossPrice,
     prediction?.direction,
     (prediction as any)?.constant_direction,
-    aiConfluenceState.currentTfDir
+    aiConfluenceState.currentTfDir,
+    frontSignal
   ]);
 
   // --- Real-Time XAUUSD & BTCUSD TP-Hit Indication (Soft Cat = BUY, Soft Coin = SELL) ---
@@ -2090,7 +2099,7 @@ export default function MarketDetail() {
             setTradeDuration={setTradeDuration}
             stableBankDir={frontSignal === "SELL" ? "SELL" : "BUY"}
             frontSignal={frontSignal}
-            waitReason={isGoldSym && frontSignal === "WAIT" ? "NO TRADE · gold has no edge" : null}
+            waitReason={aiDataMissing ? "AI loading…" : isGoldSym && frontSignal === "WAIT" ? "NO TRADE · gold has no edge" : null}
             marketSymbol={instrument?.symbol}
             isNoTrade={aiConfluenceState.isNoTrade}
             confidence={aiConfluenceState.conf}
@@ -2252,23 +2261,23 @@ export default function MarketDetail() {
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <BrainCircuit className="w-3.5 h-3.5 shrink-0 animate-pulse" />
                 <span className="truncate">
-                  {!aiUnlocked ? "🔒 TAP AI BOT FOR AI SIGNAL" : frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : isGoldSym ? "AI ⏸ NO TRADE · NO EDGE" : `AI ⏸ WAIT${waitLabel ? ` · ${waitLabel}` : ""}`}
+                  {!aiUnlocked ? "🔒 TAP AI BOT FOR AI SIGNAL" : frontSignal === "BUY" ? "AI ▲ BUY" : frontSignal === "SELL" ? "AI ▼ SELL" : aiDataMissing ? "AI ⏸ WAIT · LOADING…" : isGoldSym ? "AI ⏸ NO TRADE · NO EDGE" : `AI ⏸ WAIT${waitLabel ? ` · ${waitLabel}` : ""}`}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
                 {aiUnlocked && !isGoldSym && (
                   <>
                     {(["1m", "5m", "15m", "30m"] as const).map(mtfKey => {
-                      const s = aiConfluenceState.displayedTfSigs[mtfKey];
+                      const s = allTf?.[mtfKey]?.available ? aiConfluenceState.displayedTfSigs[mtfKey] : undefined;
                       return (
                         <span
                           key={mtfKey}
                           className={cn(
                             "px-1 py-0.5 rounded text-[8px] font-black",
-                            s === "BUY" ? "bg-emerald-500/25 text-emerald-300" : "bg-rose-500/25 text-rose-300"
+                            s === "BUY" ? "bg-emerald-500/25 text-emerald-300" : s === "SELL" ? "bg-rose-500/25 text-rose-300" : "bg-white/10 text-slate-400"
                           )}
                         >
-                          {mtfKey}{s === "BUY" ? "↑" : "↓"}
+                          {mtfKey}{s === "BUY" ? "↑" : s === "SELL" ? "↓" : "–"}
                         </span>
                       );
                     })}

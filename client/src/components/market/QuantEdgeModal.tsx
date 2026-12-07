@@ -403,7 +403,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
               <Bar left={typeof bookBidPct === "number" ? bookBidPct : null} label="Order book (top levels)" />
               <div className="text-[10px] text-muted-foreground">
                 {aggBuyPct === null && bookBidPct === null
-                  ? "Order-flow data unavailable for this market."
+                  ? (/^(BTC|XAU|GOLD)/i.test(String(tpSlLevels?.symUpper || "")) ? "Order-flow data loading…" : "Order-flow data unavailable for this market.")
                   : flowDir === "NEUTRAL"
                     ? "Buyers and sellers roughly balanced."
                     : `Aggressive ${flowDir === "BUY" ? "buyers" : "sellers"} dominating recent candles${typeof aggSellPct === "number" ? "" : ""}.`}
@@ -545,7 +545,12 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
                 );
               })()}
 
-              <div className="grid grid-cols-3 gap-1.5">
+              {tpSlLevels?.noTrade && (
+                <div className="mb-1.5 rounded-lg bg-amber-500/10 px-2 py-1 text-[10.5px] font-bold text-amber-200 ring-1 ring-amber-400/30">
+                  ⏸ No trade this candle: levels below are for reference only
+                </div>
+              )}
+              <div className={cn("grid grid-cols-3 gap-1.5", tpSlLevels?.noTrade && "opacity-50")}>
                 <div className="bg-sky-500/10 border border-sky-500/20 p-2 rounded-xl text-center">
                   <span className="text-[7.5px] font-bold text-sky-400 uppercase block tracking-wider">
                     📍 Entry Price (EP)
@@ -643,7 +648,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
         className="w-full h-8 text-[10px] font-black uppercase mt-4 bg-primary/20 hover:bg-primary/30 text-primary border border-primary/30"
         onClick={() => setShowPaymentModal(true)}
       >
-        {limitedView ? `AI openings left: ${totalRemaining} · Buy more` : `AI Credits: ${totalRemaining} Remaining`}
+        {limitedView ? `AI openings left: ${totalRemaining} · Buy more` : "AI access: unlimited (admin)"}
       </Button>
     </div>
   );
