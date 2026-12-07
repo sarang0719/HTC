@@ -152,6 +152,15 @@ export function AiUsagePanel() {
                             onClick={() => askBlock(r, "isBlocked", !r.isBlocked)}>{r.isBlocked ? "Unblock account" : "Block account"}</Button>
                           <Button size="sm" variant="ghost" disabled={control.isPending} className="h-6 text-[10px]"
                             onClick={() => askBlock(r, "isAIBlocked", !r.isAIBlocked)}>{r.isAIBlocked ? "Allow AI" : "Block AI only"}</Button>
+                          <div className={cn("pt-1 text-[10px] font-bold", r.passActive ? "text-emerald-400" : "text-muted-foreground")} data-testid={`pass-${r.id}`}>
+                            {r.passActive ? `AI pass until ${format(new Date(r.passUntil), "dd MMM")}` : "No AI pass"}
+                          </div>
+                          <div className="flex gap-1">
+                            <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" disabled={save.isPending}
+                              onClick={() => { if (confirm(`Give ${r.email} 30 days of AI access?`)) save.mutate({ id: r.id, body: { passDays: 30 } }); }}>+30 days</Button>
+                            {r.passActive && <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-rose-300" disabled={save.isPending}
+                              onClick={() => { if (confirm(`Remove the AI pass of ${r.email}?`)) save.mutate({ id: r.id, body: { revokePass: true } }); }}>Remove</Button>}
+                          </div>
                         </div>
                       )}
                     </td>
@@ -224,6 +233,7 @@ export function PaymentsPanel() {
     refetchInterval: 20000,
   });
   const [notes, setNotes] = useState<Record<number, string>>({});
+  const [viewing, setViewing] = useState<number | null>(null);
   const [msg, setMsg] = useState("");
   const review = useMutation({
     mutationFn: (v: { id: number; status: "APPROVED" | "REJECTED"; adminNote?: string }) => send(`/api/admin/payments/${v.id}/review`, "POST", { status: v.status, adminNote: v.adminNote }),
@@ -236,6 +246,13 @@ export function PaymentsPanel() {
   });
 
   return (
+    <>
+    {viewing != null && (
+      <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/85 p-4" onClick={() => setViewing(null)} data-testid="shot-viewer">
+        <img src={`/api/admin/payments/${viewing}/screenshot`} alt="Payment screenshot full size" className="max-h-[90vh] max-w-full rounded-xl" />
+        <button className="absolute right-5 top-5 rounded-full bg-white/10 px-3 py-1 text-white">Close ✕</button>
+      </div>
+    )}
     <Card className="bg-card/30 border-border/40" data-testid="admin-payments">
       <CardHeader className="pb-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">UPI payment verification</CardTitle>
@@ -249,7 +266,7 @@ export function PaymentsPanel() {
       </CardHeader>
       <CardContent className="space-y-3">
         {msg && <div className="text-xs text-emerald-400">{msg}</div>}
-        <p className="text-[11px] text-muted-foreground">Check that the UTR and amount appear in your bank / UPI app before approving. Approving adds the plan's openings to the user right away.</p>
+        <p className="text-[11px] text-muted-foreground">Open the screenshot and check that the payment (amount, time, UTR) really arrived in your bank / UPI app before approving. Approving an AI access pass unlocks the AI bot for that user right away.</p>
         {isLoading ? <div className="text-sm text-muted-foreground">Loading…</div> : list.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground border border-dashed border-border/40 rounded-xl">No {status ? status.toLowerCase() : ""} payments.</div>
         ) : list.map(p => (
@@ -257,12 +274,17 @@ export function PaymentsPanel() {
             <div className="space-y-1 text-xs">
               <div className="flex items-center gap-2">
                 <span className="text-lg font-black">₹{p.amount}</span>
-                <span className="text-muted-foreground">{p.plan_id} · {p.credits} openings</span>
+                <span className="text-muted-foreground">{p.plan_id === "ai_pass" ? "AI access pass" : `${p.plan_id} · ${p.credits} openings`}</span>
                 <span className={cn("text-[9px] font-black px-1.5 py-0.5 rounded",
                   p.status === "APPROVED" ? "bg-emerald-500/20 text-emerald-300" : p.status === "REJECTED" ? "bg-rose-500/20 text-rose-300" : "bg-amber-500/20 text-amber-300")}>{p.status}</span>
               </div>
               <div><b>{p.name || p.email}</b> <span className="text-muted-foreground">{p.email}</span></div>
-              <div className="font-mono">UTR: <b>{p.utr}</b></div>
+              <div className="font-mono">UTR: <b>{p.utr || "—"}</b></div>
+              {p.has_screenshot && (
+                <button onClick={() => setViewing(p.id)} className="mt-1 block" title="Open the payment screenshot" data-testid={`shot-thumb-${p.id}`}>
+                  <img src={`/api/admin/payments/${p.id}/screenshot`} alt="Payment screenshot" className="h-28 rounded-lg border border-border/50 object-cover hover:opacity-90" />
+                </button>
+              )}
               {p.note && <div className="text-muted-foreground">Note: {p.note}</div>}
               <div className="text-muted-foreground">Sent {p.created_at ? format(new Date(p.created_at), "dd MMM yyyy HH:mm") : ""}
                 {p.reviewed_at && <> · reviewed {format(new Date(p.reviewed_at), "dd MMM HH:mm")} by {p.reviewed_by}</>}
@@ -273,7 +295,7 @@ export function PaymentsPanel() {
                 <input value={notes[p.id] || ""} onChange={e => setNotes(s => ({ ...s, [p.id]: e.target.value }))} placeholder="Note to user (optional)" className="h-8 rounded-lg bg-black/30 border border-border/50 px-3 text-xs outline-none" />
                 <div className="flex gap-2">
                   <Button size="sm" className="flex-1 bg-emerald-600 hover:bg-emerald-500 h-8 text-xs" disabled={review.isPending}
-                    onClick={() => { if (confirm(`Approve ₹${p.amount} from ${p.email}? ${p.credits} openings will be added.`)) review.mutate({ id: p.id, status: "APPROVED", adminNote: notes[p.id] }); }}>Approve</Button>
+                    onClick={() => { if (confirm(`Approve ₹${p.amount} from ${p.email}? ${p.plan_id === "ai_pass" ? "The AI bot will be unlocked for this user." : `${p.credits} openings will be added.`}`)) review.mutate({ id: p.id, status: "APPROVED", adminNote: notes[p.id] }); }}>Approve</Button>
                   <Button size="sm" variant="outline" className="flex-1 border-rose-500/40 text-rose-300 h-8 text-xs" disabled={review.isPending}
                     onClick={() => review.mutate({ id: p.id, status: "REJECTED", adminNote: notes[p.id] })}>Reject</Button>
                 </div>
@@ -283,6 +305,7 @@ export function PaymentsPanel() {
         ))}
       </CardContent>
     </Card>
+    </>
   );
 }
 
@@ -305,24 +328,45 @@ export function FirebaseStatusLine() {
 
 export function AdminSettingsPanel() {
   const { data } = useQuery<any>({ queryKey: ["/api/admin/settings"] });
-  const [form, setForm] = useState<{ upi_id?: string; upi_name?: string; ai_daily_limit?: string }>({});
+  const [form, setForm] = useState<{ upi_id?: string; upi_name?: string; ai_daily_limit?: string; ai_pass_usd?: string; ai_pass_price_inr?: string; ai_pass_days?: string }>({});
+  const [requirePass, setRequirePass] = useState<boolean | null>(null);
+  const reqPass = requirePass ?? (data?.ai_require_pass !== false);
   const [hms, setHms] = useState<{ h: string; m: string; s: string } | null>(null);
   const curHms = hms ?? splitHms(Number(data?.ai_daily_seconds || 0));
   const [msg, setMsg] = useState("");
-  const v = (k: "upi_id" | "upi_name" | "ai_daily_limit") => form[k] ?? (data?.[k] != null ? String(data[k]) : "");
+  const v = (k: "upi_id" | "upi_name" | "ai_daily_limit" | "ai_pass_usd" | "ai_pass_price_inr" | "ai_pass_days") => form[k] ?? (data?.[k] != null ? String(data[k]) : "");
   const save = useMutation({
     mutationFn: () => send("/api/admin/settings", "PUT", {
       upi_id: v("upi_id").trim(), upi_name: v("upi_name").trim(),
       ai_daily_limit: Math.max(0, Math.round(Number(v("ai_daily_limit")) || 0)),
       ai_daily_seconds: Math.min(86400, toSecs(curHms.h, curHms.m, curHms.s) ?? 0),
+      ai_require_pass: reqPass,
+      ...(Number(v("ai_pass_usd")) > 0 ? { ai_pass_usd: Number(v("ai_pass_usd")) } : {}),
+      ...(Number(v("ai_pass_price_inr")) > 0 ? { ai_pass_price_inr: Math.round(Number(v("ai_pass_price_inr"))) } : {}),
+      ...(Number(v("ai_pass_days")) > 0 ? { ai_pass_days: Math.round(Number(v("ai_pass_days"))) } : {}),
     }),
-    onSuccess: () => { setMsg("Settings saved."); setForm({}); setHms(null); queryClient.invalidateQueries({ queryKey: ["/api/admin/settings"] }); queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] }); },
+    onSuccess: () => { setMsg("Settings saved."); setForm({}); setHms(null); setRequirePass(null); queryClient.invalidateQueries({ queryKey: ["/api/admin/settings"] }); queryClient.invalidateQueries({ queryKey: ["/api/admin/ai-usage"] }); },
     onError: (e: any) => setMsg(e.message),
   });
   return (
     <Card className="bg-card/30 border-border/40 max-w-xl" data-testid="admin-settings">
       <CardHeader className="pb-3"><CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">AI access & payment settings</CardTitle></CardHeader>
       <CardContent className="space-y-4 text-sm">
+        <div className="rounded-lg border border-border/40 p-3 space-y-2" data-testid="pass-settings">
+          <label className="flex items-center gap-2 text-sm font-bold">
+            <input type="checkbox" checked={reqPass} onChange={e => setRequirePass(e.target.checked)} className="h-4 w-4" />
+            Lock the AI bot until the user pays (AI access pass)
+          </label>
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <label className="space-y-1"><span className="text-muted-foreground">Price in $</span>
+              <input value={v("ai_pass_usd")} onChange={e => setForm(f => ({ ...f, ai_pass_usd: e.target.value }))} inputMode="decimal" className="w-full h-9 rounded-lg bg-black/30 border border-border/50 px-2 font-mono outline-none" /></label>
+            <label className="space-y-1"><span className="text-muted-foreground">Price in ₹ (UPI)</span>
+              <input value={v("ai_pass_price_inr")} onChange={e => setForm(f => ({ ...f, ai_pass_price_inr: e.target.value }))} inputMode="numeric" className="w-full h-9 rounded-lg bg-black/30 border border-border/50 px-2 font-mono outline-none" /></label>
+            <label className="space-y-1"><span className="text-muted-foreground">Days of access</span>
+              <input value={v("ai_pass_days")} onChange={e => setForm(f => ({ ...f, ai_pass_days: e.target.value }))} inputMode="numeric" className="w-full h-9 rounded-lg bg-black/30 border border-border/50 px-2 font-mono outline-none" /></label>
+          </div>
+          <div className="text-[11px] text-muted-foreground">Users pay the ₹ amount to your UPI QR and upload a screenshot; you approve it under UPI payments.</div>
+        </div>
         <label className="block space-y-1">
           <span className="text-xs text-muted-foreground">UPI ID users pay to</span>
           <input value={v("upi_id")} onChange={e => setForm(f => ({ ...f, upi_id: e.target.value }))} placeholder="name@bank" className="w-full h-9 rounded-lg bg-black/30 border border-border/50 px-3 font-mono outline-none" />

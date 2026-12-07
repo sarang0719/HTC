@@ -13,6 +13,9 @@ export interface AiCredits {
   timeLimitSeconds?: number;
   secondsLeft?: number | null;
   blocked?: boolean;
+  requirePass?: boolean;
+  passActive?: boolean;
+  passUntil?: number | null;
 }
 
 export function useAiCredits() {

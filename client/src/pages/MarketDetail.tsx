@@ -1968,7 +1968,7 @@ export default function MarketDetail() {
                 <div className="text-[13px] font-black tracking-[0.2em] text-transparent bg-clip-text bg-gradient-to-r from-cyan-200 via-sky-300 to-violet-300">HTC QUANTUM CORE</div>
                 <div className="mt-2 flex items-center gap-2 text-[12px] font-bold text-violet-200"><Lock className="w-4 h-4" /> Tap to open the AI bot and view AI signals</div>
                 <div className="mt-1 text-[10.5px] text-slate-400">
-                  {isUnlimited ? "" : `${freeRemaining} free opening${freeRemaining === 1 ? "" : "s"} left today${credits?.paidCredits ? ` · ${credits.paidCredits} extra` : ""}. Re-opening within 5 minutes is free.`}
+                  {isUnlimited ? "" : credits?.requirePass && !credits?.passActive ? "Locked: pay $10 by UPI to unlock the AI bot. Approved by our team." : `${freeRemaining} free opening${freeRemaining === 1 ? "" : "s"} left today${credits?.paidCredits ? ` · ${credits.paidCredits} extra` : ""}. Re-opening within 5 minutes is free.`}
                 </div>
               </button>
             )}
@@ -2144,6 +2144,9 @@ export default function MarketDetail() {
           freePredictionsUsed={credits?.freePredictionsUsed ?? 0}
           freePredictionsLimit={credits?.freePredictionsLimit ?? 6}
           paidCredits={credits?.paidCredits ?? 0}
+          requirePass={Boolean(credits?.requirePass)}
+          passActive={Boolean(credits?.passActive)}
+          passUntil={credits?.passUntil ?? null}
         />
       )}
 
@@ -2202,8 +2205,8 @@ export default function MarketDetail() {
               canUseAi ? "bg-indigo-500/10 text-indigo-400 border-indigo-500/20" : "bg-rose-500/10 text-rose-400 border-rose-500/20"
             )}>
               {canUseAi
-                ? <><Zap className="w-3 h-3 text-yellow-400" /> {freeRemaining} left today{credits?.paidCredits ? ` +${credits.paidCredits}` : ""}{aiSecondsLeft != null && <span data-testid="ai-time-left" className={cn("ml-1 font-mono", aiSecondsLeft <= 60 ? "text-rose-300" : "text-sky-300")}>· ⏱ {fmtHms(aiSecondsLeft)}</span>}</>
-                : <><Lock className="w-3 h-3" /> Limit reached</>
+                ? <><Zap className="w-3 h-3 text-yellow-400" /> {credits?.requirePass && credits?.passActive && credits?.passUntil ? `AI until ${new Date(credits.passUntil).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} · ` : ""}{freeRemaining} left today{credits?.paidCredits ? ` +${credits.paidCredits}` : ""}{aiSecondsLeft != null && <span data-testid="ai-time-left" className={cn("ml-1 font-mono", aiSecondsLeft <= 60 ? "text-rose-300" : "text-sky-300")}>· ⏱ {fmtHms(aiSecondsLeft)}</span>}</>
+                : <><Lock className="w-3 h-3" /> {credits?.requirePass && !credits?.passActive ? "Locked · tap to unlock" : "Limit reached"}</>
               }
             </div>
           )}

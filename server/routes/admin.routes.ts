@@ -2,7 +2,7 @@ import { isAdminUser, publicUser, normalizeEmail, gmailError } from "../security
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { storage } from "../storage";
 import { z } from "zod";
-import { usageReport, setUserDailyLimit, setUserDailySeconds, endAiSession, addCredits, listPayments, reviewPayment, getSettings, setSettings } from "../ai-access";
+import { usageReport, setUserDailyLimit, setUserDailySeconds, endAiSession, grantPass, revokePass, paymentScreenshot, addCredits, listPayments, reviewPayment, getSettings, setSettings } from "../ai-access";
 import { destroyUserSessions } from "../pg-session-store";
 
 const router = Router();
@@ -133,7 +133,18 @@ router.patch("/api/admin/users/:id/ai", checkAdmin, async (req: Request, res: Re
       dailyLimit: z.number().int().min(0).max(1000).nullable().optional(),
       addCredits: z.number().int().min(-10000).max(10000).optional(),
       dailySeconds: z.number().int().min(0).max(86400).nullable().optional(),   // 0 = no time limit, null = default
+      passDays: z.number().int().min(1).max(3650).optional(),                   // give N days of AI access
+      revokePass: z.boolean().optional(),
     }).parse(req.body);
+    const extra = z.object({ passDays: z.number().int().min(1).max(3650).optional(), revokePass: z.boolean().optional() }).parse(req.body);
+    if (extra.passDays) {
+      const until = await grantPass(userId, extra.passDays);
+      await storage.logActivity(userId, "AI_PASS_GRANTED", `${extra.passDays} days of AI access given by administrator (until ${until.slice(0, 10)})`);
+    }
+    if (extra.revokePass) {
+      await revokePass(userId);
+      await storage.logActivity(userId, "AI_PASS_REVOKED", "AI access pass removed by administrator");
+    }
     if (dailySeconds !== undefined) {
       await setUserDailySeconds(userId, dailySeconds);
       await storage.logActivity(userId, "AI_TIME_LIMIT_CHANGED", dailySeconds == null ? "Daily AI time reset to default by administrator" : dailySeconds === 0 ? "Daily AI time set to unlimited by administrator" : `Daily AI time set to ${dailySeconds}s by administrator`);
@@ -163,6 +174,18 @@ router.post("/api/admin/payments/:id/review", checkAdmin, async (req: any, res: 
     const { status, adminNote } = z.object({ status: z.enum(["APPROVED", "REJECTED"]), adminNote: z.string().max(300).optional() }).parse(req.body);
     res.json(await reviewPayment(parseInt(String(req.params.id)), status, req.user, adminNote));
   } catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+
+// 13. Payment screenshot (admin only)
+router.get("/api/admin/payments/:id/screenshot", checkAdmin, async (req: Request, res: Response) => {
+  try {
+    const img = await paymentScreenshot(parseInt(String(req.params.id)));
+    if (!img) return res.status(404).json({ message: "No screenshot" });
+    res.setHeader("Content-Type", img.mime);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Security-Policy", "default-src 'none'");
+    res.send(img.data);
+  } catch (err: any) { res.status(500).json({ message: err.message }); }
 });
 
 // 12. Telegram alerts: status and a test message
@@ -250,7 +273,9 @@ router.get("/api/admin/settings", checkAdmin, async (_req: Request, res: Respons
 router.put("/api/admin/settings", checkAdmin, async (req: Request, res: Response) => {
   try {
     const input = z.object({ upi_id: z.string().max(100).optional(), upi_name: z.string().max(100).optional(), ai_daily_limit: z.number().int().min(0).max(1000).optional(),
-      ai_daily_seconds: z.number().int().min(0).max(86400).optional(), telegram_detail: z.enum(["full", "teaser"]).optional() }).parse(req.body);
+      ai_daily_seconds: z.number().int().min(0).max(86400).optional(), telegram_detail: z.enum(["full", "teaser"]).optional(),
+      ai_require_pass: z.boolean().optional(), ai_pass_usd: z.number().min(0.01).max(100000).optional(),
+      ai_pass_price_inr: z.number().int().min(1).max(10000000).optional(), ai_pass_days: z.number().int().min(1).max(3650).optional() }).parse(req.body);
     res.json(await setSettings(input));
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });

@@ -9,6 +9,9 @@ interface AiPaymentModalProps {
   freePredictionsUsed: number;
   freePredictionsLimit: number;
   paidCredits: number;
+  requirePass?: boolean;
+  passActive?: boolean;
+  passUntil?: number | null;
 }
 
 const PLANS = [
@@ -49,7 +52,7 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
-export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, freePredictionsLimit, paidCredits }: AiPaymentModalProps) {
+export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, freePredictionsLimit, paidCredits, requirePass, passActive, passUntil }: AiPaymentModalProps) {
   const [paying, setPaying] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState("pro");
   const [error, setError] = useState("");
@@ -73,6 +76,18 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
   useEffect(() => { if (open) { loadUpi(); setSentMsg(""); setError(""); } }, [open, loadUpi]);
 
   if (!open) return null;
+
+  if (requirePass) {
+    return (
+      <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
+        <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+        <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto bg-[#0f1420] border border-white/10 rounded-2xl shadow-2xl">
+          <button onClick={onClose} className="absolute right-4 top-4 text-muted-foreground hover:text-white" aria-label="Close"><X className="w-5 h-5" /></button>
+          <AiPassPayment onClose={onClose} passActive={passActive} passUntil={passUntil} />
+        </div>
+      </div>
+    );
+  }
 
   const plan = PLANS.find(p => p.id === selectedPlan) || PLANS[1];
   const upiLink = cfg?.upi_id
@@ -343,6 +358,130 @@ export function AiPaymentModal({ open, onClose, onSuccess, freePredictionsUsed, 
         </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Shrink a photo so it uploads quickly (max 1400 px, JPEG), staying under the server's size limit. */
+async function compressImage(file: File): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("Could not read the image.")); i.src = url; });
+    let max = 1400, q = 0.82;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+      const data = c.toDataURL("image/jpeg", q);
+      if (data.length < 900_000) return data;
+      max = Math.round(max * 0.8); q = Math.max(0.55, q - 0.08);
+    }
+    throw new Error("The image is too large. Please crop it and try again.");
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/** $10 AI access: UPI QR + screenshot upload, approved by an admin. */
+export function AiPassPayment({ onClose, passActive, passUntil }: { onClose: () => void; passActive?: boolean; passUntil?: number | null }) {
+  const [cfg, setCfg] = useState<any>(null);
+  const [mine, setMine] = useState<any[]>([]);
+  const [shot, setShot] = useState<string>("");
+  const [utr, setUtr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [ok, setOk] = useState("");
+  const load = useCallback(async () => {
+    const [c, m] = await Promise.all([
+      fetch("/api/payments/config", { credentials: "include" }).then(r => r.ok ? r.json() : null),
+      fetch("/api/payments/mine", { credentials: "include" }).then(r => r.ok ? r.json() : []),
+    ]).catch(() => [null, []]);
+    setCfg(c); setMine(Array.isArray(m) ? m : []);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const pass = cfg?.pass || { usd: 10, inr: 900, days: 30 };
+  const upiLink = cfg?.upi_id ? `upi://pay?pa=${encodeURIComponent(cfg.upi_id)}&pn=${encodeURIComponent(cfg.upi_name || "HTC")}&am=${pass.inr}&cu=INR&tn=${encodeURIComponent("HTC AI access")}` : "";
+  const pending = mine.find(p => p.plan_id === "ai_pass" && p.status === "PENDING");
+
+  const pick = async (f?: File | null) => {
+    setErr(""); setOk("");
+    if (!f) return;
+    if (!/^image\//.test(f.type)) { setErr("Please choose an image (screenshot)."); return; }
+    try { setShot(await compressImage(f)); } catch (e: any) { setErr(e.message); }
+  };
+  const submit = async () => {
+    setErr(""); setOk(""); setBusy(true);
+    try {
+      const r = await fetch("/api/payments/manual", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planId: "ai_pass", utr: utr.trim(), screenshot: shot }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || "Could not send the payment.");
+      setOk("Sent! An admin will check your payment and unlock the AI bot, usually within a few hours.");
+      setShot(""); setUtr(""); load();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="p-5 space-y-4" data-testid="ai-pass-payment">
+      {passActive ? (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-200">
+          ✅ AI unlocked{passUntil ? ` until ${new Date(passUntil).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}` : ""}. Paying again adds {pass.days} more days.
+        </div>
+      ) : (
+        <div className="text-center">
+          <div className="text-xs font-bold uppercase tracking-widest text-indigo-300">Unlock the AI bot</div>
+          <div className="mt-1 text-3xl font-black text-white">${pass.usd} <span className="text-lg text-white/60">(₹{pass.inr})</span></div>
+          <div className="text-sm text-white/60">{pass.days} days of AI signals · approved by our team</div>
+        </div>
+      )}
+
+      {pending && <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 p-2.5 text-xs text-amber-200">⏳ Your payment of ₹{pending.amount} is waiting for approval. You can close this window; the AI unlocks as soon as it's approved.</div>}
+
+      <div className="rounded-xl bg-white p-3 mx-auto w-fit">
+        <img src={cfg?.qr_url || "/upi-qr.png"} alt="UPI QR code to pay HTC" className="h-52 w-52 object-contain" data-testid="upi-qr" />
+      </div>
+      <div className="text-center text-xs text-white/60 space-y-1">
+        <div>1. Scan with any UPI app (GPay, PhonePe, Paytm…) and pay <b className="text-white">₹{pass.inr}</b></div>
+        {cfg?.upi_id && (
+          <div className="flex items-center justify-center gap-2">
+            <span className="font-mono text-white" data-testid="upi-id">{cfg.upi_id}</span>
+            <button onClick={() => navigator.clipboard?.writeText(cfg.upi_id)} className="rounded border border-white/15 px-1.5 py-0.5 text-[10px] text-white/70 hover:text-white"><Copy className="inline h-3 w-3" /> Copy</button>
+          </div>
+        )}
+        {upiLink && <a href={upiLink} className="sm:hidden mt-1 inline-block rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white">Open UPI app (₹{pass.inr})</a>}
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-xs text-white/60">2. Upload the payment screenshot</div>
+        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-white/25 bg-white/5 p-3 text-sm text-white/80 hover:bg-white/10" data-testid="shot-label">
+          <input type="file" accept="image/*" className="hidden" data-testid="shot-input" onChange={e => pick(e.target.files?.[0])} />
+          {shot ? "Change screenshot" : "📷 Choose screenshot"}
+        </label>
+        {shot && <img src={shot} alt="Payment screenshot preview" className="mx-auto max-h-48 rounded-lg border border-white/10" data-testid="shot-preview" />}
+        <input value={utr} onChange={e => setUtr(e.target.value)} placeholder="UTR / transaction ID (optional)" className="w-full h-10 rounded-lg bg-black/40 border border-white/15 px-3 text-sm font-mono text-white outline-none focus:border-indigo-400" />
+        <button onClick={submit} disabled={busy || !shot} data-testid="pass-submit"
+          className="w-full h-11 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-bold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
+          {busy ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending…</> : "Send for approval"}
+        </button>
+        {err && <div className="text-xs text-rose-400">{err}</div>}
+        {ok && <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/25 p-2.5 text-xs text-emerald-300">{ok}</div>}
+      </div>
+
+      {mine.length > 0 && (
+        <div>
+          <div className="text-[10px] font-bold uppercase tracking-wider text-white/40 mb-1.5">Your payments</div>
+          <div className="space-y-1">
+            {mine.slice(0, 5).map(p => (
+              <div key={p.id} className="flex items-center justify-between text-[11px] rounded-lg bg-white/5 px-2.5 py-1.5">
+                <span className="text-white/60">₹{p.amount} · {p.plan_id === "ai_pass" ? "AI access" : p.plan_id} · {new Date(p.created_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}</span>
+                <span className={cn("font-bold", p.status === "APPROVED" ? "text-emerald-400" : p.status === "REJECTED" ? "text-rose-400" : "text-amber-300")} title={p.admin_note || ""}>
+                  {p.status === "APPROVED" ? "Approved" : p.status === "REJECTED" ? `Rejected${p.admin_note ? `: ${p.admin_note}` : ""}` : "Waiting"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <button onClick={onClose} className="w-full text-center text-xs text-white/50 hover:text-white">Close</button>
     </div>
   );
 }

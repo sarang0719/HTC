@@ -85,9 +85,10 @@ router.get("/api/ai/credits", isAuthenticated, async (req: any, res: Response) =
     const st: any = await accessStatus(req.user);
     if (st.isAdmin) return res.json({ freePredictionsUsed: 0, freePredictionsLimit: 0, paidCredits: 0, canUse: true, isFreeTier: false, isAdmin: true, unlimited: true, secondsToday: st.secondsToday });
     return res.json({ freePredictionsUsed: st.usedToday, freePredictionsLimit: st.dailyLimit, paidCredits: st.paidCredits,
-      canUse: !st.blocked && (st.remainingToday > 0 || st.paidCredits > 0) && (st.secondsLeft == null || st.secondsLeft > 0), isFreeTier: st.remainingToday > 0, isAdmin: false, unlimited: false,
+      canUse: !st.blocked && (!st.requirePass || st.passActive) && (st.remainingToday > 0 || st.paidCredits > 0) && (st.secondsLeft == null || st.secondsLeft > 0), isFreeTier: st.remainingToday > 0, isAdmin: false, unlimited: false,
       daily: true, remainingToday: st.remainingToday, secondsToday: st.secondsToday, sessionActive: st.sessionActive,
-      timeLimitSeconds: st.timeLimitSeconds, secondsLeft: st.secondsLeft, blocked: !!st.blocked });
+      timeLimitSeconds: st.timeLimitSeconds, secondsLeft: st.secondsLeft, blocked: !!st.blocked,
+      requirePass: !!st.requirePass, passActive: !!st.passActive, passUntil: st.passUntil ?? null });
   } catch (err: any) { return res.status(500).json({ message: err.message }); }
 });
 router.get("/api/ai/access", isAuthenticated, async (req: any, res: Response) => {
@@ -119,10 +120,12 @@ router.get("/api/public/track-record", async (_req: Request, res: Response) => {
 router.get("/api/payments/config", isAuthenticated, async (_req: any, res: Response) => {
   const st = await getSettings();
   res.json({ upi_id: st.upi_id, upi_name: st.upi_name, daily_limit: st.ai_daily_limit,
-    plans: Object.entries(AI_ACCESS_PLANS).map(([id, p]) => ({ id, ...p })) });
+    plans: Object.entries(AI_ACCESS_PLANS).map(([id, p]) => ({ id, ...p })),
+    pass: { required: st.ai_require_pass, usd: st.ai_pass_usd, inr: st.ai_pass_price_inr, days: st.ai_pass_days },
+    qr_url: "/upi-qr.png" });
 });
 router.post("/api/payments/manual", isAuthenticated, async (req: any, res: Response) => {
-  try { res.json(await submitManualPayment(req.user, String(req.body?.planId || ""), String(req.body?.utr || ""), req.body?.note)); }
+  try { res.json(await submitManualPayment(req.user, String(req.body?.planId || ""), String(req.body?.utr || ""), req.body?.note, typeof req.body?.screenshot === "string" ? req.body.screenshot : undefined)); }
   catch (err: any) { res.status(400).json({ message: err.message }); }
 });
 router.get("/api/payments/mine", isAuthenticated, async (req: any, res: Response) => {
@@ -1575,7 +1578,7 @@ router.post("/api/ai/use-prediction", isAuthenticated, async (req: any, res: Res
   try {
     const r: any = await openSession(req.user);
     if (r.granted) return res.json({ granted: true, source: r.source, remaining: r.remainingToday ?? null, timeLimitSeconds: r.timeLimitSeconds ?? 0, secondsLeft: r.secondsLeft ?? null });
-    return res.status(r.blocked ? 403 : 402).json({ granted: false, message: r.message, needPayment: !!r.needPayment, timeUp: !!r.timeUp, blocked: !!r.blocked });
+    return res.status(r.blocked ? 403 : 402).json({ granted: false, message: r.message, needPayment: !!r.needPayment, needPass: !!r.needPass, timeUp: !!r.timeUp, blocked: !!r.blocked });
   } catch (err: any) {
     return res.status(500).json({ message: err.message });
   }
