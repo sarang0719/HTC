@@ -67,9 +67,10 @@ export async function getSettings() {
     upi_name: m.upi_name || process.env.UPI_NAME || "HTC",
     ai_daily_limit: Number(m.ai_daily_limit) > 0 ? Number(m.ai_daily_limit) : DEFAULT_DAILY_LIMIT,
     ai_daily_seconds: Number(m.ai_daily_seconds) > 0 ? Number(m.ai_daily_seconds) : 0,   // 0 = no time limit
+    telegram_detail: m.telegram_detail === "teaser" ? "teaser" : "full",                  // what Telegram alerts show
   };
 }
-export async function setSettings(input: { upi_id?: string; upi_name?: string; ai_daily_limit?: number; ai_daily_seconds?: number }) {
+export async function setSettings(input: { upi_id?: string; upi_name?: string; ai_daily_limit?: number; ai_daily_seconds?: number; telegram_detail?: "full" | "teaser" }) {
   await ensure();
   for (const [k, v] of Object.entries(input)) {
     if (v === undefined || v === null) continue;

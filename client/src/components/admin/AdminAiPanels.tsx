@@ -423,3 +423,54 @@ export function ManageAdminsPanel() {
     </Card>
   );
 }
+
+// ---------------------------------------------------------------- Telegram alerts (admin)
+export function TelegramAdminPanel() {
+  const { data: tg } = useQuery<any>({ queryKey: ["/api/admin/telegram"] });
+  const { data: st } = useQuery<any>({ queryKey: ["/api/admin/settings"] });
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
+  const test = useMutation({
+    mutationFn: () => send("/api/admin/telegram/test", "POST"),
+    onSuccess: (d: any) => setMsg({ ok: true, t: `Test sent to: ${d.sent.join(" and ")}.` }),
+    onError: (e: any) => setMsg({ ok: false, t: e.message }),
+  });
+  const mode = useMutation({
+    mutationFn: (v: "full" | "teaser") => send("/api/admin/settings", "PUT", { telegram_detail: v }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/admin/settings"] }); setMsg({ ok: true, t: "Saved." }); },
+    onError: (e: any) => setMsg({ ok: false, t: e.message }),
+  });
+  const detail = st?.telegram_detail === "teaser" ? "teaser" : "full";
+  return (
+    <Card className="bg-card/30 border-border/40" data-testid="telegram-admin">
+      <CardHeader className="pb-3"><CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Telegram alerts</CardTitle></CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {!tg?.configured ? (
+          <div className="text-xs text-amber-300/90 space-y-1">
+            <div>Not set up. Create a bot with @BotFather in Telegram, then add <b>TELEGRAM_BOT_TOKEN</b> in Render → Environment.</div>
+            <div className="text-muted-foreground">Optional: <b>TELEGRAM_CHANNEL_ID</b> (for example @htc_signals) to also post every setup to a channel; add the bot to the channel as an admin.</div>
+          </div>
+        ) : (
+          <>
+            <div className="text-xs space-y-0.5">
+              <div>Bot: <b>@{tg.botUsername || "?"}</b> · {tg.subscribers} connected user{tg.subscribers === 1 ? "" : "s"}</div>
+              <div>Channel: {tg.channel ? <b>{tg.channel}</b> : <span className="text-muted-foreground">none (set TELEGRAM_CHANNEL_ID to post to a channel)</span>}</div>
+            </div>
+            <div className="space-y-1">
+              <div className="text-xs text-muted-foreground">What alerts show</div>
+              <div className="flex gap-1 rounded-lg bg-black/20 p-1 text-xs font-bold w-fit">
+                {(["full", "teaser"] as const).map(v => (
+                  <button key={v} onClick={() => mode.mutate(v)} className={cn("rounded-md px-3 py-1.5", detail === v ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
+                    {v === "full" ? "Full (direction + entry)" : "Teaser (open the site to see)"}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[11px] text-muted-foreground">Full alerts give the signal away for free; teaser alerts keep it inside the paid AI box.</div>
+            </div>
+            <Button size="sm" variant="outline" disabled={test.isPending} onClick={() => { setMsg(null); test.mutate(); }}>Send test message</Button>
+          </>
+        )}
+        {msg && <div className={cn("text-xs", msg.ok ? "text-emerald-400" : "text-rose-400")}>{msg.t}</div>}
+      </CardContent>
+    </Card>
+  );
+}

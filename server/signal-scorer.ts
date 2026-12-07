@@ -21,6 +21,10 @@ export interface ScorerDeps {
   getShown: (market: string, tf: string) => Promise<{ direction: Dir; strong: boolean } | null>;
   getPrice: (market: string) => Promise<number | null>;
   getCandle: (market: string, tf: string, openSec: number) => Promise<{ open: number; close: number } | null>;
+  /** a Top setup just fired (alerts) */
+  onSetup?: (market: string, tf: string, openSec: number) => void;
+  /** a Top setup's candle closed and was scored (alerts) */
+  onSetupScored?: (r: { market: string; tf: string; openSec: number; direction: Dir; entry: number; close: number; win: boolean }) => void;
 }
 
 interface Pending { market: string; tf: string; openSec: number; closeSec: number; kind: "open" | "shown" | "hold" | "setup" | "super"; atSec: number; direction: Dir; strong: boolean; entry: number | null }
@@ -67,6 +71,7 @@ export function startSignalScorer(deps: ScorerDeps) {
             const st = await deps.getSetup(market, tf, open);
             if (st) {
               recorded.add(tk); pending.set(tk, { market, tf, openSec: open, closeSec: open + secs, kind: "setup", atSec: 0, direction: st.direction, strong: true, entry: null });
+              try { deps.onSetup?.(market, tf, open); } catch { /* alerts are best effort */ }
               // super-signal trades are also tracked on their own (safety switch: see getSuperLive)
               if (st.superFired) pending.set(`${tk}|super`, { market, tf, openSec: open, closeSec: open + secs, kind: "super", atSec: 0, direction: st.direction, strong: true, entry: null });
             }
@@ -106,16 +111,19 @@ export function startSignalScorer(deps: ScorerDeps) {
           const entry = p.kind === "open" || p.kind === "setup" || p.kind === "super" ? bar.open : p.entry!;
           if (!(entry > 0) || bar.close === entry) continue;
           const win = p.direction === "BUY" ? bar.close > entry : bar.close < entry;
-          await db.execute(sql`INSERT INTO ai_signal_outcomes (market, tf, candle_open, kind, at_sec, direction, strong, entry, close, win)
+          const ins: any = await db.execute(sql`INSERT INTO ai_signal_outcomes (market, tf, candle_open, kind, at_sec, direction, strong, entry, close, win)
             VALUES (${p.market}, ${p.tf}, ${p.openSec}, ${p.kind}, ${p.atSec}, ${p.direction}, ${p.strong}, ${entry}, ${bar.close}, ${win})
-            ON CONFLICT DO NOTHING`);
+            ON CONFLICT DO NOTHING RETURNING candle_open`);
+          if (p.kind === "setup" && (ins?.rows ?? ins ?? []).length) {
+            try { deps.onSetupScored?.({ market: p.market, tf: p.tf, openSec: p.openSec, direction: p.direction, entry, close: bar.close, win }); } catch { /* best effort */ }
+          }
         }
       } catch (e: any) { console.warn("[Scorer] scoring failed:", e?.message || e); }
     }
   }, 2000);
 
-  // keep 30 days
-  setInterval(() => { db.execute(sql`DELETE FROM ai_signal_outcomes WHERE created_at < now() - interval '30 days'`).catch(() => {}); }, 6 * 3600_000);
+  // keep 30 days of the high-volume rows; Top setup trades are kept forever (public track record)
+  setInterval(() => { db.execute(sql`DELETE FROM ai_signal_outcomes WHERE created_at < now() - interval '30 days' AND kind NOT IN ('setup', 'super')`).catch(() => {}); }, 6 * 3600_000);
   console.log("[Scorer] real-time signal accuracy tracking started");
 }
 

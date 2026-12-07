@@ -216,6 +216,7 @@ export default function AuthPage() {
             <button type="button" onClick={() => goTo("results")} className="transition-colors hover:text-white">Results</button>
             <button type="button" onClick={() => goTo("features")} className="transition-colors hover:text-white">Features</button>
             <button type="button" onClick={() => goTo("risk")} className="transition-colors hover:text-white">Risk</button>
+            <a href="/track-record" className="transition-colors hover:text-white">Track record</a>
           </nav>
           <button type="button" onClick={() => focusForm(false)} className="rounded-xl border border-white/10 bg-white/10 px-4 py-2 text-sm font-semibold backdrop-blur transition-colors hover:bg-white/15">
             Sign in

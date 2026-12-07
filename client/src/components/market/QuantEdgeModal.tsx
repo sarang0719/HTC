@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { RealAccuracyPanel } from "./RealAccuracy";
 import { AiCorePanel } from "./AiCorePanel";
+import { TelegramAlertsCard } from "@/components/TelegramAlertsCard";
 import { cn } from "@/lib/utils";
 import { ForexSessionBox } from "./ForexSessionBox";
 
@@ -246,6 +247,7 @@ export const QuantEdgeModal: React.FC<QuantEdgeModalProps> = ({
           </div>
         )}
         <AiCorePanel symbol={tpSlLevels?.symUpper || "XAUUSD"} timeframe={timeframe} userView={limitedView} />
+        <TelegramAlertsCard />
         {!limitedView && <>
 
         {/* TRUE accuracy: real candle closes, saved in the database (survives restarts) */}

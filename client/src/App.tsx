@@ -29,6 +29,7 @@ const Strategy = React.lazy(() => import("@/pages/Strategy"));
 const Account = React.lazy(() => import("@/pages/Account"));
 const AdminDashboard = React.lazy(() => import("@/pages/AdminDashboard"));
 const ChartSandbox = React.lazy(() => import("@/pages/ChartSandbox"));
+const TrackRecord = React.lazy(() => import("@/pages/TrackRecord"));
 
 // Load the main pages in the background once the first page is on screen, so moving between pages
 // never flashes a full-screen loader.
@@ -61,6 +62,7 @@ function Router() {
       <Switch>
         {/* Public root: Landing (logged out) / redirect to app (logged in) */}
         <Route path="/" component={HomeGate} />
+        <Route path="/track-record" component={TrackRecord} />
 
         {/* App */}
         <Route path="/app" component={AppIndex} />

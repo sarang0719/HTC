@@ -165,6 +165,16 @@ router.post("/api/admin/payments/:id/review", checkAdmin, async (req: any, res: 
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });
 
+// 12. Telegram alerts: status and a test message
+router.get("/api/admin/telegram", checkAdmin, async (_req: Request, res: Response) => {
+  const { telegramAdminStatus } = await import("../telegram");
+  try { res.json(await telegramAdminStatus()); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.post("/api/admin/telegram/test", checkAdmin, async (req: any, res: Response) => {
+  const { telegramTest } = await import("../telegram");
+  try { res.json(await telegramTest(String(req.user.id))); } catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+
 // 11. Full live record of scored AI calls (for accuracy research), admin only
 router.get("/api/admin/outcomes", checkAdmin, async (req: Request, res: Response) => {
   try {
@@ -240,7 +250,7 @@ router.get("/api/admin/settings", checkAdmin, async (_req: Request, res: Respons
 router.put("/api/admin/settings", checkAdmin, async (req: Request, res: Response) => {
   try {
     const input = z.object({ upi_id: z.string().max(100).optional(), upi_name: z.string().max(100).optional(), ai_daily_limit: z.number().int().min(0).max(1000).optional(),
-      ai_daily_seconds: z.number().int().min(0).max(86400).optional() }).parse(req.body);
+      ai_daily_seconds: z.number().int().min(0).max(86400).optional(), telegram_detail: z.enum(["full", "teaser"]).optional() }).parse(req.body);
     res.json(await setSettings(input));
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });

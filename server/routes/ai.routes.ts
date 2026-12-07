@@ -10,6 +10,8 @@ import { api } from "@shared/routes";
 import { checkAdmin } from "./admin.routes";
 import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from "../prediction-tracker";
 import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
+import { notifySetup, notifyResult, startTelegramBot, linkStatus, createLinkCode, unlink as telegramUnlink } from "../telegram";
+import { getTrackRecord as getPublicTrackRecord } from "../track-record";
 import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest, getSuperLive } from "../signal-scorer";
 import { btcTopSetup, goldReversalSetup, goldBreakoutPullbackSetup, SETUP_TFS, type TopSetup } from "../setups";
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
@@ -97,6 +99,22 @@ router.post("/api/ai/session/heartbeat", isAuthenticated, async (req: any, res: 
 router.post("/api/ai/session/close", isAuthenticated, async (req: any, res: Response) => {
   try { res.json(await aiHeartbeat(req.user, Number(req.body?.seconds) || 0, true)); } catch (err: any) { res.status(500).json({ message: err.message }); }
 });
+// Telegram alerts for Top setups (user links their own chat)
+router.get("/api/telegram/status", isAuthenticated, async (req: any, res: Response) => {
+  try { res.json(await linkStatus(String(req.user.id))); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.post("/api/telegram/link", isAuthenticated, async (req: any, res: Response) => {
+  try { res.json(await createLinkCode(String(req.user.id))); } catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+router.post("/api/telegram/unlink", isAuthenticated, async (req: any, res: Response) => {
+  try { await telegramUnlink(String(req.user.id)); res.json({ ok: true }); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+// PUBLIC track record of every Top setup trade (settled candles only), no login needed
+router.get("/api/public/track-record", async (_req: Request, res: Response) => {
+  try { res.setHeader("Cache-Control", "public, max-age=60"); res.json(await getPublicTrackRecord()); }
+  catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
 // manual UPI payments (admin verifies and approves)
 router.get("/api/payments/config", isAuthenticated, async (_req: any, res: Response) => {
   const st = await getSettings();
@@ -1662,6 +1680,7 @@ export function startCandleOpenScheduler() {
     isOpen: (m) => m === "BTCUSD" || isFxOpen(),
     getClosed: (m, tf) => rangeBars(m, tf),
   });
+  startTelegramBot();   // only runs when TELEGRAM_BOT_TOKEN is set
   startSignalScorer({
     markets: ["BTCUSD", "XAUUSD"],
     timeframes: [{ tf: "1m", secs: 60 }, { tf: "5m", secs: 300 }, { tf: "15m", secs: 900 }, { tf: "30m", secs: 1800 }],
@@ -1687,5 +1706,16 @@ export function startCandleOpenScheduler() {
       const b = k?.find((x: any) => Number(x.time) === openSec);
       return b ? { open: Number(b.open), close: Number(b.close) } : null;
     },
+    // Telegram alerts: the setup (with the candle's real open as entry), then its result after the close
+    onSetup: (m, tf, openSec) => {
+      (async () => {
+        const st = await getTopSetup(m);
+        if (!st || st.candle_open !== openSec) return;
+        const k: any[] | null = await fetchBinanceKlinesFast(binFor(m, tf), tf, 3, 0).catch(() => null);
+        const b = k?.find((x: any) => Number(x.time) === openSec);
+        await notifySetup(st, b ? Number(b.open) : null);
+      })().catch(() => {});
+    },
+    onSetupScored: (r) => { notifyResult(r).catch(() => {}); },
   });
 }

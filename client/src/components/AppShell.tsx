@@ -99,6 +99,7 @@ export default function AppShell(props: { children: ReactNode; title?: string; s
         { href: "/app/watchlists", label: "Watchlists", icon: <Activity className="h-4 w-4" />, testId: "nav-watchlists" },
         { href: "/app/orders", label: "Orders", icon: <ListChecks className="h-4 w-4" />, testId: "nav-orders" },
         { href: "/app/learn", label: "Learn", icon: <BookOpen className="h-4 w-4" />, testId: "nav-learn" },
+        { href: "/track-record", label: "Track record", icon: <Activity className="h-4 w-4" />, testId: "nav-track-record" },
       ];
 
       if (isAdmin) {
