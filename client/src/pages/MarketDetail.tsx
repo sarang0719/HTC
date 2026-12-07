@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
-import { RealAccuracyLine, RealScoreStrip } from "@/components/market/RealAccuracy";
+import { RealAccuracyLine, RealScoreStrip, announceSetup } from "@/components/market/RealAccuracy";
 import { AiCorePanel } from "@/components/market/AiCorePanel";
 import { EntryAlarmWatcher } from "@/components/market/EntryAlarm";
 import { getLiveForexSessionAssessment } from "@/lib/forex-sessions";
@@ -594,6 +594,12 @@ export default function MarketDetail() {
     ? allTf[activeTfKey].signal : null;
   const goldLean: "BUY" | "SELL" = aiSignals[activeTfKey] === "SELL" ? "SELL" : "BUY";
   const frontSignal: "BUY" | "SELL" | "WAIT" = isGoldSym ? (goldSetupDir || goldStrongDir || "WAIT") : (aiSignals[activeTfKey] || "BUY");
+  // 🎯 Top setup alert (dog bark + vibration + message) the moment a setup fires, for admins and for users
+  // while their AI box is open. announceSetup ignores repeats of the same candle.
+  useEffect(() => {
+    const st = allTfPred?.setup;
+    if (aiUnlocked && st?.candle_open) announceSetup(st);
+  }, [aiUnlocked, allTfPred?.setup?.candle_open, allTfPred?.setup?.market]);
   const waitLabel: string | null = isGoldSym && frontSignal === "WAIT" ? `NO EDGE · lean ${goldLean} (coin flip)` : sessionWait;
 
   const aiConfluenceState = useMemo(() => {

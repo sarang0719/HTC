@@ -1,3 +1,4 @@
+import { playDogBark } from "@/lib/alertSounds";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -5,18 +6,13 @@ import { toast } from "@/hooks/use-toast";
 
 // announce each new top setup once (the banner is rendered in more than one place)
 const announced = new Set<string>();
-function announceSetup(st: any) {
+export function announceSetup(st: any) {
   const key = `${st.market}|${st.tf}|${st.candle_open}`;
   if (announced.has(key) || Date.now() / 1000 > st.candle_open + 60) return;
   announced.add(key);
   toast({ title: `🎯 ${st.name} · ${st.market} ${st.tf} · ${st.direction}`, description: setupWhy(st) });
   try { navigator.vibrate?.([120, 60, 120]); } catch { /* not supported */ }
-  try {
-    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
-    const ctx = new Ctx(); const o = ctx.createOscillator(); const g = ctx.createGain();
-    o.frequency.value = st.direction === "BUY" ? 880 : 520; g.gain.value = 0.08;
-    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.25);
-  } catch { /* audio blocked until the user taps the page */ }
+  playDogBark();   // 🐶 "woof woof" (needs one tap on the page first: browser rule)
 }
 /** Plain-language reason for the setup. */
 function setupWhy(st: any): string {
