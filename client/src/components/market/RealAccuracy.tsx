@@ -117,6 +117,29 @@ export function RealAccuracyLine({ symbol, timeframe, showSetup = true }: { symb
   const t = data?.timeframes?.[(timeframe || "1m").toLowerCase()];
   const be = Number(data?.breakeven_pct ?? 54.05);
   if (!t) return <>{showSetup && <TopSetupBanner symbol={symbol} />}<GoldNoEdgeLabel symbol={symbol} className="mb-2" /></>;
+  if (isGold(symbol)) {
+    // Gold: compare every timeframe's normal AI call with the 15m setups (the only part with a tested edge)
+    const T = data?.timeframes || {};
+    const oc = (k: string) => T[k]?.open_call || T[k]?.shown;
+    const su = T["15m"]?.top_setup;
+    return (
+      <>
+      {showSetup && <TopSetupBanner symbol={symbol} />}
+      <div className="mb-2 px-2.5 pr-16 lg:pr-2.5 text-[10px] font-mono text-muted-foreground space-y-0.5" data-testid="gold-tf-compare"
+        title="Real results on this site, scored on actual candle closes. Green = proven above break-even, grey = not proven, red = below.">
+        <div className="flex items-center justify-between gap-2">
+          <span>AI CALL (LIVE) · {(["1m", "5m", "15m", "30m"] as const).map((k, i) => (
+            <span key={k}>{i ? " · " : ""}{k} <b className={tone(oc(k)?.hit_pct, oc(k)?.n ?? 0, be)}>{oc(k)?.n ? `${oc(k).hit_pct}%` : "—"}</b></span>
+          ))} <span className="text-rose-300/80">· no edge</span></span>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span>🎯 15m SETUPS · <b className={tone(su?.hit_pct, su?.n ?? 0, be)}>{su?.n ? `${su.hit_pct}% (${su.n} trades)` : "waiting for first trades"}</b></span>
+          <span className="shrink-0">tested 57% · BE {be}%</span>
+        </div>
+      </div>
+      </>
+    );
+  }
   return (
     <>
     {showSetup && <TopSetupBanner symbol={symbol} />}
