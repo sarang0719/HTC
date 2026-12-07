@@ -41,8 +41,12 @@ export function useRealAccuracy(symbol?: string) {
   });
 }
 
-const tone = (pct: number | null | undefined, n: number, be: number) =>
-  pct == null || n < 20 ? "text-muted-foreground" : pct >= be ? "text-emerald-400" : "text-rose-400";
+// Green only when even the low end of the 95% range beats break-even; red when even the high end is below; else grey.
+const tone = (pct: number | null | undefined, n: number, be: number) => {
+  if (pct == null || n < 20) return "text-muted-foreground";
+  const m = 1.96 * Math.sqrt(Math.max(pct / 100 * (1 - pct / 100), 0.0025) / n) * 100;
+  return pct - m > be ? "text-emerald-400" : pct + m < be ? "text-rose-400" : "text-slate-300";
+};
 const fmt = (pct: number | null | undefined, n: number) => (pct == null ? "—" : `${pct}%`) + ` (${n})`;
 
 const isGold = (symbol?: string) => /^(XAU|GOLD|PAXG)/i.test(symbol || "");

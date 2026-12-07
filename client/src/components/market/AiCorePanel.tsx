@@ -42,8 +42,19 @@ function useNow() {
   return now;
 }
 const mmss = (s: number) => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-const pctTone = (p: number | null | undefined, n: number) =>
-  p == null || n < 30 ? "text-slate-400" : p >= BE ? "text-emerald-300" : "text-rose-300";
+/** ± range (95%) of a win rate measured on n results, in % points. 100 results → about ±10. */
+const margin = (p: number, n: number) => 1.96 * Math.sqrt(Math.max(p / 100 * (1 - p / 100), 0.0025) / Math.max(n, 1)) * 100;
+/**
+ * Colour a live win rate honestly: green only if even the LOW end of its ± range beats break-even, red if even the
+ * HIGH end is below it, grey ("not proven") otherwise. A lucky 56% on 100 results is grey, not green: in the live
+ * record, moments with last-100 ≥ 56% were followed by ~50% (gold 49.6%, BTC 50.9%).
+ */
+const pctTone = (p: number | null | undefined, n: number) => {
+  if (p == null || n < 30) return "text-slate-400";
+  const m = margin(p, n);
+  return p - m > BE ? "text-emerald-300" : p + m < BE ? "text-rose-300" : "text-slate-300";
+};
+const pm = (p: number | null | undefined, n: number) => (p == null || !n ? "" : ` ±${Math.round(margin(p, n))}`);
 
 const Section: React.FC<{ title: string; right?: React.ReactNode; children: React.ReactNode; className?: string }> = ({ title, right, children, className }) => (
   <div className={cn("rounded-xl border border-cyan-400/15 bg-[#0a1220]/80 px-3 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]", className)}>
@@ -154,8 +165,8 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
                 </div>
                 <div className="rounded-lg bg-white/[0.03] py-1.5 ring-1 ring-white/5">
                   <div className="text-[9px] uppercase tracking-wider text-slate-500">🔴 Live</div>
-                  <div className={cn("font-mono text-[13px] font-black", pctTone(liveP, liveN))}>{liveP != null ? `${liveP}%` : "—"}</div>
-                  <div className="text-[9px] text-slate-500">last {liveN} {tf} results</div>
+                  <div className={cn("font-mono text-[13px] font-black", pctTone(liveP, liveN))}>{liveP != null ? `${liveP}%` : "—"}<span className="text-[9px] font-normal text-slate-500">{pm(liveP, liveN)}</span></div>
+                  <div className="text-[9px] text-slate-500">last {liveN} {tf} results{liveP != null && liveN > 0 && liveP - margin(liveP, liveN) <= BE && liveP >= BE ? " · not proven" : ""}</div>
                 </div>
                 <div className="rounded-lg bg-white/[0.03] py-1.5 ring-1 ring-white/5">
                   <div className="text-[9px] uppercase tracking-wider text-slate-500">Break-even</div>
@@ -190,7 +201,7 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
                   </span>
                   )}
                   <span className={cn("font-mono", ts == null ? "text-slate-500" : ts >= BE ? "text-emerald-300" : "text-rose-300")}>{ts != null ? `${ts}%` : "—"}</span>
-                  <span className={cn("font-mono", pctTone(lv?.last100_hit_pct, lv?.last100_n ?? 0))}>{lv?.last100_n ? `${lv.last100_hit_pct}% (${lv.last100_n})` : "—"}</span>
+                  <span className={cn("font-mono", pctTone(lv?.last100_hit_pct, lv?.last100_n ?? 0))}>{lv?.last100_n ? `${lv.last100_hit_pct}%${pm(lv.last100_hit_pct, lv.last100_n)} (${lv.last100_n})` : "—"}</span>
                 </React.Fragment>
               );
             })}
