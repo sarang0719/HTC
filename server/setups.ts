@@ -61,7 +61,44 @@ export function goldReversalSetup(bars: { time: number; open: number; high: numb
  */
 export const GOLD_BREAKOUT_N = 20;
 export function goldBreakoutPullbackSetup(bars: { time: number; open: number; high: number; low: number; close: number }[], openSec: number): TopSetup | null {
-  return breakoutPullbackSetup("XAUUSD", bars, openSec, 57.1, 10);
+  const st = breakoutPullbackSetup("XAUUSD", bars, openSec, 62.6, 5);
+  if (!st) return null;
+  const f = goldTrendFilters(bars.filter(b => Number(b.time) < openSec && b.high > b.low), st.direction);
+  if (f.secondInARow || f.withStrongTrend) return null;
+  st.name = "Breakout pullback";
+  st.checks = [
+    ...(st.checks || []),
+    { label: "Not the 2nd breakout in a row the same way (a trend run)", ok: !f.secondInARow },
+    { label: `Not breaking out with a strong 4-hour trend (slope ${f.slope.toFixed(2)} ATR, limit ±1.0)`, ok: !f.withStrongTrend },
+  ];
+  return st;
+}
+
+/**
+ * Gold breakout-pullback filters, tested on 60 days of spot gold (Oct–Dec 2026), research / unseen:
+ *  A) skip the 2nd breakout in a row the same way (that situation won 51.4%, lost money in both halves)
+ *  C) skip a breakout that goes with a strong 4-hour trend (EMA-96 of 15m closes moved > 1 ATR over 16 candles)
+ * Rule with A+C: 62.6% (n=222, +$352 at $10) · research 60.0% / unseen 66.7% · ~5 per day (was 57.1%, n=462).
+ * `closed` = closed 15m candles, oldest first, the last one being the breakout candle.
+ */
+export function goldTrendFilters(closed: { time: number; open: number; high: number; low: number; close: number }[], fadeDir: Dir) {
+  const n = closed.length, i = n - 1;
+  const breakoutSide = (k: number): Dir | null => {          // fade direction of candle k (null = no breakout)
+    if (k < GOLD_BREAKOUT_N) return null;
+    const prior = closed.slice(k - GOLD_BREAKOUT_N, k);
+    const hi = Math.max(...prior.map(b => b.high)), lo = Math.min(...prior.map(b => b.low));
+    return closed[k].close > hi ? "SELL" : closed[k].close < lo ? "BUY" : null;
+  };
+  const prevSide = i - 1 >= 0 && closed[i - 1].time === closed[i].time - 900 ? breakoutSide(i - 1) : null;
+  const secondInARow = prevSide === fadeDir;
+  // EMA(span 96) of closes, same weighting as pandas ewm(adjust=True)
+  const alpha = 2 / (96 + 1);
+  const ema = (k: number) => { let num = 0, den = 0, w = 1; for (let j = k; j >= 0; j--) { num += w * closed[j].close; den += w; w *= 1 - alpha; if (w < 1e-6) break; } return num / den; };
+  const tr = (k: number) => Math.max(closed[k].high - closed[k].low, Math.abs(closed[k].high - closed[k - 1].close), Math.abs(closed[k].low - closed[k - 1].close));
+  let atr = 0; for (let k = i - 20; k < i; k++) atr += tr(k); atr /= 20;      // 20 candles before the breakout candle
+  const slope = i >= 16 && atr > 0 ? (ema(i) - ema(i - 16)) / atr : 0;
+  const withStrongTrend = (fadeDir === "SELL" && slope > 1.0) || (fadeDir === "BUY" && slope < -1.0);
+  return { secondInARow, withStrongTrend, slope };
 }
 /**
  * The same 15m breakout-pullback rule for any market. BTC (Binance BTCUSDT, 61 days to Dec 2026, binary at 85%):

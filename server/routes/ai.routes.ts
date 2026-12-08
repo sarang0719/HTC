@@ -1468,7 +1468,7 @@ export async function getTopSetup(market: string, tfWanted?: string): Promise<To
       }
     }
     else if (isFxOpen() && spotGoldReadyFor(tf)) {
-      const bars: any[] | null = await getSpotGoldKlines(tf, 240);
+      const bars: any[] | null = await getSpotGoldKlines(tf, 500);   // enough history for the 4h trend filter (EMA-96)
       if (bars?.length) {
         const bb = bars.map(b => ({ time: Number(b.time), open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close) }));
         v = goldReversalSetup(bb, open) || ((await goldBreakoutLiveOk()) ? goldBreakoutPullbackSetup(bb, open) : null);
