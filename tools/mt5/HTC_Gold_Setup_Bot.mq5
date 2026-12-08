@@ -2,10 +2,12 @@
 //| HTC Gold Setup Bot (MT5 Expert Advisor) — for a DEMO account      |
 //| Trades the HTC 15m gold Top setups: opens at the setup candle's   |
 //| open, closes at that candle's close, reports each trade to HTC.   |
-//| Each trade has a stop-loss sized so a stop loses about RiskUSD    |
-//| (default $7; with 0.01 lot = 1 oz the stop is $7 from entry).     |
-//| Backtest, 60 days of gold, 0.01 lot: +$357 with the $7 stop vs    |
-//| +$354 without; worst trade -$7.15 instead of -$34.                |
+//| TRAILING STOP: starts TrailUSD away (default $7 = $7 from entry   |
+//| with 0.01 lot) and follows price as it moves in your favour,      |
+//| never moving back. Backtest, 60 days of gold, 0.01 lot, exit at   |
+//| candle close: +$328, worst trade -$7.15 (fixed $7 stop: +$357).   |
+//| Optional LetWinnersRun keeps the trade open past the candle until |
+//| the trailing stop or MaxHoldMinutes (tested +$390, but uneven).   |
 //|                                                                    |
 //| Setup in MT5:                                                      |
 //|  1. Tools > Options > Expert Advisors > tick "Allow WebRequest    |
@@ -25,7 +27,9 @@ input string SiteUrl          = "https://htc-ai-trading.onrender.com";
 input string BotKey           = "";          // same as BOT_FEED_KEY on the server
 input string TradeSymbol      = "XAUUSD";    // your broker's gold symbol (e.g. XAUUSD, XAUUSD+, XAUUSD.r)
 input double Lots             = 0.01;        // 0.01 lot = 1 oz on most brokers
-input double RiskUSD          = 7.0;         // stop-loss: the most one trade may lose (account currency), 0 = no stop
+input double TrailUSD         = 7.0;         // trailing stop distance in account money (most a trade can lose), 0 = none
+input bool   LetWinnersRun    = false;       // true: don't close at the candle end, let the trailing stop exit
+input int    MaxHoldMinutes   = 60;          // with LetWinnersRun: close after this many minutes at the latest
 input int    MaxSpreadPoints  = 80;          // skip the trade if the spread is wider than this
 input int    MaxEntryDelaySec = 90;          // only enter within this many seconds of the candle open
 input long   Magic            = 880015;
@@ -38,6 +42,7 @@ datetime g_closeAt  = 0;      // GMT time to close (end of the setup candle)
 string   g_dir      = "";
 double   g_entry    = 0;
 datetime g_openedAt = 0;
+double   g_trailDist = 0;     // trailing stop distance in price
 
 //--- tiny JSON helpers (the feed is flat and machine-written)
 string JsonStr(const string json, const string key)
@@ -104,6 +109,29 @@ int OnInit()
 
 void OnDeinit(const int reason) { EventKillTimer(); }
 
+//--- move the trailing stop on every price change (only ever towards profit)
+void OnTick()
+{
+   if(g_ticket == 0 || g_trailDist <= 0 || !PositionSelectByTicket(g_ticket)) return;
+   long type = PositionGetInteger(POSITION_TYPE);
+   double curSL = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+   int digits = (int)SymbolInfoInteger(TradeSymbol, SYMBOL_DIGITS);
+   double point = SymbolInfoDouble(TradeSymbol, SYMBOL_POINT);
+   double minGap = (SymbolInfoInteger(TradeSymbol, SYMBOL_TRADE_STOPS_LEVEL) + 1) * point;
+   if(type == POSITION_TYPE_BUY)
+   {
+      double bid = SymbolInfoDouble(TradeSymbol, SYMBOL_BID);
+      double ns = NormalizeDouble(bid - g_trailDist, digits);
+      if(ns > curSL + point && bid - ns >= minGap) trade.PositionModify(g_ticket, ns, tp);
+   }
+   else
+   {
+      double ask = SymbolInfoDouble(TradeSymbol, SYMBOL_ASK);
+      double ns = NormalizeDouble(ask + g_trailDist, digits);
+      if((curSL == 0 || ns < curSL - point) && ns - ask >= minGap) trade.PositionModify(g_ticket, ns, tp);
+   }
+}
+
 void CloseIfDue()
 {
    if(g_ticket == 0) return;
@@ -118,7 +146,7 @@ void CloseIfDue()
             pnl += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_SWAP);
             if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_OUT) px = HistoryDealGetDouble(d, DEAL_PRICE);
          }
-      Report(g_openId, px, pnl, TimeGMT(), "closed early (stop-loss or manual)");
+      Report(g_openId, px, pnl, TimeGMT(), "closed by trailing stop (or manual)");
       Print("HTC bot: ", g_openId, " closed early, profit ", DoubleToString(pnl, 2));
       g_ticket = 0; g_openId = ""; return;
    }
@@ -160,18 +188,19 @@ void OnTimer()
    long spread = SymbolInfoInteger(TradeSymbol, SYMBOL_SPREAD);
    if(spread > MaxSpreadPoints) { Print("HTC bot: spread ", spread, " too wide, skipped ", id); return; }
 
-   // stop-loss distance so that hitting it loses about RiskUSD with this lot size
+   // trailing stop: initial distance so that being stopped loses about TrailUSD with this lot size
    double sl = 0;
-   if(RiskUSD > 0)
+   if(TrailUSD > 0)
    {
       double tickValue = SymbolInfoDouble(TradeSymbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
       if(tickValue <= 0) tickValue = SymbolInfoDouble(TradeSymbol, SYMBOL_TRADE_TICK_VALUE);
       double tickSize = SymbolInfoDouble(TradeSymbol, SYMBOL_TRADE_TICK_SIZE);
       if(tickValue <= 0 || tickSize <= 0) { Print("HTC bot: cannot read tick value for ", TradeSymbol, ", skipped ", id); return; }
-      double dist = RiskUSD / (Lots * tickValue / tickSize);                 // price distance
+      double dist = TrailUSD / (Lots * tickValue / tickSize);                // price distance
+      g_trailDist = dist;
       double point = SymbolInfoDouble(TradeSymbol, SYMBOL_POINT);
       long stopsLevel = SymbolInfoInteger(TradeSymbol, SYMBOL_TRADE_STOPS_LEVEL);
-      if(dist < (stopsLevel + spread) * point) { Print("HTC bot: $", DoubleToString(RiskUSD, 2), " stop is closer than the broker allows for ", DoubleToString(Lots, 2), " lots; lower Lots. Skipped ", id); return; }
+      if(dist < (stopsLevel + spread) * point) { Print("HTC bot: $", DoubleToString(TrailUSD, 2), " trailing stop is closer than the broker allows for ", DoubleToString(Lots, 2), " lots; lower Lots. Skipped ", id); return; }
       int digits = (int)SymbolInfoInteger(TradeSymbol, SYMBOL_DIGITS);
       double ask = SymbolInfoDouble(TradeSymbol, SYMBOL_ASK), bid = SymbolInfoDouble(TradeSymbol, SYMBOL_BID);
       sl = NormalizeDouble(dir == "BUY" ? ask - dist : bid + dist, digits);
@@ -183,9 +212,10 @@ void OnTimer()
    g_ticket = trade.ResultOrder();
    // the position ticket equals the opening order ticket on hedging/netting accounts in MT5
    g_openId = id; g_dir = dir; g_entry = trade.ResultPrice(); g_openedAt = TimeGMT();
-   g_closeAt = (datetime)(candleClose - 3);         // close a few seconds before the candle ends
+   g_closeAt = LetWinnersRun ? (datetime)(candleOpen + MaxHoldMinutes * 60 - 3)   // let it run, trailing stop exits
+                             : (datetime)(candleClose - 3);                       // close a few seconds before the candle ends
    Report(id, 0, 0, 0, "");
    Print("HTC bot: opened ", dir, " ", DoubleToString(Lots, 2), " ", TradeSymbol, " for setup ", id, " at ", DoubleToString(g_entry, 2),
-         sl > 0 ? " · stop " + DoubleToString(sl, 2) + " (risk $" + DoubleToString(RiskUSD, 2) + ")" : " · no stop");
+         sl > 0 ? " · trailing stop " + DoubleToString(sl, 2) + " ($" + DoubleToString(TrailUSD, 2) + ")" : " · no stop");
 }
 //+------------------------------------------------------------------+
