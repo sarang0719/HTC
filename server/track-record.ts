@@ -13,7 +13,7 @@ const margin = (w: number, n: number) => (n ? Number((1.96 * Math.sqrt((w / n) *
 const pnl = (w: number, n: number) => Number((w * STAKE * PAYOUT - (n - w) * STAKE).toFixed(2));
 const TESTED: Record<string, { tf: string; hit: number; n: number; note: string }> = {
   XAUUSD: { tf: "15m", hit: 57.1, n: 462, note: "Breakout pullback, 60 days of spot gold (Oct–Dec 2026); big-candle reversal 56.2% over 2,070 trades (18 months)" },
-  BTCUSD: { tf: "1m", hit: 64.3, n: 7660, note: "Top setup on unseen BTC data, Mar–Dec 2026" },
+  BTCUSD: { tf: "1m & 15m", hit: 55.8, n: 525, note: "15m breakout pullback 55.8% (61 days to Dec 2026); 1m top setup 64.3% on unseen data, Mar–Dec 2026" },
 };
 
 let cache: { at: number; v: any } | null = null;

@@ -61,6 +61,15 @@ export function goldReversalSetup(bars: { time: number; open: number; high: numb
  */
 export const GOLD_BREAKOUT_N = 20;
 export function goldBreakoutPullbackSetup(bars: { time: number; open: number; high: number; low: number; close: number }[], openSec: number): TopSetup | null {
+  return breakoutPullbackSetup("XAUUSD", bars, openSec, 57.1, 10);
+}
+/**
+ * The same 15m breakout-pullback rule for any market. BTC (Binance BTCUSDT, 61 days to Dec 2026, binary at 85%):
+ * research 56.2% (+$77), unseen 55.4% (+$94), all 55.8% (n=525, +$170), ~9 per day. A TP/SL exit instead of the
+ * candle close lost money on BTC, so it stays a one-candle call.
+ */
+export const EXTRA_SETUP_TFS: Record<string, string[]> = { BTCUSD: ["15m"] };
+export function breakoutPullbackSetup(market: string, bars: { time: number; open: number; high: number; low: number; close: number }[], openSec: number, testedHit: number, perDay: number): TopSetup | null {
   const closed = bars.filter(b => Number(b.time) < openSec && b.high > b.low);
   if (closed.length < GOLD_BREAKOUT_N + 1) return null;
   const last = closed[closed.length - 1];
@@ -72,9 +81,13 @@ export function goldBreakoutPullbackSetup(bars: { time: number; open: number; hi
   else if (last.close < lo) { dir = "BUY"; what = `closed below the ${GOLD_BREAKOUT_N}-candle low (${lo.toFixed(2)})`; }
   if (!dir) return null;
   return {
-    market: "XAUUSD", tf: "15m", candle_open: openSec, candle_close: openSec + 900, direction: dir,
+    market, tf: "15m", candle_open: openSec, candle_close: openSec + 900, direction: dir,
     name: "Breakout pullback",
     rule: `last 15m candle ${what} → pullback ${dir}`,
-    tested_hit_pct: 57.1, tested_per_day: 10,
-  };
+    tested_hit_pct: testedHit, tested_per_day: perDay,
+    checks: [
+      { label: `Last 15m candle ${what}`, ok: true },
+      { label: `Trade the opposite way for one 15m candle → ${dir}`, ok: true },
+    ],
+  } as TopSetup;
 }

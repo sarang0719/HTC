@@ -591,20 +591,22 @@ export default function MarketDetail() {
   // GOLD: the normal AI call scores ~50% live (no edge), so it is NOT shown as BUY/SELL. A direction is shown only
   // when the server says the call is strong, or a tested top setup fires on this timeframe; otherwise NO TRADE.
   const isGoldSym = /^(XAU|GOLD|PAXG)/i.test(instrument?.symbol || "");
-  const goldSetupDir: "BUY" | "SELL" | null = isGoldSym && allTfPred?.setup && String(allTfPred.setup.tf).toLowerCase() === activeTfKey
-    ? (allTfPred.setup.direction === "SELL" ? "SELL" : "BUY") : null;
+  // A tested Top setup on the timeframe being viewed (gold 15m, BTC 1m and 15m) takes priority over the normal call
+  const tfSetup: any = allTfPred?.setups?.[activeTfKey] || (allTfPred?.setup && String(allTfPred.setup.tf).toLowerCase() === activeTfKey ? allTfPred.setup : null);
+  const goldSetupDir: "BUY" | "SELL" | null = tfSetup ? (tfSetup.direction === "SELL" ? "SELL" : "BUY") : null;
   const goldStrongDir: "BUY" | "SELL" | null = isGoldSym && (allTf?.[activeTfKey]?.signal === "BUY" || allTf?.[activeTfKey]?.signal === "SELL")
     ? allTf[activeTfKey].signal : null;
   const goldLean: "BUY" | "SELL" = aiSignals[activeTfKey] === "SELL" ? "SELL" : "BUY";
   const aiDataMissing = !(aiSignals[activeTfKey] === "BUY" || aiSignals[activeTfKey] === "SELL");
   // Gold shows the AI's real call (a tested setup on this timeframe takes priority over the normal call)
-  const frontSignal: "BUY" | "SELL" | "WAIT" = isGoldSym ? (goldSetupDir || goldStrongDir || aiSignals[activeTfKey] || "WAIT") : (aiSignals[activeTfKey] || "WAIT");
+  const frontSignal: "BUY" | "SELL" | "WAIT" = goldSetupDir || (isGoldSym ? goldStrongDir : null) || aiSignals[activeTfKey] || "WAIT";
   // 🎯 Top setup alert (dog bark + vibration + message) the moment a setup fires, for admins and for users
   // while their AI box is open. announceSetup ignores repeats of the same candle.
   useEffect(() => {
-    const st = allTfPred?.setup;
-    if (aiUnlocked && st?.candle_open) announceSetup(st);
-  }, [aiUnlocked, allTfPred?.setup?.candle_open, allTfPred?.setup?.market]);
+    if (!aiUnlocked) return;
+    const all = [allTfPred?.setup, ...Object.values(allTfPred?.setups || {})].filter((x: any) => x?.candle_open);
+    for (const st of all) announceSetup(st);   // ignores repeats of the same setup candle
+  }, [aiUnlocked, allTfPred?.setup?.candle_open, allTfPred?.setups?.["15m"]?.candle_open, allTfPred?.setups?.["1m"]?.candle_open, instrument?.symbol]);
   void goldLean;
   const waitLabel: string | null = aiDataMissing ? "AI LOADING…" : sessionWait;
 

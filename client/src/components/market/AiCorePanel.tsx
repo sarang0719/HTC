@@ -29,10 +29,10 @@ function usePredictAll(symbol?: string) {
     enabled: Boolean(symbol), refetchInterval: 3000, refetchIntervalInBackground: false, staleTime: 2000,
   });
 }
-function useSetup(symbol?: string) {
+function useSetup(symbol?: string, tf?: string) {
   return useQuery<any>({
-    queryKey: ["/api/ai/setup", symbol],
-    queryFn: async () => { const r = await fetch(`/api/ai/setup?symbol=${encodeURIComponent(symbol || "")}`); if (!r.ok) throw new Error("setup"); return r.json(); },
+    queryKey: ["/api/ai/setup", symbol, tf],
+    queryFn: async () => { const r = await fetch(`/api/ai/setup?symbol=${encodeURIComponent(symbol || "")}${tf ? `&tf=${encodeURIComponent(tf)}` : ""}`); if (!r.ok) throw new Error("setup"); return r.json(); },
     enabled: Boolean(symbol), refetchInterval: 4000, staleTime: 2000,
   });
 }
@@ -77,7 +77,7 @@ const Check: React.FC<{ ok: boolean; children: React.ReactNode }> = ({ ok, child
 export function AiCorePanel({ symbol, timeframe, className, userView = false }: { symbol?: string; timeframe: string; className?: string; userView?: boolean }) {
   const { data: all } = usePredictAll(symbol);
   const { data: acc } = useRealAccuracy(symbol);
-  const { data: setupRes } = useSetup(symbol);
+  const { data: setupRes } = useSetup(symbol, (timeframe || "1m").toLowerCase());
   const now = useNow();
   const tf = (timeframe || "1m").toLowerCase();
   const tfs = all?.timeframes || {};
@@ -230,6 +230,12 @@ export function AiCorePanel({ symbol, timeframe, className, userView = false }: 
                 <div className="pt-1 text-[10px] font-bold text-slate-400">or B · Breakout pullback (tested 57%, new)</div>
                 <Check ok={st?.name === "Breakout pullback"}>Last 15m candle closed beyond the 20-candle high or low</Check>
                 <Check ok={Boolean(st)}>Trade the opposite way for one candle{st ? ` → ${st.direction}` : ""}</Check>
+              </div>
+            ) : stTf === "15m" ? (
+              <div className="space-y-0.5">
+                <div className="text-[10px] font-bold text-slate-400">Breakout pullback (tested 55.8% on BTC, new)</div>
+                <Check ok={Boolean(st)}>Last 15m candle closed beyond the 20-candle high or low</Check>
+                <Check ok={Boolean(st)}>Trade the opposite way for one 15m candle{st ? ` → ${st.direction}` : ""}</Check>
               </div>
             ) : st?.checks ? (
               <div className="space-y-0.5">

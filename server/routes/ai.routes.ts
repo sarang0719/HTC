@@ -13,7 +13,7 @@ import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
 import { notifySetup, notifyResult, startTelegramBot, linkStatus, createLinkCode, unlink as telegramUnlink } from "../telegram";
 import { getTrackRecord as getPublicTrackRecord } from "../track-record";
 import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest, getSuperLive } from "../signal-scorer";
-import { btcTopSetup, goldReversalSetup, goldBreakoutPullbackSetup, SETUP_TFS, type TopSetup } from "../setups";
+import { btcTopSetup, goldReversalSetup, goldBreakoutPullbackSetup, breakoutPullbackSetup, EXTRA_SETUP_TFS, SETUP_TFS, type TopSetup } from "../setups";
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
 import { btcSuperSignal } from "../super-signal";
 import { getBtcMode } from "../market-mode";
@@ -1391,8 +1391,47 @@ async function goldBreakoutLiveOk(): Promise<boolean> {
   goldBrkCache = { at: Date.now(), ok };
   return ok;
 }
-export async function getTopSetup(market: string): Promise<TopSetup | null> {
+// BTC 15m breakout pullback: live from 8 Dec 2026; turns itself off after 100 live trades below break-even
+const BTC15_LIVE_FROM = Date.UTC(2026, 11, 8, 6, 0) / 1000;
+let btc15Cache: { at: number; ok: boolean } | null = null;
+async function btc15LiveOk(): Promise<boolean> {
+  if (btc15Cache && Date.now() - btc15Cache.at < 10 * 60_000) return btc15Cache.ok;
+  let ok = true;
+  try {
+    const r: any = await db.execute(sql`SELECT count(*)::int AS n, sum(CASE WHEN win THEN 1 ELSE 0 END)::int AS w
+      FROM ai_signal_outcomes WHERE market = 'BTCUSD' AND tf = '15m' AND kind = 'setup' AND candle_open >= ${BTC15_LIVE_FROM}`);
+    const row = (r?.rows ?? r ?? [])[0]; const n = Number(row?.n ?? 0), w = Number(row?.w ?? 0);
+    ok = !(n >= 100 && (w / n) * 100 < BREAKEVEN_PCT);
+  } catch { /* keep on if the record cannot be read */ }
+  btc15Cache = { at: Date.now(), ok };
+  return ok;
+}
+export const setupTfsFor = (market: string): string[] => {
   const m = market.toUpperCase() === "GOLD" ? "XAUUSD" : market.toUpperCase();
+  return [...(SETUP_TFS[m] ? [SETUP_TFS[m]] : []), ...(EXTRA_SETUP_TFS[m] || [])];
+};
+async function getExtraSetup(m: string, tf: string): Promise<TopSetup | null> {
+  if (!(EXTRA_SETUP_TFS[m] || []).includes(tf) || tf !== "15m") return null;
+  const open = Math.floor(Date.now() / 1000 / 900) * 900;
+  const ck = `${m}|${tf}|${open}`;
+  const hit = setupCache.get(ck);
+  if (hit && (hit.v || Date.now() - hit.at < 5000)) return hit.v;
+  let v: TopSetup | null = null;
+  try {
+    if (m === "BTCUSD" && await btc15LiveOk()) {
+      const bars = await rangeBars("BTCUSD", "15m");
+      if (bars?.length) v = breakoutPullbackSetup("BTCUSD", bars, open, 55.8, 9);
+    }
+  } catch { v = null; }
+  setupCache.set(ck, { at: Date.now(), v });
+  if (setupCache.size > 50) setupCache.delete(setupCache.keys().next().value!);
+  return v;
+}
+
+/** A market's Top setup: its main timeframe by default, or a given timeframe (e.g. BTC 15m). */
+export async function getTopSetup(market: string, tfWanted?: string): Promise<TopSetup | null> {
+  const m = market.toUpperCase() === "GOLD" ? "XAUUSD" : market.toUpperCase();
+  if (tfWanted && tfWanted !== SETUP_TFS[m]) return getExtraSetup(m, tfWanted);
   const tf = SETUP_TFS[m];
   if (!tf) return null;
   const secs = tf === "1m" ? 60 : 900;
@@ -1519,12 +1558,14 @@ async function btcSuperStatus() {
 
 router.get("/api/ai/setup", requireAiAccess, predictLimiter, async (req: Request, res: Response) => {
   const market = String(req.query.symbol || "BTCUSD").toUpperCase();
-  const isBtc = market === "BTCUSD" || market === "BTCUSDT";
-  const [setup, sup, live] = await Promise.all([getTopSetup(market).catch(() => null), isBtc ? btcSuperStatus().catch(() => null) : Promise.resolve(null),
+  const tfQ = String(req.query.tf || "").toLowerCase();
+  const tfSel = tfQ && setupTfsFor(market).includes(tfQ) ? tfQ : (SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null);
+  const isBtc = (market === "BTCUSD" || market === "BTCUSDT") && tfSel === "1m";
+  const [setup, sup, live] = await Promise.all([getTopSetup(market, tfSel || undefined).catch(() => null), isBtc ? btcSuperStatus().catch(() => null) : Promise.resolve(null),
     isBtc ? getSuperLive().catch(() => null) : Promise.resolve(null)]);
   const superInfo = isBtc ? { ...(sup || {}), live, switched_off: Boolean(live && live.n >= SUPER_MIN_LIVE && (live.hit_pct ?? 0) < BREAKEVEN_PCT),
     rule: `Turns itself off if, after ${SUPER_MIN_LIVE} live trades, it wins less than ${BREAKEVEN_PCT}%.` } : undefined;
-  res.json({ symbol: market, timeframe: SETUP_TFS[market === "GOLD" ? "XAUUSD" : market] ?? null, setup, ...(isBtc ? { super: superInfo } : {}) });
+  res.json({ symbol: market, timeframe: tfSel, timeframes: setupTfsFor(market), setup, ...(isBtc ? { super: superInfo } : {}) });
 });
 
 router.get("/api/ai/predict-all", requireAiAccess, predictLimiter, async (req: Request, res: Response) => {
@@ -1563,9 +1604,13 @@ router.get("/api/ai/predict-all", requireAiAccess, predictLimiter, async (req: R
       range: ranges[i],
     };
   });
-  const [setup, mode] = await Promise.all([getTopSetup(market).catch(() => null), market === "BTCUSD" ? getBtcMode().catch(() => null) : Promise.resolve(null)]);
+  const tfsWithSetups = setupTfsFor(market);
+  const [setup, mode, ...extra] = await Promise.all([getTopSetup(market).catch(() => null), market === "BTCUSD" ? getBtcMode().catch(() => null) : Promise.resolve(null),
+    ...tfsWithSetups.map(tf => getTopSetup(market, tf).catch(() => null))]);
   if (mode && timeframes["1m"]?.available) timeframes["1m"].mode = mode;          // tested for BTC 1m only
-  res.json({ symbol: market, generated_at: Date.now(), timeframes, setup });
+  const setups: Record<string, any> = {};
+  tfsWithSetups.forEach((tf, i) => { if (extra[i]) setups[tf] = extra[i]; });
+  res.json({ symbol: market, generated_at: Date.now(), timeframes, setup, setups });
 });
 
 router.get("/api/ai/predict", requireAiAccess, predictLimiter, handleAiPrediction);
@@ -1690,8 +1735,8 @@ export function startCandleOpenScheduler() {
     isOpen: (m) => m === "BTCUSD" || isFxOpen(),
     getOpenCall: openCall,
     getSetup: async (m, tf, openSec) => {
-      if (SETUP_TFS[m] !== tf) return null;
-      const st = await getTopSetup(m);
+      if (!setupTfsFor(m).includes(tf)) return null;
+      const st = await getTopSetup(m, tf);
       return st && st.candle_open === openSec ? { direction: st.direction, strong: true, superFired: Boolean(st.super_fired) } : null;
     },
     getShown: async (m, tf) => {
@@ -1712,7 +1757,7 @@ export function startCandleOpenScheduler() {
     // Telegram alerts: the setup (with the candle's real open as entry), then its result after the close
     onSetup: (m, tf, openSec) => {
       (async () => {
-        const st = await getTopSetup(m);
+        const st = await getTopSetup(m, tf);
         if (!st || st.candle_open !== openSec) return;
         const k: any[] | null = await fetchBinanceKlinesFast(binFor(m, tf), tf, 3, 0).catch(() => null);
         const b = k?.find((x: any) => Number(x.time) === openSec);

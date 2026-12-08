@@ -17,7 +17,7 @@ export function announceSetup(st: any) {
 /** Plain-language reason for the setup. */
 function setupWhy(st: any): string {
   if (st.tf === "15m" && st.name === "Breakout pullback") {
-    return `The last 15-minute candle broke out of the range of the 20 candles before it. Gold usually pulls back after a range break (tested 57% over 462 trades), so ${st.direction} this candle.`;
+    return `The last 15-minute candle broke out of the range of the 20 candles before it. Price usually pulls back after a range break (tested ${st.tested_hit_pct ?? 56}% on ${st.market === "BTCUSD" ? "BTC" : "gold"}), so ${st.direction} this candle.`;
   }
   if (st.tf === "15m") {
     const m = /candle ([\d.]+)× normal size, body (\d+)% (green|red)/.exec(st.rule || "");
