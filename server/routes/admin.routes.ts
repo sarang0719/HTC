@@ -176,6 +176,12 @@ router.post("/api/admin/payments/:id/review", checkAdmin, async (req: any, res: 
   } catch (err: any) { res.status(400).json({ message: err.message }); }
 });
 
+// 14. Broker bot (Vantage MT5 demo) trades reported by the Expert Advisor
+router.get("/api/admin/bot-trades", checkAdmin, async (_req: Request, res: Response) => {
+  const { botTradesSummary } = await import("../bot-feed");
+  try { res.json(await botTradesSummary()); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
 // 13. Payment screenshot (admin only)
 router.get("/api/admin/payments/:id/screenshot", checkAdmin, async (req: Request, res: Response) => {
   try {

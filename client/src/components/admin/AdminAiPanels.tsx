@@ -518,3 +518,39 @@ export function TelegramAdminPanel() {
     </Card>
   );
 }
+
+// ---------------------------------------------------------------- Vantage / MT5 demo bot
+export function BotTradesPanel() {
+  const { data } = useQuery<any>({ queryKey: ["/api/admin/bot-trades"], refetchInterval: 30000 });
+  if (!data) return null;
+  return (
+    <Card className="bg-card/30 border-border/40" data-testid="bot-trades">
+      <CardHeader className="pb-3"><CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">MT5 demo bot (Vantage)</CardTitle></CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {!data.configured ? (
+          <div className="text-xs text-amber-300/90">Feed is off. Add <b>BOT_FEED_KEY</b> (a long random text, 16+ characters) in Render → Environment, and enter the same value as BotKey in the MT5 robot.</div>
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-4 text-xs">
+              <span>Closed trades: <b>{data.closed}</b></span>
+              <span>Wins: <b className="text-emerald-400">{data.wins}</b></span>
+              <span>Losses: <b className="text-rose-400">{data.losses}</b></span>
+              <span>Profit: <b className={data.profit >= 0 ? "text-emerald-400" : "text-rose-400"}>{data.profit >= 0 ? "+" : ""}${data.profit}</b></span>
+            </div>
+            {data.trades.length === 0 ? <div className="text-xs text-muted-foreground">No trades reported yet. They appear here as the robot trades gold setups.</div> : (
+              <div className="max-h-72 overflow-y-auto text-xs font-mono divide-y divide-border/20">
+                {data.trades.slice(0, 50).map((t: any) => (
+                  <div key={`${t.setup_id}${t.account}`} className="flex justify-between gap-2 py-1">
+                    <span className="text-muted-foreground">{t.opened_at ? format(new Date(t.opened_at), "dd MMM HH:mm") : "—"} · {t.symbol} {t.direction} {t.lots}</span>
+                    <span>{t.entry?.toFixed?.(2)} → {t.exit != null ? Number(t.exit).toFixed(2) : "open"}</span>
+                    <span className={t.profit == null ? "text-muted-foreground" : Number(t.profit) > 0 ? "text-emerald-400" : "text-rose-400"}>{t.profit == null ? "…" : `${Number(t.profit) >= 0 ? "+" : ""}${Number(t.profit).toFixed(2)}`}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

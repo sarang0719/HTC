@@ -12,6 +12,7 @@ import { applyLiveTrackRecord, getTrackRecord, scorePendingFromCandles } from ".
 import { runLiveCall, runLiveCall1m, type LiveCall } from "../live-call";
 import { notifySetup, notifyResult, startTelegramBot, linkStatus, createLinkCode, unlink as telegramUnlink } from "../telegram";
 import { getTrackRecord as getPublicTrackRecord } from "../track-record";
+import { botKeyOk, saveBotReport } from "../bot-feed";
 import { startSignalScorer, getRealAccuracy, getRecentOutcomes, getPaperTest, getSuperLive } from "../signal-scorer";
 import { btcTopSetup, goldReversalSetup, goldBreakoutPullbackSetup, breakoutPullbackSetup, EXTRA_SETUP_TFS, SETUP_TFS, type TopSetup } from "../setups";
 import { buildForecastRange, tpSlOdds, startRangeScorer } from "../range-model";
@@ -110,6 +111,27 @@ router.post("/api/telegram/link", isAuthenticated, async (req: any, res: Respons
 router.post("/api/telegram/unlink", isAuthenticated, async (req: any, res: Response) => {
   try { await telegramUnlink(String(req.user.id)); res.json({ ok: true }); } catch (err: any) { res.status(500).json({ message: err.message }); }
 });
+// BROKER BOT FEED (MT5 Expert Advisor on a Vantage demo): the active setup for the current candle; key-protected
+router.get("/api/bot/signal", async (req: Request, res: Response) => {
+  if (!botKeyOk(req.headers["x-bot-key"])) return res.status(401).json({ message: "bad key" });
+  try {
+    const market = String(req.query.symbol || "XAUUSD").toUpperCase() === "BTCUSD" ? "BTCUSD" : "XAUUSD";
+    const tf = String(req.query.tf || "15m").toLowerCase();
+    if (!setupTfsFor(market).includes(tf)) return res.status(400).json({ message: "no setups on that timeframe" });
+    const st = await getTopSetup(market, tf).catch(() => null);
+    const now = Math.floor(Date.now() / 1000);
+    res.setHeader("Cache-Control", "no-store");
+    if (!st || now >= st.candle_close) return res.json({ active: false, server_time: now });
+    res.json({ active: true, server_time: now, id: `${st.market}-${st.tf}-${st.candle_open}`, market: st.market, tf: st.tf,
+      direction: st.direction, candle_open: st.candle_open, candle_close: st.candle_close, name: st.name });
+  } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+router.post("/api/bot/report", async (req: Request, res: Response) => {
+  if (!botKeyOk(req.headers["x-bot-key"])) return res.status(401).json({ message: "bad key" });
+  try { if (!req.body?.setup_id) return res.status(400).json({ message: "setup_id required" }); await saveBotReport(req.body); res.json({ ok: true }); }
+  catch (err: any) { res.status(400).json({ message: err.message }); }
+});
+
 // PUBLIC track record of every Top setup trade (settled candles only), no login needed
 router.get("/api/public/track-record", async (_req: Request, res: Response) => {
   try { res.setHeader("Cache-Control", "public, max-age=60"); res.json(await getPublicTrackRecord()); }

@@ -29,7 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
 import { queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
-import { AiUsagePanel, PaymentsPanel, AdminSettingsPanel, ChangePasswordPanel, ManageAdminsPanel, FirebaseStatusLine, TelegramAdminPanel } from "@/components/admin/AdminAiPanels";
+import { AiUsagePanel, PaymentsPanel, AdminSettingsPanel, ChangePasswordPanel, ManageAdminsPanel, FirebaseStatusLine, TelegramAdminPanel, BotTradesPanel } from "@/components/admin/AdminAiPanels";
 
 
 type AdminUserDetail = {
@@ -180,7 +180,7 @@ export default function AdminDashboard() {
 
         {activeAdminTab === "ai" && <AiUsagePanel />}
         {activeAdminTab === "payments" && <PaymentsPanel />}
-        {activeAdminTab === "settings" && <div className="space-y-6"><div className="grid gap-6 lg:grid-cols-2 items-start"><AdminSettingsPanel /><ChangePasswordPanel /></div><ManageAdminsPanel /><div className="grid gap-6 lg:grid-cols-2 items-start"><TelegramAdminPanel /><FirebaseStatusLine /></div></div>}
+        {activeAdminTab === "settings" && <div className="space-y-6"><div className="grid gap-6 lg:grid-cols-2 items-start"><AdminSettingsPanel /><ChangePasswordPanel /></div><ManageAdminsPanel /><div className="grid gap-6 lg:grid-cols-2 items-start"><TelegramAdminPanel /><FirebaseStatusLine /></div><BotTradesPanel /></div>}
 
         {activeAdminTab === "users" ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
