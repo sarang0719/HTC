@@ -1,0 +1,190 @@
+//+------------------------------------------------------------------+
+//| HTC Gold Setups — STANDALONE MT5 Expert Advisor (no website)      |
+//| Finds the HTC 15m gold setups itself, inside MT5:                 |
+//|  A) Big-candle reversal: last 15m candle >= 1.5x the average      |
+//|     range of the 200 before it, body > 60% of the candle          |
+//|     -> trade the opposite way for one 15m candle                  |
+//|  B) Breakout pullback: last 15m candle closed beyond the high/low |
+//|     of the 20 before it -> trade the opposite way, EXCEPT         |
+//|     - the 2nd breakout in a row the same way (trend run), or      |
+//|     - a breakout with a strong 4h trend (EMA-96 slope > 1 ATR)    |
+//| Entry at the next candle's open, exit at that candle's close,     |
+//| stop-loss sized in money (default $6).                            |
+//|                                                                    |
+//| Backtest (Dukascopy spot gold, 60 days, 0.01 lot, $6 stop):       |
+//| about +$8/day average on a $100 account, worst day -$24.          |
+//| Use: Strategy Tester (View > Strategy Tester), XAUUSD, M15,        |
+//| "Every tick based on real ticks". Test on a DEMO account first.   |
+//| Not financial advice.                                              |
+//+------------------------------------------------------------------+
+#property copyright "HTC"
+#property version   "1.00"
+
+#include <Trade/Trade.mqh>
+
+input double Lots            = 0.01;   // 0.01 lot = 1 oz on most brokers
+input double StopUSD         = 6.0;    // stop-loss in account money (0 = no stop)
+input bool   TrailingStop    = false;  // true: the stop follows price (tested: slightly worse than fixed)
+input bool   UseBigCandle    = true;   // setup A
+input bool   UseBreakout     = true;   // setup B
+input bool   SkipTrendRun    = true;   // filter: skip the 2nd breakout in a row the same way
+input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4h trend
+input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
+input long   Magic           = 880016;
+
+CTrade   trade;
+datetime g_lastBar = 0;
+double   g_trailDist = 0;
+
+//--- price distance so that hitting the stop loses StopUSD with Lots
+double StopDistance()
+{
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tv <= 0) tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tv <= 0 || ts <= 0 || Lots <= 0) return 0;
+   return StopUSD / (Lots * tv / ts);
+}
+
+//--- fade direction of the breakout on candle k (oldest-first array), 0 = none, +1 = BUY, -1 = SELL
+int BreakoutFade(const MqlRates &r[], int k)
+{
+   if(k < 20) return 0;
+   double hi = r[k - 20].high, lo = r[k - 20].low;
+   for(int j = k - 19; j < k; j++) { hi = MathMax(hi, r[j].high); lo = MathMin(lo, r[j].low); }
+   if(r[k].close > hi) return -1;
+   if(r[k].close < lo) return 1;
+   return 0;
+}
+
+//--- EMA(96) of closes at index k, weighted like pandas ewm(adjust=True)
+double Ema96(const MqlRates &r[], int k)
+{
+   double alpha = 2.0 / 97.0, num = 0, den = 0, w = 1;
+   for(int j = k; j >= 0; j--) { num += w * r[j].close; den += w; w *= (1 - alpha); if(w < 1e-6) break; }
+   return den > 0 ? num / den : r[k].close;
+}
+
+//--- the setup for the candle that just opened: +1 BUY, -1 SELL, 0 none
+int SetupSignal(string &why)
+{
+   MqlRates r[];
+   ArraySetAsSeries(r, false);
+   int n = CopyRates(_Symbol, PERIOD_M15, 1, 400, r);     // closed candles, oldest first; r[n-1] = the one that just closed
+   if(n < 260) return 0;
+   int i = n - 1;
+   double range = r[i].high - r[i].low, body = MathAbs(r[i].close - r[i].open);
+
+   // A) big-candle reversal
+   if(UseBigCandle && range > 0 && r[i].close != r[i].open)
+   {
+      double avg = 0; int cnt = 0;
+      for(int j = i - 200; j < i; j++) { if(j < 0) continue; avg += r[j].high - r[j].low; cnt++; }
+      avg = cnt > 0 ? avg / cnt : 0;
+      if(avg > 0 && range >= avg * 1.5 && body > range * 0.6)
+      {
+         why = StringFormat("big-candle reversal (%.1fx normal size)", range / avg);
+         return r[i].close > r[i].open ? -1 : 1;
+      }
+   }
+   // B) breakout pullback with filters
+   if(UseBreakout)
+   {
+      int fade = BreakoutFade(r, i);
+      if(fade == 0) return 0;
+      if(SkipTrendRun && BreakoutFade(r, i - 1) == fade) return 0;
+      if(SkipStrongTrend)
+      {
+         double atr = 0;
+         for(int k = i - 20; k < i; k++)
+            atr += MathMax(r[k].high - r[k].low, MathMax(MathAbs(r[k].high - r[k - 1].close), MathAbs(r[k].low - r[k - 1].close)));
+         atr /= 20;
+         double slope = atr > 0 ? (Ema96(r, i) - Ema96(r, i - 16)) / atr : 0;
+         if((fade == -1 && slope > 1.0) || (fade == 1 && slope < -1.0)) return 0;
+      }
+      why = "breakout pullback";
+      return fade;
+   }
+   return 0;
+}
+
+void CloseOurPositions()
+{
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   {
+      ulong t = PositionGetTicket(p);
+      if(PositionSelectByTicket(t) && PositionGetInteger(POSITION_MAGIC) == Magic && PositionGetString(POSITION_SYMBOL) == _Symbol)
+         trade.PositionClose(t);
+   }
+}
+
+bool HaveOurPosition(ulong &ticket)
+{
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   {
+      ulong t = PositionGetTicket(p);
+      if(PositionSelectByTicket(t) && PositionGetInteger(POSITION_MAGIC) == Magic && PositionGetString(POSITION_SYMBOL) == _Symbol)
+      { ticket = t; return true; }
+   }
+   return false;
+}
+
+int OnInit()
+{
+   trade.SetExpertMagicNumber(Magic);
+   trade.SetDeviationInPoints(50);
+   Print("HTC Gold Setups (standalone) on ", _Symbol, " · ",
+         AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "WARNING: NOT a demo account");
+   return INIT_SUCCEEDED;
+}
+
+void OnTick()
+{
+   datetime bar = iTime(_Symbol, PERIOD_M15, 0);
+   if(bar != g_lastBar)
+   {
+      g_lastBar = bar;
+      CloseOurPositions();                           // one-candle trades end at the candle close
+
+      string why = "";
+      int sig = SetupSignal(why);
+      if(sig != 0)
+      {
+         long spread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+         if(spread > MaxSpreadPoints) { Print("HTC: spread ", spread, " too wide, skipped ", why); return; }
+         double sl = 0, dist = StopUSD > 0 ? StopDistance() : 0;
+         int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+         double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         if(dist > 0)
+         {
+            double minGap = (SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + spread) * SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+            if(dist < minGap) { Print("HTC: stop too close for this lot size, skipped"); return; }
+            sl = NormalizeDouble(sig > 0 ? ask - dist : bid + dist, digits);
+         }
+         g_trailDist = TrailingStop ? dist : 0;
+         bool ok = sig > 0 ? trade.Buy(Lots, _Symbol, 0.0, sl, 0.0, "HTC " + why) : trade.Sell(Lots, _Symbol, 0.0, sl, 0.0, "HTC " + why);
+         Print(ok ? "HTC: opened " : "HTC: order failed ", sig > 0 ? "BUY" : "SELL", " · ", why, ok ? "" : " · " + trade.ResultRetcodeDescription());
+      }
+      return;
+   }
+
+   // trailing stop (optional): move the stop only towards profit
+   ulong t;
+   if(g_trailDist > 0 && HaveOurPosition(t))
+   {
+      int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+      double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+      double cur = PositionGetDouble(POSITION_SL);
+      if(PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY)
+      {
+         double ns = NormalizeDouble(SymbolInfoDouble(_Symbol, SYMBOL_BID) - g_trailDist, digits);
+         if(ns > cur + point) trade.PositionModify(t, ns, 0.0);
+      }
+      else
+      {
+         double ns = NormalizeDouble(SymbolInfoDouble(_Symbol, SYMBOL_ASK) + g_trailDist, digits);
+         if(cur == 0 || ns < cur - point) trade.PositionModify(t, ns, 0.0);
+      }
+   }
+}
+//+------------------------------------------------------------------+

@@ -1,0 +1,60 @@
+//@version=5
+// HTC Gold 15m Setups — TradingView strategy (works in the TradingView phone app and on PC)
+// Same rules as the HTC site and the MT5 robot:
+//  A) Big-candle reversal: last 15m candle >= 1.5x the average range of the 200 before it, body > 60%
+//  B) Breakout pullback: last 15m candle closed beyond the 20-candle high/low, except
+//     - the 2nd breakout in a row the same way (trend run)
+//     - a breakout with a strong 4h trend (EMA-96 slope over 16 candles > 1 ATR)
+// Trade the opposite way for ONE 15m candle (enter at the next open, exit at that candle's close), $ stop-loss.
+// Costs: $0.075 per oz per side = $0.15 round trip (Vantage RAW-like). Use 0.15 for a Standard account.
+// Use on a 15-minute XAUUSD chart. Not financial advice.
+strategy("HTC Gold 15m Setups", overlay = true, initial_capital = 100, default_qty_type = strategy.fixed,
+     default_qty_value = 1, commission_type = strategy.commission.cash_per_contract, commission_value = 0.075,
+     process_orders_on_close = false, calc_on_every_tick = false)
+
+qtyOz        = input.float(1.0, "Position size (oz; 1 oz = 0.01 lot)", minval = 0.01)
+stopUsd      = input.float(6.0, "Stop-loss in $ (0 = none)", minval = 0)
+useBig       = input.bool(true, "Setup A: big-candle reversal")
+useBreak     = input.bool(true, "Setup B: breakout pullback")
+skipRun      = input.bool(true, "Filter: skip 2nd breakout in a row")
+skipTrend    = input.bool(true, "Filter: skip breakouts with a strong 4h trend")
+
+// ---- setup A
+rng      = high - low
+body     = math.abs(close - open)
+avgRng   = ta.sma(rng, 200)[1]
+bigFade  = useBig and rng > 0 and close != open and rng >= avgRng * 1.5 and body > rng * 0.6 ? (close > open ? -1 : 1) : 0
+
+// ---- setup B
+hi20     = ta.highest(high, 20)[1]
+lo20     = ta.lowest(low, 20)[1]
+brkFade  = close > hi20 ? -1 : close < lo20 ? 1 : 0
+prevFade = brkFade[1]
+atr20    = ta.sma(ta.tr(true), 20)[1]
+ema96    = ta.ema(close, 96)
+slope    = atr20 > 0 ? (ema96 - ema96[16]) / atr20 : 0.0
+trendBad = (brkFade == -1 and slope > 1.0) or (brkFade == 1 and slope < -1.0)
+brkOk    = useBreak and brkFade != 0 and not (skipRun and prevFade == brkFade) and not (skipTrend and trendBad)
+
+signal   = bigFade != 0 ? bigFade : brkOk ? brkFade : 0
+is15     = timeframe.period == "15"
+
+// ---- one-candle trades: close any open trade at this candle's close, then enter the new setup at the next open
+if strategy.position_size != 0
+    strategy.close_all(comment = "candle close")
+if is15 and signal == 1
+    strategy.entry("BUY", strategy.long, qty = qtyOz, comment = "HTC BUY")
+if is15 and signal == -1
+    strategy.entry("SELL", strategy.short, qty = qtyOz, comment = "HTC SELL")
+if stopUsd > 0 and strategy.position_size > 0
+    strategy.exit("SL buy", "BUY", stop = strategy.position_avg_price - stopUsd / qtyOz)
+if stopUsd > 0 and strategy.position_size < 0
+    strategy.exit("SL sell", "SELL", stop = strategy.position_avg_price + stopUsd / qtyOz)
+
+// ---- chart marks and phone alerts
+plotshape(is15 and signal == 1, "HTC BUY", shape.triangleup, location.belowbar, color.new(color.lime, 0), size = size.small, text = "BUY")
+plotshape(is15 and signal == -1, "HTC SELL", shape.triangledown, location.abovebar, color.new(color.red, 0), size = size.small, text = "SELL")
+alertcondition(is15 and signal == 1, "HTC gold BUY setup", "HTC gold 15m setup: BUY the next candle")
+alertcondition(is15 and signal == -1, "HTC gold SELL setup", "HTC gold 15m setup: SELL the next candle")
+if barstate.islast and not is15
+    label.new(bar_index, high, "Switch the chart to 15 minutes", style = label.style_label_down, color = color.orange, textcolor = color.black)
