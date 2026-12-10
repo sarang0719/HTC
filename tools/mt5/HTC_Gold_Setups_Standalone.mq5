@@ -31,6 +31,7 @@ input bool   SkipTrendRun    = true;   // filter: skip the 2nd breakout in a row
 input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4h trend
 input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
 input long   Magic           = 880016;
+input double MaxDailyLossUSD = 15.0;   // stop opening trades for the rest of the day after this loss (0 = off)
 
 CTrade   trade;
 datetime g_lastBar = 0;
@@ -109,6 +110,21 @@ int SetupSignal(string &why)
    return 0;
 }
 
+//--- today's profit/loss of this robot's closed trades (server day)
+double TodayPL()
+{
+   datetime dayStart = iTime(_Symbol, PERIOD_D1, 0);
+   if(dayStart == 0 || !HistorySelect(dayStart, TimeCurrent() + 60)) return 0;
+   double pl = 0;
+   for(int d = HistoryDealsTotal() - 1; d >= 0; d--)
+   {
+      ulong t = HistoryDealGetTicket(d);
+      if(HistoryDealGetInteger(t, DEAL_MAGIC) != Magic || HistoryDealGetString(t, DEAL_SYMBOL) != _Symbol) continue;
+      pl += HistoryDealGetDouble(t, DEAL_PROFIT) + HistoryDealGetDouble(t, DEAL_SWAP) + HistoryDealGetDouble(t, DEAL_COMMISSION);
+   }
+   return pl;
+}
+
 void CloseOurPositions()
 {
    for(int p = PositionsTotal() - 1; p >= 0; p--)
@@ -158,11 +174,15 @@ void OnTick()
       string why = "";
       int sig = SetupSignal(why);
       g_checks++;
+      double todayPL = TodayPL();
+      bool dayStopped = MaxDailyLossUSD > 0 && todayPL <= -MaxDailyLossUSD;
       Comment("HTC Gold Setups: RUNNING", "\nLast check: ", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
               "  (checks so far: ", g_checks, ")",
               "\nResult: ", sig > 0 ? "BUY setup - " + why : sig < 0 ? "SELL setup - " + why : "no setup, waiting",
+              "\nToday's robot P/L: ", DoubleToString(todayPL, 2), dayStopped ? "  - DAILY LOSS LIMIT HIT, no new trades today" : "",
               "\nNext check: ", TimeToString(bar + 900, TIME_MINUTES),
               "\nAlgo Trading allowed: ", TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "YES" : "NO - turn on Algo Trading");
+      if(sig != 0 && dayStopped) { Print("HTC: daily loss limit reached (", DoubleToString(todayPL, 2), "), skipped ", why); return; }
       if(sig != 0)
       {
          long spread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
