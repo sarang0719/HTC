@@ -131,6 +131,11 @@ bool HaveOurPosition(ulong &ticket)
 
 int OnInit()
 {
+   if(StringFind(_Symbol, "XAU") < 0 && StringFind(_Symbol, "GOLD") < 0)
+   {
+      Alert("HTC Gold Setups works on GOLD only (XAUUSD). It was attached to ", _Symbol, " - removed. Attach it to an XAUUSD chart.");
+      return INIT_FAILED;
+   }
    trade.SetExpertMagicNumber(Magic);
    trade.SetDeviationInPoints(50);
    Print("HTC Gold Setups (standalone) on ", _Symbol, " · ",
