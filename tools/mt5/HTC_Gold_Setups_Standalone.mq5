@@ -34,6 +34,7 @@ input long   Magic           = 880016;
 
 CTrade   trade;
 datetime g_lastBar = 0;
+int      g_checks = 0;
 double   g_trailDist = 0;
 
 //--- price distance so that hitting the stop loses StopUSD with Lots
@@ -140,8 +141,11 @@ int OnInit()
    trade.SetDeviationInPoints(50);
    Print("HTC Gold Setups (standalone) on ", _Symbol, " · ",
          AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "WARNING: NOT a demo account");
+   Comment("HTC Gold Setups: STARTED - first check at the next 15-minute candle (:00 :15 :30 :45)");
    return INIT_SUCCEEDED;
 }
+
+void OnDeinit(const int reason) { Comment(""); }
 
 void OnTick()
 {
@@ -153,6 +157,12 @@ void OnTick()
 
       string why = "";
       int sig = SetupSignal(why);
+      g_checks++;
+      Comment("HTC Gold Setups: RUNNING", "\nLast check: ", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
+              "  (checks so far: ", g_checks, ")",
+              "\nResult: ", sig > 0 ? "BUY setup - " + why : sig < 0 ? "SELL setup - " + why : "no setup, waiting",
+              "\nNext check: ", TimeToString(bar + 900, TIME_MINUTES),
+              "\nAlgo Trading allowed: ", TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "YES" : "NO - turn on Algo Trading");
       if(sig != 0)
       {
          long spread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
