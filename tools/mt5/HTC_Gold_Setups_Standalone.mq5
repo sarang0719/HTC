@@ -170,6 +170,16 @@ void OnTick()
    if(bar != g_lastBar)
    {
       g_lastBar = bar;
+      // only ONE copy of this robot may act per candle (protects against it being attached to several charts)
+      string gv = "HTC_bar_" + IntegerToString(Magic) + "_" + _Symbol;
+      if(!GlobalVariableCheck(gv)) GlobalVariableSet(gv, 0);
+      double prev = GlobalVariableGet(gv);
+      if(prev >= (double)bar || !GlobalVariableSetOnCondition(gv, (double)bar, prev))
+      {
+         Comment("HTC Gold Setups: DUPLICATE COPY - another chart runs this robot.\nRemove this copy (right-click chart > Expert list > Remove).");
+         Print("HTC: duplicate copy on chart ", ChartID(), " - skipped (another copy handles this candle). Remove it.");
+         return;
+      }
       CloseOurPositions();                           // one-candle trades end at the candle close
 
       string why = "";
