@@ -155,6 +155,7 @@ int OnInit()
    }
    trade.SetExpertMagicNumber(Magic);
    trade.SetDeviationInPoints(50);
+   trade.SetTypeFillingBySymbol(_Symbol);              // use the order filling mode this broker accepts
    Print("HTC Gold Setups (standalone) on ", _Symbol, " · ",
          AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "WARNING: NOT a demo account");
    Comment("HTC Gold Setups: STARTED - first check at the next 15-minute candle (:00 :15 :30 :45)");
@@ -176,6 +177,9 @@ void OnTick()
       g_checks++;
       double todayPL = TodayPL();
       bool dayStopped = MaxDailyLossUSD > 0 && todayPL <= -MaxDailyLossUSD;
+      PrintFormat("HTC check %s: %s · spread %d · today P/L %.2f", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
+                  sig > 0 ? "BUY setup (" + why + ")" : sig < 0 ? "SELL setup (" + why + ")" : "no setup",
+                  (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD), todayPL);
       Comment("HTC Gold Setups: RUNNING", "\nLast check: ", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
               "  (checks so far: ", g_checks, ")",
               "\nResult: ", sig > 0 ? "BUY setup - " + why : sig < 0 ? "SELL setup - " + why : "no setup, waiting",
