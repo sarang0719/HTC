@@ -167,6 +167,14 @@ void OnDeinit(const int reason) { Comment(""); }
 void OnTick()
 {
    datetime bar = iTime(_Symbol, PERIOD_M15, 0);
+   if(g_lastBar == 0 && TimeCurrent() - bar > 30)
+   {
+      // just attached / reloaded in the middle of a candle: don't enter late or close trades early,
+      // wait for the next 15-minute candle like the backtest
+      g_lastBar = bar;
+      Comment("HTC Gold Setups: STARTED - first check at ", TimeToString(bar + 900, TIME_MINUTES), " (next 15-minute candle)");
+      return;
+   }
    if(bar != g_lastBar)
    {
       g_lastBar = bar;
