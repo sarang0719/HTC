@@ -32,8 +32,15 @@ input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4
 input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
 input long   Magic           = 880016;
 input double MaxDailyLossUSD = 30.0;   // emergency brake only: tests showed a tight daily limit cuts profit (0 = off)
+input bool   AutoPause       = true;   // safety switch: pause if the strategy stops working, resume when it recovers
+input int    HealthTrades    = 200;    // judge the strategy on its last N setups (from chart history)
+input double PauseBelowPF    = 0.85;   // pause when profit factor of those setups falls below this
+input double ResumeAbovePF   = 1.00;   // resume when it is back above this
 
 CTrade   trade;
+bool     g_paused = false;
+double   g_healthPF = 0;
+int      g_healthN = 0;
 datetime g_lastBar = 0;
 int      g_checks = 0;
 double   g_trailDist = 0;
@@ -63,7 +70,7 @@ int BreakoutFade(const MqlRates &r[], int k)
 double Ema96(const MqlRates &r[], int k)
 {
    double alpha = 2.0 / 97.0, num = 0, den = 0, w = 1;
-   for(int j = k; j >= 0; j--) { num += w * r[j].close; den += w; w *= (1 - alpha); if(w < 1e-6) break; }
+   for(int j = k; j >= 0 && j > k - 400; j--) { num += w * r[j].close; den += w; w *= (1 - alpha); if(w < 1e-6) break; }
    return den > 0 ? num / den : r[k].close;
 }
 
@@ -74,7 +81,12 @@ int SetupSignal(string &why)
    ArraySetAsSeries(r, false);
    int n = CopyRates(_Symbol, PERIOD_M15, 1, 400, r);     // closed candles, oldest first; r[n-1] = the one that just closed
    if(n < 260) return 0;
-   int i = n - 1;
+   return SignalAt(r, n - 1, why);
+}
+
+//--- setup decided by closed candle i (oldest-first array, needs i >= 260): +1 BUY, -1 SELL, 0 none
+int SignalAt(const MqlRates &r[], int i, string &why)
+{
    double range = r[i].high - r[i].low, body = MathAbs(r[i].close - r[i].open);
 
    // A) big-candle reversal
@@ -108,6 +120,34 @@ int SetupSignal(string &why)
       return fade;
    }
    return 0;
+}
+
+//--- safety switch: replay the last HealthTrades setups on chart history (entry at the next candle's open,
+//--- exit at its close, the same money stop, minus the current spread) and return their profit factor
+double HealthPF(int &count)
+{
+   count = 0;
+   MqlRates r[];
+   ArraySetAsSeries(r, false);
+   int n = CopyRates(_Symbol, PERIOD_M15, 1, 4000, r);
+   if(n < 400) return -1;
+   double dist = StopUSD > 0 ? StopDistance() : 0;
+   double cost = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double gw = 0, gl = 0;
+   for(int i = n - 2; i >= 260 && count < HealthTrades; i--)
+   {
+      string why = "";
+      int sig = SignalAt(r, i, why);
+      if(sig == 0) continue;
+      MqlRates c = r[i + 1];
+      double pnl = sig * (c.close - c.open);
+      if(dist > 0 && (sig > 0 ? c.open - c.low : c.high - c.open) >= dist) pnl = -dist;
+      pnl -= cost;
+      if(pnl > 0) gw += pnl; else gl -= pnl;
+      count++;
+   }
+   if(count < HealthTrades / 2) return -1;                 // not enough history yet: don't judge
+   return gl > 0 ? gw / gl : 99;
 }
 
 //--- today's profit/loss of this robot's closed trades (server day)
@@ -189,6 +229,22 @@ void OnTick()
          return;
       }
       CloseOurPositions();                           // one-candle trades end at the candle close
+      if(AutoPause)
+      {
+         g_healthPF = HealthPF(g_healthN);
+         bool was = g_paused;
+         if(g_healthPF >= 0)
+         {
+            if(!g_paused && g_healthPF < PauseBelowPF) g_paused = true;
+            else if(g_paused && g_healthPF >= ResumeAbovePF) g_paused = false;
+         }
+         if(g_paused != was)
+         {
+            string msg = g_paused ? StringFormat("HTC SAFETY PAUSE: last %d setups profit factor %.2f < %.2f - no new trades until it recovers", g_healthN, g_healthPF, PauseBelowPF)
+                                  : StringFormat("HTC RESUMED: last %d setups profit factor %.2f - trading again", g_healthN, g_healthPF);
+            Print(msg); Alert(msg); SendNotification(msg);
+         }
+      }
 
       string why = "";
       int sig = SetupSignal(why);
@@ -201,9 +257,12 @@ void OnTick()
       Comment("HTC Gold Setups: RUNNING", "\nLast check: ", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
               "  (checks so far: ", g_checks, ")",
               "\nResult: ", sig > 0 ? "BUY setup - " + why : sig < 0 ? "SELL setup - " + why : "no setup, waiting",
+              "\nHealth (last ", g_healthN, " setups): PF ", g_healthPF < 0 ? "not enough history" : DoubleToString(g_healthPF, 2),
+              g_paused ? "  - PAUSED by safety switch" : "  - OK",
               "\nToday's robot P/L: ", DoubleToString(todayPL, 2), dayStopped ? "  - DAILY LOSS LIMIT HIT, no new trades today" : "",
               "\nNext check: ", TimeToString(bar + 900, TIME_MINUTES),
               "\nAlgo Trading allowed: ", TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "YES" : "NO - turn on Algo Trading");
+      if(sig != 0 && g_paused) { Print("HTC: safety pause active (PF ", DoubleToString(g_healthPF, 2), "), skipped ", why); return; }
       if(sig != 0 && dayStopped) { Print("HTC: daily loss limit reached (", DoubleToString(todayPL, 2), "), skipped ", why); return; }
       if(sig != 0)
       {
