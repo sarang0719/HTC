@@ -31,7 +31,7 @@ input bool   SkipTrendRun    = true;   // filter: skip the 2nd breakout in a row
 input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4h trend
 input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
 input long   Magic           = 880016;
-input double MaxDailyLossUSD = 15.0;   // stop opening trades for the rest of the day after this loss (0 = off)
+input double MaxDailyLossUSD = 30.0;   // emergency brake only: tests showed a tight daily limit cuts profit (0 = off)
 
 CTrade   trade;
 datetime g_lastBar = 0;
