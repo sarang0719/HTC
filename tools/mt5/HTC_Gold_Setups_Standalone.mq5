@@ -36,6 +36,8 @@ input double DayProfitArmUSD = 5.0;    // daily profit guard: arms once today's 
 input double DayGivebackPct  = 50.0;   // ...and stops new trades today if the day falls back by this % of its best (0 = off)
 input double LockProfitArmUSD = 2.0;   // profit lock: once a trade is this much in profit (account money)...
 input double LockGivebackPct  = 0.0;   // ...close it if it gives back this % of its best profit (0 = lock off; 30 = tested setting)
+input bool   Journal         = true;   // save every check and trade to a CSV file (MQL5/Files/HTC_journal_*.csv) and the Experts log
+input bool   NotifyPhone     = true;   // push a message to your phone when a trade opens/closes or the robot pauses (needs MetaQuotes ID in Tools > Options > Notifications)
 input bool   AutoPause       = true;   // safety switch: pause if the strategy stops working, resume when it recovers
 input int    HealthTrades    = 200;    // judge the strategy on its last N setups (from chart history)
 input double PauseBelowPF    = 0.85;   // pause when profit factor of those setups falls below this
@@ -236,6 +238,73 @@ bool HaveOurPosition(ulong &ticket)
    return false;
 }
 
+//--- trade journal: one CSV line per event, so live results (win rate, real spread, slippage, who closed a trade) can be analysed
+string JournalFile() { return "HTC_journal_" + _Symbol + "_" + IntegerToString((long)AccountInfoInteger(ACCOUNT_LOGIN)) + ".csv"; }
+
+void Log(string kind, string detail)
+{
+   if(!Journal) return;
+   string line = TimeToString(TimeCurrent(), TIME_DATE|TIME_SECONDS) + "," + kind + "," + detail;
+   Print("HTC JOURNAL,", line);                                   // also in the Experts tab, so a screenshot is enough
+   int h = FileOpen(JournalFile(), FILE_READ|FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_SHARE_READ|FILE_SHARE_WRITE);
+   if(h == INVALID_HANDLE) return;
+   if(FileSize(h) == 0) FileWriteString(h, "time,event,detail...\n");
+   FileSeek(h, 0, SEEK_END);
+   FileWriteString(h, line + "\n");
+   FileClose(h);
+}
+
+void Notify(string msg)
+{
+   if(!NotifyPhone) return;
+   if(!SendNotification("HTC gold: " + msg)) Print("HTC: phone notification not sent (set your MetaQuotes ID in Tools > Options > Notifications)");
+}
+
+string ReasonText(long r)
+{
+   switch((int)r)
+   {
+      case DEAL_REASON_CLIENT: return "closed by hand on the PC";
+      case DEAL_REASON_MOBILE: return "closed by hand on the phone app";
+      case DEAL_REASON_WEB:    return "closed by hand on the web";
+      case DEAL_REASON_EXPERT: return "closed by a robot";
+      case DEAL_REASON_SL:     return "stop loss hit";
+      case DEAL_REASON_TP:     return "take profit hit";
+      case DEAL_REASON_SO:     return "stop out";
+   }
+   return "other (" + IntegerToString((int)r) + ")";
+}
+
+//--- true if the position was opened by this robot (a closing deal made by hand has no robot magic, so look at the opening deal)
+bool IsOurPosition(ulong positionId)
+{
+   if(!HistorySelectByPosition(positionId)) return false;
+   for(int d = 0; d < HistoryDealsTotal(); d++)
+   {
+      ulong t = HistoryDealGetTicket(d);
+      if(HistoryDealGetInteger(t, DEAL_ENTRY) == DEAL_ENTRY_IN)
+         return HistoryDealGetInteger(t, DEAL_MAGIC) == Magic && HistoryDealGetString(t, DEAL_SYMBOL) == _Symbol;
+   }
+   return false;
+}
+
+//--- called by MT5 for every trade event: log and notify when one of OUR trades closes, whoever closed it
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
+{
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD || g_dup) return;
+   if(!HistoryDealSelect(trans.deal)) return;
+   if(HistoryDealGetInteger(trans.deal, DEAL_ENTRY) != DEAL_ENTRY_OUT) return;
+   ulong pos = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+   double profit = HistoryDealGetDouble(trans.deal, DEAL_PROFIT), comm = HistoryDealGetDouble(trans.deal, DEAL_COMMISSION), swap = HistoryDealGetDouble(trans.deal, DEAL_SWAP);
+   double price = HistoryDealGetDouble(trans.deal, DEAL_PRICE);
+   string why = ReasonText(HistoryDealGetInteger(trans.deal, DEAL_REASON));
+   long type = HistoryDealGetInteger(trans.deal, DEAL_TYPE);                       // the closing deal is the opposite side
+   string side = type == DEAL_TYPE_SELL ? "BUY" : "SELL";
+   if(!IsOurPosition(pos)) return;
+   Log("close", StringFormat("%s,position %I64u,price %.2f,profit %.2f,commission %.2f,swap %.2f,%s", side, pos, price, profit, comm, swap, why));
+   Notify(StringFormat("%s closed %+.2f (%s)", side, profit + comm + swap, why));
+}
+
 int OnInit()
 {
    if(StringFind(_Symbol, "XAU") < 0 && StringFind(_Symbol, "GOLD") < 0)
@@ -249,6 +318,10 @@ int OnInit()
    Print("HTC Gold Setups (standalone) on ", _Symbol, " · ",
          AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "WARNING: NOT a demo account");
    Comment("HTC Gold Setups: STARTED - first check at the next 15-minute candle (:00 :15 :30 :45)");
+   if(NotifyPhone && !TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED))
+      Print("HTC: phone notifications are OFF in this MT5 - enable them in Tools > Options > Notifications and add your MetaQuotes ID");
+   Log("start", StringFormat("lots %.2f,stop %.2f,dayGuard %.0f/%.0f%%,lock %.0f%%,spreadMax %d,%s", Lots, StopUSD, DayProfitArmUSD, DayGivebackPct, LockGivebackPct, MaxSpreadPoints,
+       AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "REAL"));
    return INIT_SUCCEEDED;
 }
 
@@ -308,6 +381,11 @@ void OnTick()
       PrintFormat("HTC check %s: %s · spread %d · today P/L %.2f", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
                   sig > 0 ? "BUY setup (" + why + ")" : sig < 0 ? "SELL setup (" + why + ")" : "no setup",
                   (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD), todayPL);
+      Log("check", StringFormat("%s,spread %d,today %.2f,dayBest %.2f,healthPF %.2f%s%s", sig > 0 ? "BUY setup: " + why : sig < 0 ? "SELL setup: " + why : "no setup",
+          (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD), todayPL, dayBest, g_healthPF, g_paused ? ",PAUSED" : "", dayLocked ? ",DAY GUARD" : ""));
+      static int dayLockSent = 0;
+      MqlDateTime nd; TimeToStruct(TimeCurrent(), nd);
+      if(dayLocked && dayLockSent != nd.day_of_year + 1000 * nd.year) { dayLockSent = nd.day_of_year + 1000 * nd.year; Notify(StringFormat("daily profit guard: no more trades today (best %.2f, now %.2f)", dayBest, todayPL)); }
       Comment("HTC Gold Setups: RUNNING", "\nLast check: ", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
               "  (checks so far: ", g_checks, ")",
               "\nResult: ", sig > 0 ? "BUY setup - " + why : sig < 0 ? "SELL setup - " + why : "no setup, waiting",
@@ -337,6 +415,9 @@ void OnTick()
          g_trailDist = TrailingStop ? dist : 0;
          bool ok = sig > 0 ? trade.Buy(Lots, _Symbol, 0.0, sl, 0.0, "HTC " + why) : trade.Sell(Lots, _Symbol, 0.0, sl, 0.0, "HTC " + why);
          Print(ok ? "HTC: opened " : "HTC: order failed ", sig > 0 ? "BUY" : "SELL", " · ", why, ok ? "" : " · " + trade.ResultRetcodeDescription());
+         double fill = trade.ResultPrice(), wanted = sig > 0 ? ask : bid;
+         Log(ok ? "open" : "open_failed", StringFormat("%s,%s,price %.2f,slippage %.2f,stop %.2f,spread %d,%s", sig > 0 ? "BUY" : "SELL", why, fill, MathAbs(fill - wanted), sl, (int)spread, ok ? "ok" : trade.ResultRetcodeDescription()));
+         Notify(ok ? StringFormat("%s opened at %.2f (%s, stop %.2f)", sig > 0 ? "BUY" : "SELL", fill, why, sl) : StringFormat("%s order FAILED: %s", sig > 0 ? "BUY" : "SELL", trade.ResultRetcodeDescription()));
       }
       return;
    }
