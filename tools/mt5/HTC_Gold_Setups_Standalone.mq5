@@ -32,6 +32,8 @@ input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4
 input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
 input long   Magic           = 880016;
 input double MaxDailyLossUSD = 30.0;   // emergency brake only: tests showed a tight daily limit cuts profit (0 = off)
+input double LockProfitArmUSD = 2.0;   // profit lock: once a trade is this much in profit (account money)...
+input double LockGivebackPct  = 30.0;  // ...close it if it gives back this % of its best profit (0 = lock off)
 input bool   AutoPause       = true;   // safety switch: pause if the strategy stops working, resume when it recovers
 input int    HealthTrades    = 200;    // judge the strategy on its last N setups (from chart history)
 input double PauseBelowPF    = 0.85;   // pause when profit factor of those setups falls below this
@@ -39,11 +41,24 @@ input double ResumeAbovePF   = 1.00;   // resume when it is back above this
 
 CTrade   trade;
 bool     g_paused = false;
+bool     g_dup = false;                 // true on a duplicate copy: it must not manage trades
+ulong    g_lockTicket = 0;
+double   g_peakPrice = 0;               // best profit so far, in price distance
 double   g_healthPF = 0;
 int      g_healthN = 0;
 datetime g_lastBar = 0;
 int      g_checks = 0;
 double   g_trailDist = 0;
+
+//--- price distance that is worth `usd` of account money with Lots
+double MoneyToPrice(double usd)
+{
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tv <= 0) tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tv <= 0 || ts <= 0 || Lots <= 0) return 0;
+   return usd / (Lots * tv / ts);
+}
 
 //--- price distance so that hitting the stop loses StopUSD with Lots
 double StopDistance()
@@ -256,8 +271,10 @@ void OnTick()
       {
          Comment("HTC Gold Setups: DUPLICATE COPY - another chart runs this robot.\nRemove this copy (right-click chart > Expert list > Remove).");
          Print("HTC: duplicate copy on chart ", ChartID(), " - skipped (another copy handles this candle). Remove it.");
+         g_dup = true;
          return;
       }
+      g_dup = false;
       CloseOurPositions();                           // one-candle trades end at the candle close
       if(AutoPause)
       {
@@ -315,8 +332,33 @@ void OnTick()
       return;
    }
 
+   if(g_dup) return;                               // a duplicate copy must never touch trades
+
    // safety: a one-candle trade still open after its candle ended (failed close) is closed now
    CloseStale(bar);
+
+   // profit lock: once the trade has been LockProfitArmUSD in profit, close it if it gives back LockGivebackPct of its best profit
+   if(LockGivebackPct > 0 && LockProfitArmUSD > 0)
+   {
+      ulong lt;
+      if(HaveOurPosition(lt))
+      {
+         bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+         double open = PositionGetDouble(POSITION_PRICE_OPEN);
+         double now = buy ? SymbolInfoDouble(_Symbol, SYMBOL_BID) - open : open - SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+         if(lt != g_lockTicket) { g_lockTicket = lt; g_peakPrice = 0; }
+         double arm = MoneyToPrice(LockProfitArmUSD);
+         if(arm > 0)
+         {
+            if(g_peakPrice >= arm && now <= g_peakPrice * (1.0 - LockGivebackPct / 100.0))
+            {
+               if(trade.PositionClose(lt))
+                  PrintFormat("HTC: profit lock closed the trade (best %.2f, now %.2f, in price)", g_peakPrice, now);
+            }
+            else g_peakPrice = MathMax(g_peakPrice, now);
+         }
+      }
+   }
 
    // trailing stop (optional): move the stop only towards profit
    ulong t;
