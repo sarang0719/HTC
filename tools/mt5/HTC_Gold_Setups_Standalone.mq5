@@ -32,8 +32,10 @@ input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4
 input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
 input long   Magic           = 880016;
 input double MaxDailyLossUSD = 30.0;   // emergency brake only: tests showed a tight daily limit cuts profit (0 = off)
+input double DayProfitArmUSD = 5.0;    // daily profit guard: arms once today's robot profit has reached this...
+input double DayGivebackPct  = 50.0;   // ...and stops new trades today if the day falls back by this % of its best (0 = off)
 input double LockProfitArmUSD = 2.0;   // profit lock: once a trade is this much in profit (account money)...
-input double LockGivebackPct  = 30.0;  // ...close it if it gives back this % of its best profit (0 = lock off)
+input double LockGivebackPct  = 0.0;   // ...close it if it gives back this % of its best profit (0 = lock off; 30 = tested setting)
 input bool   AutoPause       = true;   // safety switch: pause if the strategy stops working, resume when it recovers
 input int    HealthTrades    = 200;    // judge the strategy on its last N setups (from chart history)
 input double PauseBelowPF    = 0.85;   // pause when profit factor of those setups falls below this
@@ -165,17 +167,20 @@ double HealthPF(int &count)
    return gl > 0 ? gw / gl : 99;
 }
 
-//--- today's profit/loss of this robot's closed trades (server day)
-double TodayPL()
+//--- today's profit/loss of this robot's closed trades (broker server day) and the best running total reached today.
+//--- Rebuilt from the broker's deal history on every call, so it survives a restart or reload of the robot.
+double TodayPL(double &best)
 {
+   best = 0;
    datetime dayStart = iTime(_Symbol, PERIOD_D1, 0);
    if(dayStart == 0 || !HistorySelect(dayStart, TimeCurrent() + 60)) return 0;
    double pl = 0;
-   for(int d = HistoryDealsTotal() - 1; d >= 0; d--)
+   for(int d = 0; d < HistoryDealsTotal(); d++)                      // oldest first
    {
       ulong t = HistoryDealGetTicket(d);
       if(HistoryDealGetInteger(t, DEAL_MAGIC) != Magic || HistoryDealGetString(t, DEAL_SYMBOL) != _Symbol) continue;
       pl += HistoryDealGetDouble(t, DEAL_PROFIT) + HistoryDealGetDouble(t, DEAL_SWAP) + HistoryDealGetDouble(t, DEAL_COMMISSION);
+      best = MathMax(best, pl);
    }
    return pl;
 }
@@ -296,8 +301,10 @@ void OnTick()
       string why = "";
       int sig = SetupSignal(why);
       g_checks++;
-      double todayPL = TodayPL();
+      double dayBest = 0;
+      double todayPL = TodayPL(dayBest);
       bool dayStopped = MaxDailyLossUSD > 0 && todayPL <= -MaxDailyLossUSD;
+      bool dayLocked = DayGivebackPct > 0 && dayBest >= DayProfitArmUSD && todayPL <= dayBest * (1.0 - DayGivebackPct / 100.0);
       PrintFormat("HTC check %s: %s · spread %d · today P/L %.2f", TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES),
                   sig > 0 ? "BUY setup (" + why + ")" : sig < 0 ? "SELL setup (" + why + ")" : "no setup",
                   (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD), todayPL);
@@ -307,10 +314,12 @@ void OnTick()
               "\nHealth (last ", g_healthN, " setups): PF ", g_healthPF < 0 ? "not enough history" : DoubleToString(g_healthPF, 2),
               g_paused ? "  - PAUSED by safety switch" : "  - OK",
               "\nToday's robot P/L: ", DoubleToString(todayPL, 2), dayStopped ? "  - DAILY LOSS LIMIT HIT, no new trades today" : "",
+              "\nDay best: ", DoubleToString(dayBest, 2), dayLocked ? "  - DAY PROFIT GUARD: no new trades today" : "",
               "\nNext check: ", TimeToString(bar + 900, TIME_MINUTES),
               "\nAlgo Trading allowed: ", TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "YES" : "NO - turn on Algo Trading");
       if(sig != 0 && SessionEndsSoon(16 * 60)) { Print("HTC: market break/close within 15 min, skipped ", why, " (avoid gap risk)"); return; }
       if(sig != 0 && g_paused) { Print("HTC: safety pause active (PF ", DoubleToString(g_healthPF, 2), "), skipped ", why); return; }
+      if(sig != 0 && dayLocked) { Print("HTC: daily profit guard (best ", DoubleToString(dayBest, 2), ", now ", DoubleToString(todayPL, 2), "), skipped ", why); return; }
       if(sig != 0 && dayStopped) { Print("HTC: daily loss limit reached (", DoubleToString(todayPL, 2), "), skipped ", why); return; }
       if(sig != 0)
       {
