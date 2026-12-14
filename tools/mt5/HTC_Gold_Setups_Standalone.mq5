@@ -35,7 +35,7 @@ input double MaxDailyLossUSD = 30.0;   // emergency brake only: tests showed a t
 input double DayProfitArmUSD = 5.0;    // daily profit guard: arms once today's robot profit has reached this...
 input double DayGivebackPct  = 50.0;   // ...and stops new trades today if the day falls back by this % of its best (0 = off)
 input double LockProfitArmUSD = 2.0;   // profit lock: once a trade is this much in profit (account money)...
-input double LockGivebackPct  = 30.0;  // ...close it if it gives back this % of its best profit (0 = lock off)
+input double LockGivebackPct  = 0.0;   // ...close it if it gives back this % of its best profit (0 = lock off; 30 = smoother days, less profit)
 input bool   Journal         = true;   // save every check and trade to a CSV file (MQL5/Files/HTC_journal_*.csv) and the Experts log
 input bool   NotifyPhone     = true;   // push a message to your phone when a trade opens/closes or the robot pauses (needs MetaQuotes ID in Tools > Options > Notifications)
 input bool   AutoPause       = true;   // safety switch: pause if the strategy stops working, resume when it recovers
