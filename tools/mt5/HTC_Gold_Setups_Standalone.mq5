@@ -165,6 +165,36 @@ double TodayPL()
    return pl;
 }
 
+//--- true if the broker's trading session for this symbol ends within `secs` (daily break, Friday close)
+bool SessionEndsSoon(int secs)
+{
+   MqlDateTime dt; TimeToStruct(TimeCurrent(), dt);
+   int now = dt.hour * 3600 + dt.min * 60 + dt.sec;
+   datetime f, t;
+   for(int k = 0; SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)dt.day_of_week, k, f, t); k++)
+   {
+      int from = (int)f, to = (int)t;
+      if(now >= from && now < to)
+      {
+         if(to >= 86400 - 60 && dt.day_of_week != FRIDAY) return false;   // runs on past midnight: no break
+         return to - now < secs;
+      }
+   }
+   return false;
+}
+
+//--- close this robot's trades that were opened before the current candle (retry if a close failed)
+void CloseStale(datetime barStart)
+{
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   {
+      ulong t = PositionGetTicket(p);
+      if(PositionSelectByTicket(t) && PositionGetInteger(POSITION_MAGIC) == Magic && PositionGetString(POSITION_SYMBOL) == _Symbol
+         && (datetime)PositionGetInteger(POSITION_TIME) < barStart)
+         if(!trade.PositionClose(t)) Print("HTC: close failed, will retry · ", trade.ResultRetcodeDescription());
+   }
+}
+
 void CloseOurPositions()
 {
    for(int p = PositionsTotal() - 1; p >= 0; p--)
@@ -262,6 +292,7 @@ void OnTick()
               "\nToday's robot P/L: ", DoubleToString(todayPL, 2), dayStopped ? "  - DAILY LOSS LIMIT HIT, no new trades today" : "",
               "\nNext check: ", TimeToString(bar + 900, TIME_MINUTES),
               "\nAlgo Trading allowed: ", TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "YES" : "NO - turn on Algo Trading");
+      if(sig != 0 && SessionEndsSoon(16 * 60)) { Print("HTC: market break/close within 15 min, skipped ", why, " (avoid gap risk)"); return; }
       if(sig != 0 && g_paused) { Print("HTC: safety pause active (PF ", DoubleToString(g_healthPF, 2), "), skipped ", why); return; }
       if(sig != 0 && dayStopped) { Print("HTC: daily loss limit reached (", DoubleToString(todayPL, 2), "), skipped ", why); return; }
       if(sig != 0)
@@ -283,6 +314,9 @@ void OnTick()
       }
       return;
    }
+
+   // safety: a one-candle trade still open after its candle ended (failed close) is closed now
+   CloseStale(bar);
 
    // trailing stop (optional): move the stop only towards profit
    ulong t;
