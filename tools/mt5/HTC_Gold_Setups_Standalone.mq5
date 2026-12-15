@@ -38,6 +38,8 @@ input double LockProfitArmUSD = 2.0;   // profit lock: once a trade is this much
 input double LockGivebackPct  = 0.0;   // ...close it if it gives back this % of its best profit (0 = lock off; 30 = smoother days, less profit)
 input bool   Journal         = true;   // save every check and trade to a CSV file (MQL5/Files/HTC_journal_*.csv) and the Experts log
 input bool   NotifyPhone     = true;   // push a message to your phone when a trade opens/closes or the robot pauses (needs MetaQuotes ID in Tools > Options > Notifications)
+input bool   UseReversalGate = true;   // gate on setup A only: skip a big-candle signal when big candles reversed less than GateMinRatePct over the last 5 days
+input double GateMinRatePct  = 50.0;   // gate threshold (%). Setup B is never gated
 input bool   AutoPause       = true;   // safety switch: pause if the strategy stops working, resume when it recovers
 input int    HealthTrades    = 200;    // judge the strategy on its last N setups (from chart history)
 input double PauseBelowPF    = 0.85;   // pause when profit factor of those setups falls below this
@@ -52,6 +54,8 @@ double   g_healthPF = 0;
 int      g_healthN = 0;
 datetime g_lastBar = 0;
 int      g_checks = 0;
+int      g_bigN = 0;                    // big candles seen since the robot started (rebuild from the journal after a restart)
+int      g_bigRev = 0;                  // of those, how many were reversed by the next candle
 double   g_trailDist = 0;
 
 //--- price distance that is worth `usd` of account money with Lots
@@ -217,6 +221,92 @@ void CloseStale(datetime barStart)
    }
 }
 
+//--- reversal gate memory: one entry per big candle (server day, and whether the next candle reversed it)
+int      g_gDay[];
+int      g_gRev[];
+
+void AddBig(datetime t, bool rev)
+{
+   int day = (int)(t / 86400);
+   int today = (int)(TimeCurrent() / 86400);
+   if(day < today - 6) return;                      // only the last 7 days are needed
+   int n = ArraySize(g_gDay);
+   ArrayResize(g_gDay, n + 1);
+   ArrayResize(g_gRev, n + 1);
+   g_gDay[n] = day;
+   g_gRev[n] = rev ? 1 : 0;
+}
+
+//--- same big-candle test as the setup: size >= 1.5x the average of the 200 before it, body > 60%
+bool BigAt(const MqlRates &r[], int p, int &dir)
+{
+   if(p < 200) return false;
+   double avg = 0;
+   for(int j = p - 200; j < p; j++) avg += r[j].high - r[j].low;
+   avg /= 200;
+   double rg = r[p].high - r[p].low, body = MathAbs(r[p].close - r[p].open);
+   if(avg <= 0 || rg < avg * 1.5 || body <= rg * 0.6 || r[p].close == r[p].open) return false;
+   dir = r[p].close > r[p].open ? 1 : -1;
+   return true;
+}
+
+//--- rebuild the gate memory from chart history at start-up (restart-safe)
+void RebuildGate()
+{
+   MqlRates r[];
+   ArraySetAsSeries(r, false);
+   int n = CopyRates(_Symbol, PERIOD_M15, 1, 1200, r);   // closed bars, oldest first
+   ArrayResize(g_gDay, 0);
+   ArrayResize(g_gRev, 0);
+   if(n < 210) return;
+   for(int p = 200; p <= n - 2; p++)
+   {
+      int dir = 0;
+      if(!BigAt(r, p, dir)) continue;
+      int nd = r[p + 1].close > r[p + 1].open ? 1 : (r[p + 1].close < r[p + 1].open ? -1 : 0);
+      AddBig(r[p].time, nd == -dir);
+   }
+}
+
+//--- true = block a setup A signal: in the last 5 completed days, fewer than GateMinRatePct of big candles reversed
+bool GateBlocksA(int &n, double &rate)
+{
+   int today = (int)(TimeCurrent() / 86400);
+   int cnt = 0, rev = 0;
+   for(int k = 0; k < ArraySize(g_gDay); k++)
+      if(g_gDay[k] >= today - 5 && g_gDay[k] <= today - 1) { cnt++; rev += g_gRev[k]; }
+   n = cnt;
+   rate = cnt > 0 ? 100.0 * rev / cnt : 0;
+   if(cnt < 5) return false;                       // too little history: do not block
+   return rate < GateMinRatePct;
+}
+
+//--- reversal tracker: each new M15 bar, check the candle that closed just before the last one.
+//--- "Big" = the same test as the setup (size >= 1.5x the average of the 200 before it, body > 60%).
+//--- Then see whether the last closed candle went the opposite way. One journal line per big candle.
+void ReversalTrack()
+{
+   MqlRates r[];
+   ArraySetAsSeries(r, false);
+   int n = CopyRates(_Symbol, PERIOD_M15, 1, 202, r);     // oldest first; r[n-1] = the candle that just closed
+   if(n < 202) return;
+   int p = n - 2;                                         // the candle before it = possible big candle
+   double avg = 0; int cnt = 0;
+   for(int j = p - 200; j < p; j++) { if(j < 0) continue; avg += r[j].high - r[j].low; cnt++; }
+   avg = cnt > 0 ? avg / cnt : 0;
+   double rg = r[p].high - r[p].low, body = MathAbs(r[p].close - r[p].open);
+   if(avg <= 0 || rg < avg * 1.5 || body <= rg * 0.6 || r[p].close == r[p].open) return;
+   int bigDir = r[p].close > r[p].open ? 1 : -1;
+   int nextDir = r[n - 1].close > r[n - 1].open ? 1 : (r[n - 1].close < r[n - 1].open ? -1 : 0);
+   bool rev = (nextDir == -bigDir);
+   AddBig(r[p].time, rev);                          // feed the reversal gate
+   g_bigN++;
+   if(rev) g_bigRev++;
+   Log("reversal", StringFormat("big %s,size %.2fx,next %s,reversed %s,rate so far %.1f%% (n %d)",
+       bigDir > 0 ? "UP" : "DOWN", rg / avg, nextDir > 0 ? "UP" : (nextDir < 0 ? "DOWN" : "FLAT"), rev ? "yes" : "no",
+       100.0 * g_bigRev / g_bigN, g_bigN));
+}
+
 void CloseOurPositions()
 {
    for(int p = PositionsTotal() - 1; p >= 0; p--)
@@ -317,6 +407,7 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);              // use the order filling mode this broker accepts
    Print("HTC Gold Setups (standalone) on ", _Symbol, " · ",
          AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "WARNING: NOT a demo account");
+   RebuildGate();
    Comment("HTC Gold Setups: STARTED - first check at the next 15-minute candle (:00 :15 :30 :45)");
    if(NotifyPhone && !TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED))
       Print("HTC: phone notifications are OFF in this MT5 - enable them in Tools > Options > Notifications and add your MetaQuotes ID");
@@ -353,6 +444,7 @@ void OnTick()
          return;
       }
       g_dup = false;
+      ReversalTrack();                               // record reversal of big candles (journal)
       CloseOurPositions();                           // one-candle trades end at the candle close
       if(AutoPause)
       {
@@ -373,6 +465,16 @@ void OnTick()
 
       string why = "";
       int sig = SetupSignal(why);
+      if(sig != 0 && UseReversalGate && StringFind(why, "big-candle") == 0)
+      {
+         int gn = 0; double grate = 0;
+         if(GateBlocksA(gn, grate))
+         {
+            Log("gate_skip", StringFormat("%s,reversal rate %.0f%% over %d big candles (last 5 days) < %.0f%%", why, grate, gn, GateMinRatePct));
+            Print("HTC: reversal gate skipped setup A (", DoubleToString(grate, 0), "% reversed, need ", DoubleToString(GateMinRatePct, 0), "%)");
+            sig = 0; why = "gated (reversal rate " + DoubleToString(grate, 0) + "%)";
+         }
+      }
       g_checks++;
       double dayBest = 0;
       double todayPL = TodayPL(dayBest);
