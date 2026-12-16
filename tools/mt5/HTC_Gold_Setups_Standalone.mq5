@@ -31,6 +31,7 @@ input bool   SkipTrendRun    = true;   // filter: skip the 2nd breakout in a row
 input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4h trend
 input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
 input long   Magic           = 880016;
+input int    MaxEntryDelaySec = 20;    // skip a signal if more than this many seconds of the candle have already passed (late first tick / reconnect). 0 = off
 input double MaxDailyLossUSD = 30.0;   // emergency brake only: tests showed a tight daily limit cuts profit (0 = off)
 input double DayProfitArmUSD = 5.0;    // daily profit guard: arms once today's robot profit has reached this...
 input double DayGivebackPct  = 50.0;   // ...and stops new trades today if the day falls back by this % of its best (0 = off)
@@ -497,6 +498,13 @@ void OnTick()
               "\nDay best: ", DoubleToString(dayBest, 2), dayLocked ? "  - DAY PROFIT GUARD: no new trades today" : "",
               "\nNext check: ", TimeToString(bar + 900, TIME_MINUTES),
               "\nAlgo Trading allowed: ", TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "YES" : "NO - turn on Algo Trading");
+      if(sig != 0 && MaxEntryDelaySec > 0 && TimeCurrent() - bar > MaxEntryDelaySec)
+      {
+         long late = (long)(TimeCurrent() - bar);
+         Log("late_skip", StringFormat("%s,candle started %d s ago (limit %d s) - signal skipped, trade would not match the one-candle design", why, (int)late, MaxEntryDelaySec));
+         Print("HTC: late entry skipped (", IntegerToString((int)late), " s into the candle), ", why);
+         return;
+      }
       if(sig != 0 && SessionEndsSoon(16 * 60)) { Print("HTC: market break/close within 15 min, skipped ", why, " (avoid gap risk)"); return; }
       if(sig != 0 && g_paused) { Print("HTC: safety pause active (PF ", DoubleToString(g_healthPF, 2), "), skipped ", why); return; }
       if(sig != 0 && dayLocked) { Print("HTC: daily profit guard (best ", DoubleToString(dayBest, 2), ", now ", DoubleToString(todayPL, 2), "), skipped ", why); return; }
@@ -519,6 +527,22 @@ void OnTick()
          Print(ok ? "HTC: opened " : "HTC: order failed ", sig > 0 ? "BUY" : "SELL", " · ", why, ok ? "" : " · " + trade.ResultRetcodeDescription());
          double fill = trade.ResultPrice(), wanted = sig > 0 ? ask : bid;
          Log(ok ? "open" : "open_failed", StringFormat("%s,%s,price %.2f,slippage %.2f,stop %.2f,spread %d,%s", sig > 0 ? "BUY" : "SELL", why, fill, MathAbs(fill - wanted), sl, (int)spread, ok ? "ok" : trade.ResultRetcodeDescription()));
+         // the stop above was placed from the price read BEFORE the fill; re-anchor it to the real fill price so the risk is exactly StopUSD
+         if(ok && dist > 0)
+         {
+            ulong pt;
+            if(HaveOurPosition(pt))
+            {
+               double po = PositionGetDouble(POSITION_PRICE_OPEN);
+               double ns = NormalizeDouble(sig > 0 ? po - dist : po + dist, digits);
+               double pnt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+               if(MathAbs(ns - PositionGetDouble(POSITION_SL)) > pnt)
+               {
+                  if(trade.PositionModify(pt, ns, 0.0)) { sl = ns; Log("stop_adjusted", StringFormat("fill %.2f,stop moved to %.2f (exactly StopUSD from the fill)", po, ns)); }
+                  else Log("stop_adjust_failed", trade.ResultRetcodeDescription());
+               }
+            }
+         }
          Notify(ok ? StringFormat("%s opened at %.2f (%s, stop %.2f)", sig > 0 ? "BUY" : "SELL", fill, why, sl) : StringFormat("%s order FAILED: %s", sig > 0 ? "BUY" : "SELL", trade.ResultRetcodeDescription()));
       }
       return;
