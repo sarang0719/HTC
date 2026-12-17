@@ -32,6 +32,9 @@ input bool   SkipStrongTrend = true;   // filter: skip breakouts with a strong 4
 input int    MaxSpreadPoints = 80;     // skip a trade if the spread is wider than this
 input long   Magic           = 880016;
 input int    MaxEntryDelaySec = 20;    // skip a signal if more than this many seconds of the candle have already passed (late first tick / reconnect). 0 = off
+input bool   UseNightStop    = true;   // no NEW trades during the quiet night window below, in Indian time (IST = UTC+5:30, no daylight saving)
+input int    NightStartIST   = 1320;   // night window starts at this IST minute of the day (1320 = 22:00)
+input int    NightEndIST     = 330;    // ...and ends at this IST minute (330 = 05:30). Trading resumes then
 input double MaxDailyLossUSD = 30.0;   // emergency brake only: tests showed a tight daily limit cuts profit (0 = off)
 input double DayProfitArmUSD = 5.0;    // daily profit guard: arms once today's robot profit has reached this...
 input double DayGivebackPct  = 50.0;   // ...and stops new trades today if the day falls back by this % of its best (0 = off)
@@ -308,6 +311,14 @@ void ReversalTrack()
        100.0 * g_bigRev / g_bigN, g_bigN));
 }
 
+//--- true while the Indian-time night window is on (uses UTC from the PC clock, so it does not depend on the broker's server time)
+bool InNightWindow()
+{
+   int ist = (int)((((long)TimeGMT() % 86400) / 60 + 330) % 1440);
+   if(NightStartIST <= NightEndIST) return ist >= NightStartIST && ist < NightEndIST;
+   return ist >= NightStartIST || ist < NightEndIST;           // window crosses midnight (the default)
+}
+
 void CloseOurPositions()
 {
    for(int p = PositionsTotal() - 1; p >= 0; p--)
@@ -503,6 +514,12 @@ void OnTick()
          long late = (long)(TimeCurrent() - bar);
          Log("late_skip", StringFormat("%s,candle started %d s ago (limit %d s) - signal skipped, trade would not match the one-candle design", why, (int)late, MaxEntryDelaySec));
          Print("HTC: late entry skipped (", IntegerToString((int)late), " s into the candle), ", why);
+         return;
+      }
+      if(sig != 0 && UseNightStop && InNightWindow())
+      {
+         Log("night_skip", StringFormat("%s,inside the IST night window %02d:%02d-%02d:%02d", why, NightStartIST / 60, NightStartIST % 60, NightEndIST / 60, NightEndIST % 60));
+         Print("HTC: night window (IST) - signal skipped, ", why);
          return;
       }
       if(sig != 0 && SessionEndsSoon(16 * 60)) { Print("HTC: market break/close within 15 min, skipped ", why, " (avoid gap risk)"); return; }
